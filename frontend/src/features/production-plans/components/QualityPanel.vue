@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatBusinessDateTime } from '@/shared/format/dateTime'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
@@ -29,13 +30,14 @@ function timelineEntries(events: QualityEvent[]) {
   return entries
 }
 function batchSummary(batch: QualityBatch) {
-  let good = 0n, scrap = 0n
+  let good = 0n, scrap = 0n, lost = 0n
   for (const event of batch.events) {
     if (!event.inspection) continue
     good += BigInt(event.inspection.good_quantity)
     scrap += BigInt(event.inspection.scrap_quantity)
+    lost += BigInt(event.inspection.lost_quantity)
   }
-  return { good: String(good), scrap: String(scrap), unsettled: String(BigInt(batch.quantity) - good - scrap) }
+  return { good: String(good), scrap: String(scrap), lost: String(lost), unsettled: String(BigInt(batch.quantity) - good - scrap - lost) }
 }
 const batches = computed(() => rows.value.map(batch => ({ ...batch, summary: batchSummary(batch), timeline: timelineEntries(batch.events) })))
 const loading = ref(false), error = ref('')
@@ -68,23 +70,23 @@ onBeforeUnmount(() => { active = false; revision += 1 })
           <template #title><div class="batch-heading">
             <strong>{{ batch.product }}</strong><span>{{ batch.material }}</span>
             <span>订单 {{ batch.order_no }} · {{ batch.source_ref }} · 来料 {{ batch.quantity }}</span>
-            <span class="batch-summary">总质检情况：<span class="quality-good">合格 <strong>{{ batch.summary.good }}</strong></span> / <span class="quality-scrap">报废 <strong>{{ batch.summary.scrap }}</strong></span> / <span class="quality-unsettled">未结 <strong>{{ batch.summary.unsettled }}</strong></span></span>
+            <span class="batch-summary">总质检情况：<span class="quality-good">合格 <strong>{{ batch.summary.good }}</strong></span> / <span class="quality-scrap">报废 <strong>{{ batch.summary.scrap }}</strong></span> / <span class="quality-scrap">遗失 <strong>{{ batch.summary.lost }}</strong></span> / <span class="quality-unsettled">未结 <strong>{{ batch.summary.unsettled }}</strong></span></span>
             <ElTag :type="batch.status === 'finished' ? 'success' : 'warning'">{{ statusLabels[batch.status] }}</ElTag>
           </div></template>
           <ElTimeline class="inspection-timeline">
-            <ElTimelineItem v-for="entry in batch.timeline" :key="entry.key" :timestamp="entry.kind === 'inspection' ? entry.events[0]?.created_at : undefined" placement="top" :type="entry.kind === 'inspection' ? 'primary' : entry.events.some(event => event.kind === 'return') ? 'success' : 'warning'">
+            <ElTimelineItem v-for="entry in batch.timeline" :key="entry.key" :timestamp="entry.kind === 'inspection' ? formatBusinessDateTime(entry.events[0]?.created_at) : undefined" placement="top" :type="entry.kind === 'inspection' ? 'primary' : entry.events.some(event => event.kind === 'return') ? 'success' : 'warning'">
               <strong>{{ entry.title }}</strong>
               <div v-for="event in entry.events" :key="event.key" class="event-detail">
-              <div class="event-heading"><span v-if="entry.kind === 'repair'">{{ event.kind === 'receive' ? '接收返修' : '回交QC' }} · {{ event.created_at }}</span><span>{{ event.department }} · {{ event.actor_username }}</span>
+              <div class="event-heading"><span v-if="entry.kind === 'repair'">{{ event.kind === 'receive' ? '接收返修' : '回交QC' }} · {{ formatBusinessDateTime(event.created_at) }}</span><span>{{ event.department }} · {{ event.actor_username }}{{ event.inspection?.qc_worker_name ? ` · QC工人${event.inspection.qc_worker_name}` : '' }}</span>
                 <ElButton v-if="event.inspection" link type="primary" :disabled="loading" @click="printRecord = event.inspection">打印质检单</ElButton>
               </div>
               <div v-if="event.inspection" class="event-quantities">
                 <span>质检 {{ event.quantity }}</span><span>合格 {{ event.inspection.good_quantity }}</span>
-                <span>报废 {{ event.inspection.scrap_quantity }}</span><span>返修 {{ event.inspection.rework_quantity }}</span>
+                <span>报废 {{ event.inspection.scrap_quantity }}</span><span>返修 {{ event.inspection.rework_quantity }}</span><span>遗失 {{ event.inspection.lost_quantity }}</span>
                 <span v-if="event.inspection.repair_department">{{ event.inspection.repair_kind === 'original' ? '原部门原工人' : '跨部门返修' }}：{{ event.inspection.repair_department }} {{ event.inspection.repair_worker_name }} · {{ event.ticket_no }}</span>
               </div>
               <div v-else class="event-quantities"><span>{{ event.ticket_no }} · 数量 {{ event.quantity }}</span>
-                <template v-if="event.kind === 'return'"><span>修好 {{ event.repaired_quantity }}</span><span>未修好 {{ event.unrepaired_quantity }}</span></template>
+                <template v-if="event.kind === 'return'"><span v-if="event.worker_name">返修工人 {{ event.worker_name }}</span><span>修好 {{ event.repaired_quantity }}</span><span>未修好 {{ event.unrepaired_quantity }}</span></template>
               </div>
               <p v-if="event.note" class="event-note">备注：{{ event.note }}</p>
               </div>

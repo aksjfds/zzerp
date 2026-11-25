@@ -1,9 +1,11 @@
 """Worker-attributed piecework quantities and complete QC evidence."""
 
 from database import SessionLocal
-from sqlalchemy import func
+from sqlalchemy import or_, select, union
+from sqlalchemy.orm import aliased
 
 from modules.errors import DomainError
+from modules.grinding.read_api import worker_page
 from modules.identity.read_api import usernames_by_ids
 from modules.organization.read_api import department_names
 from modules.planning.current_records import select_current
@@ -11,51 +13,94 @@ from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrderMovement,
     QcInspection,
+    QcRepairCase,
+    QcReworkEvent,
 )
 from modules.planning.quality_queries import order_labels
 from modules.planning.quality_timeline import batch_history, build_batches, event_time
 
 
-def ticket_result(issue, ticket_id, batch, label):
-    inspections = [event['inspection'] for event in batch['events'] if event['inspection']] if batch else []
-    first_only = any(record['repair_kind'] == 'cross' for record in inspections)
-    counted = inspections[:1] if first_only else inspections
-    good = sum(int(record['good_quantity']) for record in counted)
-    scrap = sum(int(record['scrap_quantity']) for record in counted)
-    return {'id': ticket_id, 'ticket_no': f'JT-{ticket_id:08d}', 'quantity': str(issue.quantity),
-        'piecework_process': issue.piecework_process,
-        'good_quantity': str(good), 'scrap_quantity': str(scrap), 'unsettled_quantity': str(issue.quantity - good - scrap),
-        'first_only': first_only, 'created_at': event_time(issue.created_at), 'note': issue.note,
+def ticket_results(issue, ticket_id, batch, label):
+    events = batch['events'] if batch else []
+    owner, counting = issue.worker_id if issue is not None else None, True
+    totals = {owner: {'quantity': issue.quantity if owner else 0, 'good': 0, 'scrap': 0, 'lost': 0, 'defective': 0, 'transferred': 0, 'first_only': False}}
+    for event in events:
+        if event['kind'] == 'return' and event['worker_id'] is not None:
+            worker, quantity = event['worker_id'], int(event['quantity'])
+            if worker != owner:
+                if owner:
+                    totals[owner]['transferred'] += quantity
+                totals[owner]['first_only'] = True
+                owner = worker
+                totals.setdefault(owner, {'quantity': 0, 'good': 0, 'scrap': 0, 'lost': 0, 'defective': 0, 'transferred': 0, 'first_only': False})
+                totals[owner]['quantity'] += quantity
+            counting = True
+        record = event['inspection']
+        if record and counting and owner:
+            totals[owner]['good'] += int(record['good_quantity'])
+            totals[owner]['scrap'] += int(record['scrap_quantity'])
+            totals[owner]['lost'] += int(record['lost_quantity'])
+            totals[owner]['defective'] += int(record['scrap_quantity']) + int(record['rework_quantity'])
+            if record['repair_kind'] == 'cross':
+                totals[owner]['first_only'] = True
+                counting = False
+    return {worker: {'id': batch['source_ref'] if batch else f'JT-{ticket_id:08d}', 'ticket_no': batch['source_ref'] if batch else f'JT-{ticket_id:08d}', 'quantity': str(value['quantity']),
+        'piecework_process': issue.piecework_process if issue is not None else '',
+        'lost_quantity': str(value['lost']), 'defective_quantity': str(value['defective']), 'good_quantity': str(value['good']), 'scrap_quantity': str(value['scrap']),
+        'unsettled_quantity': str(value['quantity'] - value['good'] - value['scrap'] - value['lost'] - value['transferred']),
+        'first_only': value['first_only'], 'created_at': event_time(issue.created_at) if issue is not None else events[0]['created_at'], 'note': issue.note if issue is not None else '',
         'order_no': label['order_no'], 'product': label['product'], 'material': label['material'],
-        'events': batch['events'] if batch else []}
+        'events': events} for worker, value in totals.items() if worker}
+
+
+def return_worker_roots(workers):
+    chain = select_current(QcInspection.id, QcInspection.source_ticket_id, QcInspection.source_return_id, QcInspection.source_pick_id,
+        QcReworkEvent.worker_id).select_from(QcReworkEvent).join(QcRepairCase,
+        QcRepairCase.id == QcReworkEvent.ticket_id).join(QcInspection, QcInspection.id == QcRepairCase.inspection_id).where(
+            QcReworkEvent.action == 'return', QcReworkEvent.worker_id.in_(workers)).cte('worker_roots', recursive=True)
+    parent = aliased(QcInspection)
+    chain = chain.union_all(select_current(parent.id, parent.source_ticket_id, parent.source_return_id, parent.source_pick_id, chain.c.worker_id)
+        .select_from(chain).join(QcReworkEvent, QcReworkEvent.id == chain.c.source_return_id)
+        .join(QcRepairCase, QcRepairCase.id == QcReworkEvent.ticket_id)
+        .join(parent, parent.id == QcRepairCase.inspection_id))
+    return select(chain.c.id, chain.c.source_ticket_id, chain.c.source_pick_id, chain.c.worker_id).where(
+        chain.c.source_return_id.is_(None)).subquery()
 
 
 def worker_piecework(page, page_size, worker_name, *, department_scope):
     if department_scope not in {None, 'grinding'}:
         raise DomainError('worker_piecework_denied', '仅磨房或业务可查看工人计件结果', status_code=403)
     with SessionLocal() as session:
-        names = select_current(DepartmentWorkOrderMovement.worker_name).where(DepartmentWorkOrderMovement.document_type == 'piecework')
-        if worker_name:
-            names = names.where(DepartmentWorkOrderMovement.worker_name.ilike(f'%{worker_name.strip()}%'))
-        names = names.distinct().subquery()
-        total = session.scalar(select_current(func.count()).select_from(names)) or 0
-        workers = list(session.scalars(select_current(names.c.worker_name).order_by(names.c.worker_name).offset((page - 1) * page_size).limit(page_size)))
+        all_ids = union(select_current(DepartmentWorkOrderMovement.worker_id).where(DepartmentWorkOrderMovement.document_type == 'piecework'),
+            select_current(QcReworkEvent.worker_id).where(QcReworkEvent.action == 'return', QcReworkEvent.worker_id.is_not(None))).subquery()
+        workers, total = worker_page(session, select(all_ids.c.worker_id), page, page_size, worker_name)
         if not workers:
             return [], total
+        returns = return_worker_roots(workers)
         issues = session.execute(select_current(DepartmentWorkOrderMovement, DepartmentHandoffTicket.id)
             .join(DepartmentHandoffTicket, DepartmentHandoffTicket.issue_movement_id == DepartmentWorkOrderMovement.id)
-            .where(DepartmentWorkOrderMovement.document_type == 'piecework', DepartmentWorkOrderMovement.worker_name.in_(workers))
+            .where(or_((DepartmentWorkOrderMovement.document_type == 'piecework') & DepartmentWorkOrderMovement.worker_id.in_(workers),
+                DepartmentHandoffTicket.id.in_(select(returns.c.source_ticket_id).where(returns.c.worker_id.in_(workers)))))
             .order_by(DepartmentWorkOrderMovement.id.desc())).all()
+        warehouse_roots = list(session.scalars(select_current(QcInspection).where(QcInspection.id.in_(
+            select(returns.c.id).where(returns.c.worker_id.in_(workers), returns.c.source_pick_id.is_not(None))))))
         roots = list(session.scalars(select_current(QcInspection.id).where(QcInspection.source_ticket_id.in_({ticket for _, ticket in issues}))))
+        roots.extend(row.id for row in warehouse_roots)
         history, reworks = batch_history(session, roots) if roots else ([], [])
-        labels = order_labels(session, {issue.work_order_id for issue, _ in issues} | {record.work_order_id for _, _, record in history})
+        labels = order_labels(session, {issue.work_order_id for issue, _ in issues} | {record.work_order_id for _, _, record in history} | {row.work_order_id for row in warehouse_roots})
         users = usernames_by_ids(session, {record.actor_user_id for _, _, record in history} | {event.actor_user_id for _, event in reworks if event is not None})
         batches = build_batches(roots, history, reworks, labels, users, department_names(session))
         by_ticket = {batch['source_ref']: batch for batch in batches}
-        groups = {name: {'worker_name': name, 'tickets': []} for name in workers}
+        groups = {worker_id: {'worker_id': worker_id, 'worker_name': name, 'tickets': []} for worker_id, name in workers.items()}
         for issue, ticket in issues:
-            groups[issue.worker_name]['tickets'].append(ticket_result(issue, ticket, by_ticket.get(f'JT-{ticket:08d}'), labels[issue.work_order_id]))
+            for worker, result in ticket_results(issue, ticket, by_ticket.get(f'JT-{ticket:08d}'), labels[issue.work_order_id]).items():
+                if worker in groups:
+                    groups[worker]['tickets'].append(result)
+        for row in warehouse_roots:
+            for worker, result in ticket_results(None, row.source_pick_id, by_ticket[row.handoff_source_ref], labels[row.work_order_id]).items():
+                if worker in groups:
+                    groups[worker]['tickets'].append(result)
         for group in groups.values():
-            for key in ['quantity', 'good_quantity', 'scrap_quantity', 'unsettled_quantity']:
+            for key in ['quantity', 'good_quantity', 'scrap_quantity', 'lost_quantity', 'defective_quantity', 'unsettled_quantity']:
                 group[key] = str(sum(int(ticket[key]) for ticket in group['tickets']))
         return list(groups.values()), total

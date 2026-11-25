@@ -99,6 +99,11 @@
   background: var(--erp-surface);
   box-shadow: var(--erp-shadow-md);
 }
+:root .el-dialog.handoff-document-dialog {
+  width: min(760px, 96vw);
+  height: min(720px, calc(100dvh - var(--erp-dialog-gap) * 2));
+}
+:root .handoff-document-dialog > .el-dialog__body { flex: 1; }
 :root .el-dialog__header { flex-shrink: 0; padding: 20px 24px 16px; border-bottom: 1px solid var(--erp-border); }
 :root .el-dialog__header.show-close { padding-right: 60px; }
 :root .el-dialog__title { color: var(--erp-text); font-size: 20px; font-weight: 600; line-height: 1.5; }

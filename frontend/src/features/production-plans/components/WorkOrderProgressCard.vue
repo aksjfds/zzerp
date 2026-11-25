@@ -7,8 +7,10 @@ import WorkOrderScheduleCell from './WorkOrderScheduleCell.vue'
 const props = defineProps<{ order: DepartmentWorkOrder; compact?: boolean; departmentView?: boolean; schedulingOrders?: WorkOrderSchedule[] }>()
 defineEmits<{ ledger: [order: DepartmentWorkOrder]; scheduled: [updates: WorkOrderSchedule[]] }>()
 const auth = useAuthStore()
+const outputQuantity = computed(() => props.order.department_code === 'finished' ? props.order.received_quantity : props.order.issued_quantity)
+const progressLabel = computed(() => props.order.department_code === 'finished' ? '入仓进度' : '出料进度')
 const progress = computed(() => {
-  const issued = BigInt(props.order.issued_quantity), target = BigInt(props.order.task_quantity)
+  const issued = BigInt(outputQuantity.value), target = BigInt(props.order.task_quantity)
   return Number((issued < target ? issued : target) * 10000n / target) / 100
 })
 </script>
@@ -18,8 +20,8 @@ const progress = computed(() => {
     <div v-if="!compact" class="identity"><p class="product">{{ order.factory_code }} · {{ order.product_name }}</p>
     <p class="material">{{ order.part_no }} · {{ order.part_name }}</p>
     <p class="reference">订单 {{ order.order_no }}</p></div>
-    <div class="output-progress"><div class="progress-caption"><span>出料进度</span><strong>{{ order.issued_quantity }} <small>/ {{ order.task_quantity }}</small></strong></div><ElProgress :percentage="progress" :show-text="false" :stroke-width="10" :color="progress >= 100 ? 'var(--erp-success)' : 'var(--erp-primary)'" :aria-label="`累计出料 ${order.issued_quantity}，任务数量 ${order.task_quantity}`" /></div>
-    <footer><WorkOrderScheduleCell :order="order" :orders="schedulingOrders" :editable="!auth.user?.department_code && auth.hasPermission(PLAN_PERMISSIONS.edit) && order.plan_status === 'confirmed'" @saved="$emit('scheduled', $event)" /><ElButton link type="primary" @click="$emit('ledger', order)">查看流水</ElButton></footer>
+    <div class="output-progress"><div class="progress-caption"><span>{{ progressLabel }}</span><strong>{{ outputQuantity }} <small>/ {{ order.task_quantity }}</small></strong></div><ElProgress :percentage="progress" :show-text="false" :stroke-width="10" :color="progress >= 100 ? 'var(--erp-success)' : 'var(--erp-primary)'" :aria-label="`${progressLabel} ${outputQuantity}，任务数量 ${order.task_quantity}`" /></div>
+    <footer><WorkOrderScheduleCell :order="order" :orders="schedulingOrders" :editable="order.department_code !== 'warehouse' && !auth.user?.department_code && auth.hasPermission(PLAN_PERMISSIONS.edit) && order.plan_status === 'confirmed'" @saved="$emit('scheduled', $event)" /><ElButton link type="primary" @click="$emit('ledger', order)">查看流水</ElButton></footer>
   </article>
 </template>
 <style scoped>

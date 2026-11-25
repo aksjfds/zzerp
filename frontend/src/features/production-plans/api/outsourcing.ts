@@ -20,3 +20,16 @@ export async function dispatchOutsource(input: OutsourceDispatchInput) {
 export async function returnOutsource(id: number, input: OutsourceInput) {
   return (await service.post<{ id: number }>(`/production-plans/outsourcing/dispatches/${id}/returns`, input)).data
 }
+
+export type OriginalVendor = { process: 'etching' | 'plating'; vendor: string }
+export type OutsourceRework = {
+  ticket_id: number; quantity: string; dispatched_quantity: string; returned_quantity: string
+  vendors: OriginalVendor[]; product: string; material: string; order_no: string; plan_status: string
+  dispatches: OutsourceDispatch[]
+}
+export async function queryOutsourceRework(ticketId: number) {
+  return (await service.get<OutsourceRework>(`/production-plans/outsourcing/rework/${ticketId}`)).data
+}
+export async function dispatchOutsourceRework(ticketId: number, input: OutsourceInput & OriginalVendor) {
+  return (await service.post<{ id: number }>(`/production-plans/outsourcing/rework/${ticketId}/dispatches`, input)).data
+}

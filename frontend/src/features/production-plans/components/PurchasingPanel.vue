@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatTimeCell } from '@/shared/format/dateTime'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
@@ -14,6 +15,7 @@ const rows = ref<PurchaseWorkOrder[]>([]), page = ref(1), total = ref(0), loadin
 const expanded = ref<number[]>([])
 const selected = ref<PurchaseWorkOrder>(), purchase = ref<PurchaseRecord>(), issuing = ref<PurchaseWorkOrder>()
 const quantity = ref<number>(), note = ref(''), saving = ref(false), saveError = ref('')
+const processingStatus = ref('')
 let active = true, revision = 0
 defineExpose({ refresh: () => load() })
 let pending: { signature: string; input: PurchaseInput } | undefined
@@ -32,6 +34,7 @@ async function load() {
 function open(row: PurchaseWorkOrder, record?: PurchaseRecord) {
   if (!canOperate.value || row.plan_status !== 'confirmed' || record?.received) return
   selected.value = row; purchase.value = record; quantity.value = undefined; note.value = ''; saveError.value = ''; pending = undefined
+  processingStatus.value = ''
   expanded.value = [...new Set([...expanded.value, row.id])]
 }
 function expandChanged(_row: PurchaseWorkOrder, records: PurchaseWorkOrder[]) { expanded.value = records.map(row => row.id) }
@@ -43,7 +46,8 @@ async function save() {
   if (!Number.isSafeInteger(quantity.value) || !quantity.value || quantity.value < 1) { saveError.value = '请输入正整数数量'; return }
   if (purchase.value && quantity.value > Number(purchase.value.quantity)) { saveError.value = '到料不能超过采购数量'; return }
   if (purchase.value && quantity.value < Number(purchase.value.quantity) && !note.value.trim()) { saveError.value = '少到料必须填写备注'; return }
-  const value = { quantity: quantity.value, note: note.value.trim() }
+  if (purchase.value && !processingStatus.value.trim()) { saveError.value = '请填写到料加工状态'; return }
+  const value = { quantity: quantity.value, note: note.value.trim(), processing_status: purchase.value ? processingStatus.value.trim() : null }
   const signature = JSON.stringify({ ...value, order: selected.value.id, purchase: purchase.value?.id })
   if (!pending || pending.signature !== signature) pending = { signature, input: { ...value, request_id: crypto.randomUUID() } }
   saving.value = true; saveError.value = ''
@@ -67,22 +71,29 @@ onBeforeUnmount(() => { active = false; revision += 1 })
       <ElTableColumn type="expand" width="44"><template #default="{ row }"><div class="purchase-records"><ElTable :data="row.purchases" row-key="id" empty-text="尚未采购">
         <ElTableColumn label="采购记录" width="120"><template #default="{ row: record }">#{{ record.id }}</template></ElTableColumn>
         <ElTableColumn prop="quantity" label="采购数量" width="120" align="right" /><ElTableColumn prop="received_quantity" label="到料数量" width="120" align="right" />
-        <ElTableColumn prop="actor_username" label="操作人" min-width="100" /><ElTableColumn prop="created_at" label="采购时间" min-width="180" />
+        <ElTableColumn prop="actor_username" label="操作人" min-width="100" /><ElTableColumn prop="created_at" label="采购时间" min-width="180"  :formatter="formatTimeCell" />
         <ElTableColumn label="操作" width="120"><template #default="{ row: record }"><ElButton v-if="canOperate" link type="primary" :disabled="record.received || row.plan_status !== 'confirmed'" @click="open(row, record)">{{ record.received ? '已登记到料' : '登记到料' }}</ElButton></template></ElTableColumn>
         <ElTableColumn prop="note" label="备注" min-width="160" />
       </ElTable></div></template></ElTableColumn>
       <ElTableColumn label="产品" min-width="180"><template #default="{ row }">{{ row.factory_code }} · {{ row.product_name }}</template></ElTableColumn>
-      <ElTableColumn label="配件/装配体" min-width="220"><template #default="{ row }">{{ row.part_no }} · {{ row.part_name }}</template></ElTableColumn>
+      <ElTableColumn label="配件/装配体" min-width="220"><template #default="{ row }">{{ row.part_name }}</template></ElTableColumn>
       <ElTableColumn prop="order_no" label="订单号" min-width="160" />
       <ElTableColumn label="上游/下游" min-width="180"><template #default="{ row }">{{ row.upstream_departments.join('、') || '—' }} / {{ row.downstream_departments.join('、') || '—' }}</template></ElTableColumn>
       <ElTableColumn prop="order_quantity" label="订单数量" width="110" align="right" /><ElTableColumn prop="task_quantity" label="任务数量" width="120" align="right" />
       <ElTableColumn label="累积到料/累计出料" min-width="170" align="right"><template #default="{ row }">{{ row.received_quantity }}/{{ row.issued_quantity }}</template></ElTableColumn>
-      <ElTableColumn label="操作" min-width="150"><template #default="{ row }"><ElButton v-if="canOperate" link type="primary" :disabled="row.plan_status !== 'confirmed'" @click="open(row)">采购</ElButton><ElButton v-if="canOperate && row.can_issue" link type="primary" :disabled="row.plan_status !== 'confirmed' || BigInt(row.received_quantity) <= BigInt(row.issued_quantity)" @click="issuing = row">出料</ElButton></template></ElTableColumn>
+      <ElTableColumn label="操作" min-width="150"><template #default="{ row }"><ElButton v-if="canOperate" link type="primary" :disabled="row.plan_status !== 'confirmed'" @click="open(row)">采购</ElButton><ElButton v-if="canOperate && row.can_issue" link type="primary" :disabled="row.plan_status !== 'confirmed'" @click="issuing = row">出料</ElButton></template></ElTableColumn>
     </ElTable>
     <ElPagination v-model:current-page="page" :total="total" :page-size="50" layout="prev, pager, next, total" @current-change="load" />
     <ElDialog :model-value="!!selected" :title="purchase ? '采购到料登记' : '采购'" width="min(480px, 94vw)" align-center :show-close="!saving" :close-on-click-modal="false" :close-on-press-escape="!saving" @update:model-value="visibilityChanged">
       <template v-if="selected"><div class="purchase-context"><strong>{{ selected.factory_code }} · {{ selected.product_name }}</strong><div>{{ selected.part_no }} · {{ selected.part_name }}</div><div>{{ selected.order_no }}</div><div v-if="purchase">采购 #{{ purchase.id }} · 采购数量 {{ purchase.quantity }}</div></div>
-        <ElForm label-position="top" :disabled="saving" @submit.prevent="save"><ElFormItem :label="purchase ? '本次到料数量' : '采购数量'" required><ElInputNumber v-model="quantity" :min="1" :max="purchase ? Number(purchase.quantity) : Number.MAX_SAFE_INTEGER" :precision="0" controls-position="right" /></ElFormItem><ElFormItem label="备注"><ElInput v-model="note" type="textarea" :rows="3" maxlength="1000" /></ElFormItem></ElForm><ElAlert v-if="saveError" :title="saveError" type="error" :closable="false" show-icon />
+        <ElForm label-position="top" :disabled="saving" @submit.prevent="save">
+          <ElFormItem :label="purchase ? '本次到料数量' : '采购数量'" required>
+            <ElInputNumber v-model="quantity" :min="1" :max="purchase ? Number(purchase.quantity) : Number.MAX_SAFE_INTEGER" :precision="0" controls-position="right" />
+          </ElFormItem>
+          <ElFormItem v-if="purchase" label="加工状态" required><ElInput v-model="processingStatus" maxlength="100" /></ElFormItem>
+          <ElFormItem label="备注"><ElInput v-model="note" type="textarea" :rows="3" maxlength="1000" /></ElFormItem>
+        </ElForm>
+        <ElAlert v-if="saveError" :title="saveError" type="error" :closable="false" show-icon />
       </template><template #footer><ElButton :disabled="saving" @click="close">取消</ElButton><ElButton type="primary" :loading="saving" @click="save">{{ purchase ? '登记到料' : '确认采购' }}</ElButton></template>
     </ElDialog>
     <DepartmentMovementDialog v-if="issuing" :order="issuing" direction="issue" @close="issuing = undefined" @changed="changed" />

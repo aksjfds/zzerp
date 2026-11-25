@@ -31,8 +31,7 @@ export function setupRouterGuard(router: Router) {
     }
 
     if (authStore.user?.department_code && to.meta.requiresAuth
-      && (to.name !== 'department-production'
-        || to.params.departmentCode !== authStore.user.department_code)
+      && to.meta.departmentCode !== authStore.user.department_code
       && to.path !== '/forbidden') {
       return getDefaultDashboardPath(authStore.user)
     }

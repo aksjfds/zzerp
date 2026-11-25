@@ -11,12 +11,13 @@ from modules.planning.persistence import (
     ProductionPlanItem,
 )
 from modules.planning.snapshots import (
+    handoff_contexts,
     item_key,
-    order_department_filter,
     order_product_filter,
     snapshot_department_orders,
 )
 from modules.planning.work_orders import serialize_work_orders
+from modules.sales.customer_api import customer_names_by_ids
 
 
 def group_progress(orders, route_orders, product_ids, production_quantities):
@@ -26,8 +27,9 @@ def group_progress(orders, route_orders, product_ids, production_quantities):
             "factory_code": order["factory_code"], "product_name": order["product_name"],
             "order_quantity": order["order_quantity"],
             "task_quantity": production_quantities[order["product_id"]], "materials": {}})
-        material = product["materials"].setdefault(order["material_node_id"], {
-            "material_node_id": order["material_node_id"], "part_no": order["part_no"],
+        group_id = f"finished:{order['product_id']}" if order["department_code"] == "finished" else order["material_node_id"]
+        material = product["materials"].setdefault(group_id, {
+            "material_node_id": group_id, "part_no": order["part_no"],
             "part_name": order["part_name"], "order_quantity": order["order_quantity"],
             "task_quantity": order["task_quantity"], "work_orders": []})
         material["work_orders"].append(order)
@@ -51,19 +53,22 @@ def group_progress(orders, route_orders, product_ids, production_quantities):
     return result
 
 
-def list_production_progress(page, page_size, *, department_scope, order_no=None, product_keyword=None):
+def list_production_progress(page, page_size, *, department_scope, order_no=None, product_keyword=None, plan_id=None):
     if department_scope is not None:
         raise DomainError("progress_access_denied", "生产账号仅可查看所属部门工单", status_code=403)
     with SessionLocal() as session:
-        conditions = [ProductionPlan.status != "draft", ProductionPlan.confirmed_at.is_not(None),
-                      ~order_department_filter("warehouse")]
-        if order_no:
+        session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+        conditions = [ProductionPlan.status != "draft", ProductionPlan.confirmed_at.is_not(None)]
+        if plan_id is not None:
+            conditions.append(ProductionPlan.id == plan_id)
+        elif order_no:
             conditions.append(ProductionPlan.order_no.ilike(f"%{order_no.strip()}%"))
-        if product_keyword:
+        if plan_id is None and product_keyword:
             conditions.append(order_product_filter(product_keyword))
-        plan_query = (select(ProductionPlan.id)
-            .join(DepartmentWorkOrder, DepartmentWorkOrder.production_plan_id == ProductionPlan.id)
-            .where(*conditions).distinct().subquery())
+        statement = select(ProductionPlan.id).where(*conditions)
+        if plan_id is None:
+            statement = statement.join(DepartmentWorkOrder, DepartmentWorkOrder.production_plan_id == ProductionPlan.id).distinct()
+        plan_query = statement.subquery()
         total = session.scalar(select(func.count()).select_from(plan_query)) or 0
         plan_ids = list(session.scalars(select(plan_query.c.id)
             .order_by(plan_query.c.id.desc()).offset((page-1)*page_size).limit(page_size)))
@@ -79,13 +84,54 @@ def list_production_progress(page, page_size, *, department_scope, order_no=None
         production_quantities = {(plan.id, order.product_id): quantity for order, plan, quantity in rows}
         rows = [(order, plan) for order, plan, quantity in rows]
         orders = serialize_work_orders(session, rows, include_components=False)
+        contexts = handoff_contexts(session, {item_key(order) for order, plan in rows})
+        attach_progress_connections(orders, contexts)
         route_orders = snapshot_department_orders(session, {item_key(order) for order, plan in rows})
         progress = group_plan_progress(orders, route_orders, plan_ids, production_quantities)
         completed = completed_quantities(session, orders)
         for plan in progress:
             for product in plan['products']:
                 product['completed_quantity'] = str(completed.get((plan['production_plan_id'], product['product_id']), 0))
+        if plan_id is not None:
+            progress = focused_progress(session, plan_id, progress)
         return progress, total
+
+
+def focused_progress(session, plan_id, progress):
+    plan = session.get(ProductionPlan, plan_id)
+    if plan is None:
+        return []
+    if not progress:
+        customers = customer_names_by_ids(session, {plan.customer_id})
+        progress = [{'production_plan_id': plan.id, 'order_no': plan.order_no,
+                     'customer_name': customers[plan.customer_id], 'products': []}]
+    products = progress[0]['products']
+    zero_tasks = session.scalars(select(ProductionPlanItem).where(
+        ProductionPlanItem.production_plan_id == plan_id, ProductionPlanItem.production_quantity == 0)
+        .order_by(ProductionPlanItem.product_id))
+    products.extend({'product_id': item.product_id, 'factory_code': item.factory_code,
+        'product_name': item.product_name, 'order_quantity': item.order_quantity,
+        'task_quantity': 0, 'completed_quantity': '0', 'materials': []} for item in zero_tasks)
+    products.sort(key=lambda item: item['product_id'])
+    return progress
+
+
+def attach_progress_connections(orders, contexts):
+    by_route = {(order['production_plan_id'], order['product_id'], order['material_node_id'], order['department_node_id']): order['id']
+                for order in orders}
+    for item, context in contexts.items():
+        if any((*item, *key) not in by_route for key in context['routes'].successors):
+            raise DomainError('progress_target_missing', '生产路线工单不完整，无法展示完整进度', status_code=409)
+    for order in orders:
+        item = (order['production_plan_id'], order['product_id'])
+        key = (order['material_node_id'], order['department_node_id'])
+        routes = contexts[item]['routes'].successors
+        if key not in routes:
+            raise DomainError('progress_route_missing', '工单不在计划快照路线中，无法展示完整进度', status_code=409)
+        successors = routes[key]
+        if any((*item, *target) not in by_route for target in successors):
+            raise DomainError('progress_target_missing', '生产路线的下游工单缺失，无法展示完整进度', status_code=409)
+        order['downstream_work_order_ids'] = [by_route[(*item, *target)] for target in sorted(successors)]
 
 
 def group_plan_progress(orders, route_orders, plan_ids, production_quantities):

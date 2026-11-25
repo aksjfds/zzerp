@@ -6,6 +6,7 @@ from schemas.planning import DepartmentWorkOrderResponse, PlanningModel
 
 
 class PurchaseCreate(PlanningModel):
+    processing_status: str | None = Field(default=None, min_length=1, max_length=100)
     quantity: int = Field(strict=True, gt=0, le=9007199254740991)
     note: str = Field(default='', max_length=1000)
     request_id: UUID

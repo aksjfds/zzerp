@@ -8,6 +8,7 @@ from sqlalchemy import (
     JSON,
     TIMESTAMP,
     BigInteger,
+    Boolean,
     CheckConstraint,
     Date,
     ForeignKey,
@@ -23,6 +24,50 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 JSON_TYPE = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
+
+
+class DepartmentHandoffTicket(Base):
+    __tablename__ = 'department_handoff_ticket'
+    __table_args__ = (
+        CheckConstraint("kind IN ('movement', 'warehouse', 'rework', 'repair')", name='ck_handoff_kind'),
+        CheckConstraint("status IN ('pending', 'confirmed', 'received', 'cancelled', 'revoked')", name='ck_handoff_status'),
+        CheckConstraint('revision > 0', name='ck_handoff_revision'),
+        CheckConstraint('quantity > 0 AND quantity <= 9007199254740991 AND source_units_per_item > 0', name='ck_handoff_quantity'),
+        CheckConstraint("(issue_movement_id IS NULL OR kind = 'movement') AND (warehouse_pick_id IS NULL OR kind = 'warehouse') AND (rework_event_id IS NULL OR kind = 'rework') AND (repair_case_id IS NULL OR kind = 'repair')", name='ck_handoff_result_kind'),
+        CheckConstraint("(status IN ('confirmed', 'received', 'revoked') AND confirmed_at IS NOT NULL AND confirmed_by IS NOT NULL AND num_nonnulls(issue_movement_id, warehouse_pick_id, rework_event_id, repair_case_id) = 1) OR (status IN ('pending', 'cancelled') AND confirmed_at IS NULL AND confirmed_by IS NULL AND num_nonnulls(issue_movement_id, warehouse_pick_id, rework_event_id, repair_case_id) = 0)", name='ck_handoff_result'),
+        CheckConstraint("(status = 'received' AND received_at IS NOT NULL AND received_by IS NOT NULL) OR (status <> 'received' AND received_at IS NULL AND received_by IS NULL)", name='ck_handoff_received'),
+        UniqueConstraint('issue_movement_id', name='uq_handoff_issue'),
+        UniqueConstraint('warehouse_pick_id', name='uq_handoff_warehouse'),
+        UniqueConstraint('rework_event_id', name='uq_handoff_rework'),
+        UniqueConstraint('repair_case_id', name='uq_handoff_repair'),
+        Index('idx_handoff_target', 'target_work_order_id', 'id'),
+        Index('idx_handoff_department', 'department_code', 'status', 'id'),
+        Index('idx_handoff_recipient', 'target_department_code', 'status', 'id'),
+        Index('uq_handoff_pending_assignment', 'material_assignment_id', unique=True, postgresql_where=text("status = 'pending' AND material_assignment_id IS NOT NULL")),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    work_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order.id', ondelete='CASCADE'), nullable=False)
+    department_code: Mapped[str] = mapped_column(Text, ForeignKey('production_department.code'), nullable=False)
+    target_department_code: Mapped[str | None] = mapped_column(Text, ForeignKey('production_department.code'), nullable=True)
+    target_work_order_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('department_work_order.id'), nullable=True)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'pending'"))
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text('1'))
+    quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    source_units_per_item: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text('1'))
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False, unique=True)
+    payload: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False)
+    actor_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=False)
+    material_assignment_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('plan_material_stock_allocation.id', ondelete='SET NULL', use_alter=True, name='fk_handoff_assignment'), nullable=True)
+    issue_movement_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('department_work_order_movement.id', use_alter=True, name='fk_handoff_issue'), nullable=True)
+    warehouse_pick_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('warehouse_pick.id', use_alter=True, name='fk_handoff_warehouse'), nullable=True)
+    rework_event_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('qc_rework_event.id', use_alter=True, name='fk_handoff_rework'), nullable=True)
+    repair_case_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('qc_repair_case.id', use_alter=True, name='fk_handoff_repair'), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=text('CURRENT_TIMESTAMP'))
+    confirmed_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    confirmed_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=True)
+    received_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    received_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=True)
 
 
 class PurchaseOrder(Base):
@@ -47,12 +92,14 @@ class PurchaseOrder(Base):
 class PurchaseReceipt(Base):
     __tablename__ = 'purchase_receipt'
     __table_args__ = (
+        CheckConstraint("length(processing_status) BETWEEN 1 AND 100 AND processing_status ~ '[^[:space:]]'", name='ck_purchase_receipt_processing'),
         CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_purchase_receipt_quantity'),
         UniqueConstraint('request_id', name='uq_purchase_receipt_request'),
         Index('uq_purchase_receipt_order', 'purchase_order_id', unique=True, postgresql_where=text('revoked_at IS NULL')),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     purchase_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('purchase_order.id'), nullable=False)
+    processing_status: Mapped[str] = mapped_column(Text, nullable=False)
     quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     note: Mapped[str] = mapped_column(Text, nullable=False, default='')
     request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
@@ -66,6 +113,8 @@ class PurchaseReceipt(Base):
 class OutsourceDispatch(Base):
     __tablename__ = 'outsource_dispatch'
     __table_args__ = (
+        CheckConstraint('(receipt_id IS NULL) <> (rework_receipt_id IS NULL)', name='ck_outsource_dispatch_source'),
+        Index('idx_outsource_dispatch_rework', 'rework_receipt_id', 'id'),
         CheckConstraint("process IN ('etching', 'plating')", name='ck_outsource_process'),
         CheckConstraint("length(btrim(vendor)) BETWEEN 1 AND 100 AND vendor ~ '[^[:space:]]'", name='ck_outsource_vendor'),
         CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_outsource_dispatch_quantity'),
@@ -76,7 +125,8 @@ class OutsourceDispatch(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
     revoked_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=True)
     revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    receipt_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order_movement.id'), nullable=False)
+    receipt_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('department_work_order_movement.id'), nullable=True)
+    rework_receipt_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('qc_rework_event.id', name='fk_outsource_dispatch_rework', use_alter=True), nullable=True)
     process: Mapped[str] = mapped_column(Text, nullable=False)
     vendor: Mapped[str] = mapped_column(Text, nullable=False)
     quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -154,15 +204,19 @@ class ProductionPlanItem(Base):
             name="fk_production_plan_item_plan", ondelete="CASCADE"),
         ForeignKeyConstraint(["product_id"], ["product.id"], name="fk_production_plan_item_product"),
         CheckConstraint("source_version > 0", name="ck_plan_item_source_version"),
+        CheckConstraint("freeze_note IS NULL OR (length(freeze_note) <= 1000 AND freeze_note ~ '[^[:space:]]')", name="ck_plan_item_freeze_note"),
         CheckConstraint("length(btrim(source_version_value)) BETWEEN 1 AND 100", name="ck_plan_item_version_value"),
+        CheckConstraint("finished_stock_quantity >= 0 AND finished_stock_quantity <= order_quantity", name="ck_plan_item_finished_stock"),
         CheckConstraint("order_quantity > 0", name="ck_production_plan_item_order_quantity"),
-        CheckConstraint("production_quantity > 0", name="ck_production_plan_item_production_quantity"),
+        CheckConstraint("production_quantity >= 0 AND (production_quantity > 0 OR finished_stock_quantity = order_quantity)", name="ck_production_plan_item_production_quantity"),
         Index("idx_production_plan_item_product", "product_id"),
     )
     production_plan_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     product_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     customer_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     order_quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    finished_stock_quantity: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text('0'))
+    freeze_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     production_quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     source_version: Mapped[int] = mapped_column(Integer, nullable=False)
     source_version_value: Mapped[str] = mapped_column(Text, nullable=False)
@@ -208,7 +262,7 @@ class DepartmentWorkOrder(Base):
             name="fk_department_work_order_route",
         ),
         UniqueConstraint("production_plan_id", "product_id", "material_node_id", "department_node_id", name="uq_department_work_order_plan_route"),
-        CheckConstraint("task_quantity > 0", name="ck_department_work_order_quantity"),
+        CheckConstraint("task_quantity >= 0", name="ck_department_work_order_quantity"),
         CheckConstraint("schedule_revision > 0", name="ck_department_work_order_schedule_revision"),
         Index("idx_department_work_order_route", "product_id", "material_node_id", "department_node_id"),
         Index("idx_department_work_order_product", "product_id"),
@@ -225,9 +279,42 @@ class DepartmentWorkOrder(Base):
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
 
 
+class GrindingAssignment(Base):
+    __tablename__ = 'grinding_assignment'
+    __table_args__ = (
+        UniqueConstraint('request_id', name='uq_grinding_assignment_request'),
+        UniqueConstraint('id', 'work_order_id', name='uq_grinding_assignment_order'),
+        CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_grinding_assignment_quantity'),
+        CheckConstraint("length(btrim(worker_name)) BETWEEN 1 AND 100 AND length(btrim(process_name)) BETWEEN 1 AND 100", name='ck_grinding_assignment_names'),
+        Index('idx_grinding_assignment_order', 'work_order_id', 'id'),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    work_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order.id'), nullable=False)
+    worker_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('grinding_worker.id'), nullable=False)
+    process_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('grinding_process.id'), nullable=False)
+    worker_name: Mapped[str] = mapped_column(Text, nullable=False)
+    process_name: Mapped[str] = mapped_column(Text, nullable=False)
+    quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    actor_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=text('CURRENT_TIMESTAMP'))
+    revoked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    revoked_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class DepartmentWorkOrderMovement(Base):
     __tablename__ = "department_work_order_movement"
     __table_args__ = (
+        ForeignKeyConstraint(['assignment_id', 'work_order_id'], ['grinding_assignment.id', 'grinding_assignment.work_order_id'], name='fk_movement_assignment_order'),
+        CheckConstraint("processing_status IS NULL OR (direction = 'issue' AND quality_status = 'good' AND length(processing_status) <= 100 AND processing_status ~ '[^[:space:]]')", name='ck_movement_processing'),
+        CheckConstraint("frozen_step IS NULL OR (frozen_step > 0 AND direction = 'issue' AND document_type = 'normal' AND processing_status IS NOT NULL)", name="ck_movement_frozen_step"),
+        CheckConstraint("assignment_id IS NULL OR (direction = 'issue' AND quality_status = 'good')", name='ck_movement_assignment_issue'),
+        Index('idx_movement_assignment', 'assignment_id', 'id'),
+        CheckConstraint("quality_status IN ('good', 'scrap') AND (quality_status = 'good' OR direction = 'issue')", name='ck_movement_quality_status'),
+        CheckConstraint("(document_type = 'normal' AND worker_id IS NULL AND process_id IS NULL) OR (document_type = 'piecework' AND worker_id IS NOT NULL)", name='ck_movement_grinding_refs'),
+        CheckConstraint("(process_id IS NULL AND piecework_process = '') OR (process_id IS NOT NULL AND piecework_process <> '')", name='ck_movement_process_ref'),
         CheckConstraint("(document_type = 'normal' AND piecework_process = '') OR (document_type = 'piecework' AND length(btrim(piecework_process)) <= 100)", name='ck_movement_piecework_process'),
         CheckConstraint("(document_type = 'normal' AND worker_name = '') OR (document_type = 'piecework' AND direction = 'issue' AND length(worker_name) BETWEEN 1 AND 100 AND worker_name ~ '[^[:space:]]')", name="ck_movement_piecework"),
         UniqueConstraint("work_order_id", "request_id", name="uq_department_movement_request"),
@@ -235,7 +322,8 @@ class DepartmentWorkOrderMovement(Base):
         CheckConstraint("quantity > 0 AND quantity <= 9007199254740991", name="ck_department_movement_quantity"),
         Index("idx_department_movement_order", "work_order_id", "created_at", "id"),
         Index("idx_department_movement_actor", "actor_user_id"),
-        Index('idx_movement_piecework_worker', 'worker_name', 'id', postgresql_where=text("document_type = 'piecework'")),
+        Index('idx_movement_piecework_worker', 'worker_id', 'id', postgresql_where=text("document_type = 'piecework'")),
+        Index('idx_movement_frozen', 'id', postgresql_where=text("frozen_step IS NOT NULL AND revoked_at IS NULL")),
         Index("uq_department_movement_ticket", "ticket_id", unique=True, postgresql_where=text("revoked_at IS NULL")),
         Index("uq_department_movement_warehouse_pick", "warehouse_pick_id", unique=True, postgresql_where=text("revoked_at IS NULL")),
         CheckConstraint("(direction = 'issue' AND receipt_source IS NULL AND ticket_id IS NULL AND input_material_node_id IS NULL) OR "
@@ -245,10 +333,17 @@ class DepartmentWorkOrderMovement(Base):
         CheckConstraint("(warehouse_pick_id IS NOT NULL) = (receipt_source IS NOT DISTINCT FROM 'warehouse')", name="ck_department_movement_warehouse_pick"),
     )
 
+    worker_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('grinding_worker.id'), nullable=True)
+    process_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('grinding_process.id'), nullable=True)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     revoked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
     revoked_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=True)
     revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    assignment_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    processing_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    frozen_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_department_code: Mapped[str | None] = mapped_column(Text, ForeignKey('production_department.code'), nullable=True)
+    quality_status: Mapped[str] = mapped_column(Text, nullable=False, default='good', server_default=text("'good'"))
     document_type: Mapped[str] = mapped_column(Text, nullable=False, default='normal', server_default=text("'normal'"))
     worker_name: Mapped[str] = mapped_column(Text, nullable=False, default='', server_default=text("''"))
     piecework_process: Mapped[str] = mapped_column(Text, nullable=False, default='', server_default=text("''"))
@@ -265,17 +360,6 @@ class DepartmentWorkOrderMovement(Base):
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
 
 
-class DepartmentHandoffTicket(Base):
-    __tablename__ = "department_handoff_ticket"
-    __table_args__ = (
-        UniqueConstraint("issue_movement_id", name="uq_handoff_issue"),
-        Index("idx_handoff_target", "target_work_order_id", "id"),
-    )
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    issue_movement_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("department_work_order_movement.id"), nullable=False)
-    target_work_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("department_work_order.id"), nullable=False)
-
-
 class DepartmentMovementReceiptLink(Base):
     __tablename__ = "department_movement_receipt_link"
     issue_movement_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("department_work_order_movement.id"), primary_key=True)
@@ -283,19 +367,72 @@ class DepartmentMovementReceiptLink(Base):
     __table_args__ = (Index("idx_movement_link_receipt", "receipt_movement_id"),)
 
 
+class QcWorker(Base):
+    __tablename__ = 'qc_worker'
+    __table_args__ = (UniqueConstraint('name', name='uq_qc_worker_name'),
+        CheckConstraint("length(name) BETWEEN 1 AND 100 AND name ~ '[^[:space:]]'", name='ck_qc_worker_name'))
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text('true'))
+
+
+class QcReceipt(Base):
+    __tablename__ = 'qc_receipt'
+    __table_args__ = (
+        CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_qc_receipt_quantity'),
+        UniqueConstraint('request_id', name='uq_qc_receipt_request'),
+        Index('idx_qc_receipt_order', 'work_order_id', 'id'),
+        Index('idx_qc_receipt_parent', 'handoff_id', 'id'),
+        Index('uq_qc_receipt_source', 'handoff_id', unique=True, postgresql_where=text('revoked_at IS NULL')),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    handoff_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_handoff_ticket.id'), nullable=False)
+    work_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order.id'), nullable=False)
+    quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    actor_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=text('CURRENT_TIMESTAMP'))
+    revoked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    revoked_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class QcAssignment(Base):
+    __tablename__ = 'qc_assignment'
+    __table_args__ = (
+        CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_qc_assignment_quantity'),
+        UniqueConstraint('request_id', name='uq_qc_assignment_request'),
+        Index('idx_qc_assignment_order', 'work_order_id', 'id'),
+        Index('idx_qc_assignment_parent', 'receipt_id', 'id'),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    receipt_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('qc_receipt.id'), nullable=False)
+    work_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order.id'), nullable=False)
+    worker_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('qc_worker.id'), nullable=False)
+    worker_name: Mapped[str] = mapped_column(Text, nullable=False)
+    quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    actor_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=text('CURRENT_TIMESTAMP'))
+    revoked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    revoked_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class QcInspection(Base):
+    assignment_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('qc_assignment.id'), nullable=False)
     __tablename__ = "qc_inspection"
     __table_args__ = (
         CheckConstraint("(rework_quantity = 0 AND repair_kind IS NULL AND repair_worker_name = '') OR (rework_quantity > 0 AND repair_kind IS NOT NULL AND repair_kind IN ('original', 'cross') AND (repair_kind = 'original' OR repair_worker_name = ''))", name="ck_qc_repair_kind"),
-        Index("uq_qc_inspection_ticket", "source_ticket_id", unique=True, postgresql_where=text("revoked_at IS NULL")),
-        Index("uq_qc_inspection_return", "source_return_id", unique=True, postgresql_where=text("revoked_at IS NULL")),
-        Index("uq_qc_inspection_pick", "source_pick_id", unique=True, postgresql_where=text("revoked_at IS NULL")),
+        Index("uq_qc_inspection_assignment", "assignment_id", unique=True, postgresql_where=text("revoked_at IS NULL")),
         UniqueConstraint("request_id", name="uq_qc_inspection_request"),
         CheckConstraint("(CASE WHEN source_ticket_id IS NULL THEN 0 ELSE 1 END + CASE WHEN source_return_id IS NULL THEN 0 ELSE 1 END + CASE WHEN source_pick_id IS NULL THEN 0 ELSE 1 END) = 1", name="ck_qc_inspection_source"),
-        CheckConstraint("good_quantity >= 0 AND scrap_quantity >= 0 AND rework_quantity >= 0 AND good_quantity + scrap_quantity + rework_quantity BETWEEN 1 AND 9007199254740991", name="ck_qc_inspection_quantities"),
+        CheckConstraint("good_quantity >= 0 AND scrap_quantity >= 0 AND rework_quantity >= 0 AND lost_quantity >= 0 AND good_quantity + scrap_quantity + rework_quantity + lost_quantity BETWEEN 1 AND 9007199254740991", name="ck_qc_inspection_quantities"),
         CheckConstraint("(rework_quantity > 0) = (repair_department_code IS NOT NULL)", name="ck_qc_inspection_repair"),
         CheckConstraint("repair_department_code IS NULL OR repair_department_code <> 'qc'", name="ck_qc_repair_department"),
-        CheckConstraint("(scrap_quantity = 0 AND rework_quantity = 0) OR note ~ '[^[:space:]]'", name="ck_qc_inspection_note"),
+        CheckConstraint("(scrap_quantity = 0 AND rework_quantity = 0 AND lost_quantity = 0) OR note ~ '[^[:space:]]'", name="ck_qc_inspection_note"),
         Index("idx_qc_inspection_order", "work_order_id", "id"),
         Index("idx_qc_inspection_repair", "repair_department_code", "id"),
     )
@@ -308,6 +445,7 @@ class QcInspection(Base):
     source_return_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("qc_rework_event.id", name="fk_qc_inspection_return", use_alter=True), nullable=True)
     source_pick_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("warehouse_pick.id", name="fk_qc_inspection_pick", use_alter=True), nullable=True)
     good_quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    lost_quantity: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default=text('0'))
     scrap_quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     rework_quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     repair_department_code: Mapped[str | None] = mapped_column(Text, ForeignKey("production_department.code"), nullable=True)
@@ -319,8 +457,8 @@ class QcInspection(Base):
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
 
 
-class QcReworkTicket(Base):
-    __tablename__ = "qc_rework_ticket"
+class QcRepairCase(Base):
+    __tablename__ = "qc_repair_case"
     __table_args__ = (UniqueConstraint("inspection_id", name="uq_qc_rework_inspection"),)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     inspection_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("qc_inspection.id"), nullable=False)
@@ -329,17 +467,22 @@ class QcReworkTicket(Base):
 class QcReworkEvent(Base):
     __tablename__ = "qc_rework_event"
     __table_args__ = (
+        CheckConstraint("(worker_id IS NULL AND worker_name = '') OR (action = 'return' AND worker_id IS NOT NULL AND worker_name <> '')", name='ck_rework_worker_ref'),
+        Index('idx_rework_worker', 'worker_id', 'id', postgresql_where=text("action = 'return' AND worker_id IS NOT NULL AND revoked_at IS NULL")),
+        CheckConstraint("length(worker_name) <= 100 AND (action = 'return' OR worker_name = '')", name="ck_rework_worker"),
         Index("uq_qc_rework_event_action", "ticket_id", "action", unique=True, postgresql_where=text("revoked_at IS NULL")),
         UniqueConstraint("request_id", name="uq_qc_rework_event_request"),
         CheckConstraint("action IN ('receive', 'return')", name="ck_qc_rework_event_action"),
         CheckConstraint("quantity > 0 AND quantity <= 9007199254740991", name="ck_qc_rework_event_quantity"),
         CheckConstraint("repaired_quantity >= 0 AND unrepaired_quantity >= 0 AND ((action = 'receive' AND repaired_quantity = 0 AND unrepaired_quantity = 0) OR (action = 'return' AND repaired_quantity + unrepaired_quantity = quantity))", name="ck_qc_rework_event_result"),
     )
+    worker_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('grinding_worker.id'), nullable=True)
+    worker_name: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     revoked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
     revoked_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=True)
     revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    ticket_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("qc_rework_ticket.id"), nullable=False)
+    ticket_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("qc_repair_case.id"), nullable=False)
     action: Mapped[str] = mapped_column(Text, nullable=False)
     quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     repaired_quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -353,13 +496,45 @@ class QcReworkEvent(Base):
 class WarehouseLot(Base):
     __tablename__ = 'warehouse_lot'
     __table_args__ = (
+        ForeignKeyConstraint(['product_id', 'source_version'], ['product_version.product_id', 'product_version.version'], name='fk_warehouse_lot_version'),
+        CheckConstraint("stock_location <> 'transit' OR (completed_material_node_id IS NOT NULL AND completed_department_node_id IS NOT NULL AND completed_step > 0)", name='ck_warehouse_lot_checkpoint'),
+        CheckConstraint("(stock_location = 'finished' AND finished_version IS NOT NULL AND finished_version > 0 AND length(btrim(finished_version_value)) BETWEEN 1 AND 100) OR (stock_location <> 'finished' AND finished_version IS NULL AND finished_version_value = '')", name='ck_warehouse_lot_finished_version'),
+        Index('idx_warehouse_lot_finished', 'product_id', 'finished_version', 'material_key', 'id', postgresql_where=text("stock_location = 'finished'")),
+        CheckConstraint("request_id IS NULL OR (source_department_code IS NOT NULL AND processing_status IS NOT NULL AND processing_status ~ '[^[:space:]]')", name='ck_warehouse_lot_manual_processing'),
+        CheckConstraint("stock_location IN ('transit', 'finished', 'scrap')", name='ck_warehouse_lot_location'),
+        UniqueConstraint('scrap_issue_id', name='uq_warehouse_lot_scrap_issue'),
+        CheckConstraint("(num_nonnulls(receipt_movement_id, purchase_receipt_id, scrap_issue_id, frozen_issue_id) = 1 AND warehouse_order_id IS NOT NULL AND (request_id IS NOT NULL) = (frozen_issue_id IS NOT NULL)) OR (num_nonnulls(receipt_movement_id, purchase_receipt_id, scrap_issue_id, frozen_issue_id) = 0 AND warehouse_order_id IS NULL AND request_id IS NOT NULL AND actor_user_id IS NOT NULL AND note ~ '[^[:space:]]' AND product_label <> '' AND material_label <> '')", name='ck_warehouse_lot_origin'),
+        Index('uq_warehouse_lot_frozen_issue', 'frozen_issue_id', unique=True, postgresql_where=text("revoked_at IS NULL AND frozen_issue_id IS NOT NULL")),
         UniqueConstraint('receipt_movement_id', name='uq_warehouse_lot_receipt'),
+        UniqueConstraint('purchase_receipt_id', name='uq_warehouse_lot_purchase_receipt'),
         CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_warehouse_lot_quantity'),
-        Index('idx_warehouse_lot_pool', 'product_id', 'material_key', 'id'),
+        Index('idx_warehouse_lot_pool', 'product_id', 'material_key', 'stock_location', 'id'),
     )
+    revoked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    revoked_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    request_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True, unique=True)
+    actor_user_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=True)
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    product_label: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    material_label: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    source_department_code: Mapped[str | None] = mapped_column(Text, ForeignKey("production_department.code"), nullable=True)
+    processing_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    finished_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    finished_version_value: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    stock_location: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'transit'"))
+    scrap_issue_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('department_work_order_movement.id'), nullable=True)
+    frozen_issue_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('department_work_order_movement.id'), nullable=True)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    warehouse_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order.id'), nullable=False)
-    receipt_movement_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order_movement.id'), nullable=False)
+    source_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_version_value: Mapped[str] = mapped_column(Text, nullable=False)
+    completed_material_node_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    completed_department_node_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    completed_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completed_department_code: Mapped[str | None] = mapped_column(Text, ForeignKey('production_department.code'), nullable=True)
+    warehouse_order_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('department_work_order.id'), nullable=True)
+    purchase_receipt_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('purchase_receipt.id', name='fk_warehouse_lot_purchase_receipt', use_alter=True), nullable=True)
+    receipt_movement_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('department_work_order_movement.id'), nullable=True)
     product_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('product.id'), nullable=False)
     material_key: Mapped[str] = mapped_column(Text, nullable=False)
     quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -369,15 +544,21 @@ class WarehouseLot(Base):
 class WarehousePick(Base):
     __tablename__ = 'warehouse_pick'
     __table_args__ = (
+        CheckConstraint('handoff_quantity > 0 AND source_units_per_item > 0 AND quantity::numeric = handoff_quantity::numeric * source_units_per_item', name='ck_warehouse_pick_handoff'),
         UniqueConstraint('request_id', name='uq_warehouse_pick_request'),
         CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_warehouse_pick_quantity'),
         Index('idx_warehouse_pick_target', 'target_order_id', 'id'),
+        Index('idx_warehouse_pick_assignment', 'material_assignment_id', 'id'),
     )
+    handoff_quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    source_units_per_item: Mapped[int] = mapped_column(Integer, nullable=False)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     revoked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
     revoked_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('users.id'), nullable=True)
     revoke_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     target_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order.id'), nullable=False)
+    frozen_lot_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('warehouse_lot.id'), nullable=True)
+    material_assignment_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('plan_material_stock_allocation.id'), nullable=False)
     route_warehouse_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order.id'), nullable=False)
     product_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('product.id'), nullable=False)
     material_key: Mapped[str] = mapped_column(Text, nullable=False)
@@ -393,7 +574,98 @@ class WarehouseAllocation(Base):
     __table_args__ = (
         CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_warehouse_allocation_quantity'),
         Index('idx_warehouse_allocation_lot', 'lot_id'),
+        UniqueConstraint('pick_id', 'lot_id', name='uq_allocation_pick_lot'),
+        UniqueConstraint('issue_movement_id', 'lot_id', name='uq_allocation_issue_lot'),
+        CheckConstraint('(pick_id IS NULL) <> (issue_movement_id IS NULL)', name='ck_allocation_source'),
     )
-    pick_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('warehouse_pick.id'), primary_key=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    pick_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('warehouse_pick.id'), nullable=True)
+    issue_movement_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('department_work_order_movement.id'), nullable=True)
+    lot_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('warehouse_lot.id'), nullable=False)
+    quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class PlanFinishedStockAllocation(Base):
+    __tablename__ = 'plan_finished_stock_allocation'
+    __table_args__ = (
+        ForeignKeyConstraint(['production_plan_id', 'product_id'],
+            ['production_plan_item.production_plan_id', 'production_plan_item.product_id'],
+            name='fk_plan_finished_stock_item', ondelete='CASCADE'),
+        CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_plan_finished_stock_quantity'),
+        Index('idx_plan_finished_stock_lot', 'lot_id'),
+    )
+    production_plan_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    product_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     lot_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('warehouse_lot.id'), primary_key=True)
     quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class SalesShipment(Base):
+    __tablename__ = 'sales_shipment'
+    __table_args__ = (
+        UniqueConstraint('id', 'production_plan_id', name='uq_sales_shipment_plan'),
+        UniqueConstraint('request_id', name='uq_sales_shipment_request'),
+        CheckConstraint("(status = 'pending' AND handled_at IS NULL AND handled_by IS NULL) OR "
+                        "(status IN ('shipped', 'cancelled') AND handled_at IS NOT NULL AND handled_by IS NOT NULL)",
+                        name='ck_sales_shipment_status'),
+        Index('idx_sales_shipment_plan', 'production_plan_id', 'status'),
+        Index('idx_sales_shipment_status', 'status', 'id'),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    production_plan_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('production_plan.id'))
+    request_id: Mapped[UUID] = mapped_column(Uuid)
+    status: Mapped[str] = mapped_column(Text, server_default=text("'pending'"))
+    note: Mapped[str] = mapped_column(Text)
+    actor_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id'))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=text('CURRENT_TIMESTAMP'))
+    handled_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    handled_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('users.id'))
+
+
+class SalesShipmentItem(Base):
+    __tablename__ = 'sales_shipment_item'
+    __table_args__ = (
+        ForeignKeyConstraint(['shipment_id', 'production_plan_id'], ['sales_shipment.id', 'sales_shipment.production_plan_id'],
+                             name='fk_sales_shipment_item_shipment'),
+        CheckConstraint('quantity BETWEEN 1 AND 2147483647', name='ck_sales_shipment_item_quantity'),
+    )
+    shipment_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    product_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('product.id'), primary_key=True)
+    production_plan_id: Mapped[int] = mapped_column(BigInteger)
+    quantity: Mapped[int] = mapped_column(Integer)
+    product_label: Mapped[str] = mapped_column(Text)
+    version_value: Mapped[str] = mapped_column(Text)
+
+
+class SalesShipmentAllocation(Base):
+    __tablename__ = 'sales_shipment_allocation'
+    __table_args__ = (
+        ForeignKeyConstraint(['shipment_id', 'product_id'], ['sales_shipment_item.shipment_id', 'sales_shipment_item.product_id'],
+                             name='fk_sales_shipment_allocation_item'),
+        CheckConstraint('quantity > 0 AND reserved_quantity BETWEEN 0 AND quantity', name='ck_sales_shipment_allocation_quantity'),
+        Index('idx_sales_shipment_allocation_lot', 'lot_id'),
+    )
+    shipment_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    product_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    lot_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('warehouse_lot.id'), primary_key=True)
+    quantity: Mapped[int] = mapped_column(Integer)
+    reserved_quantity: Mapped[int] = mapped_column(Integer)
+
+
+class PlanMaterialStockAllocation(Base):
+    __tablename__ = 'plan_material_stock_allocation'
+    __table_args__ = (
+        ForeignKeyConstraint(['production_plan_id', 'product_id'],
+            ['production_plan_item.production_plan_id', 'production_plan_item.product_id'],
+            name='fk_plan_material_stock_item', ondelete='CASCADE'),
+        CheckConstraint('quantity >= 0 AND quantity <= 9007199254740991', name='ck_plan_material_stock_quantity'),
+        Index('idx_plan_material_stock_lot', 'lot_id'),
+        Index('idx_plan_material_stock_plan', 'production_plan_id', 'product_id', 'id'),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    production_plan_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    product_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    lot_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('warehouse_lot.id'), nullable=False)
+    quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    target_work_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order.id'), nullable=False)
+    source_work_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order.id'), nullable=False)

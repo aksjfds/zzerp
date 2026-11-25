@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 
-from domain.handoff_routes import resolve_handoff_routes
+from domain.handoff_routes import department_occurrences, resolve_handoff_routes
 from domain.material_numbers import compact_part_numbers
 from domain.process_flow import material_routes
 from domain.route_order import department_route_order
@@ -11,6 +11,7 @@ from sqlalchemy import select, tuple_
 
 from modules.engineering.product_reference_api import capture_product_snapshot
 from modules.errors import DomainError
+from modules.organization.read_api import department_label
 from modules.planning.persistence import (
     DepartmentWorkOrder,
     PlanProductRoute,
@@ -111,14 +112,17 @@ def order_product_filter(keyword):
 
 
 def snapshot_context(item):
-    flow = ProcessFlowPayload.model_validate(item.process_flow_snapshot)
-    bom = {part["id"]: part for part in item.bom_snapshot}
+    return material_context(item.process_flow_snapshot, item.bom_snapshot)
+
+
+def material_context(flow_json, bom_items):
+    flow = ProcessFlowPayload.model_validate(flow_json)
+    bom = {part["id"]: part for part in bom_items}
     parts = {node.id: bom[node.bom_item_id] for node in flow.nodes if node.type == "part"}
     ranks = department_route_order(flow)
-    occurrences, counts = {}, {}
-    for node in sorted((node for node in flow.nodes if node.type == 'department'), key=lambda node: ranks[node.id]):
-        counts[node.department_code] = counts.get(node.department_code, 0) + 1
-        occurrences[node.id] = counts[node.department_code]
+    routes = resolve_handoff_routes(flow)
+    departments = {node.id: node.department_code for node in flow.nodes if node.type == 'department'}
+    occurrences = department_occurrences(routes, departments, ranks)
     materials = {key: part["part_name"] for key, part in parts.items()}
     receipt_materials = {key: {key} for key in parts}
     requirements = {key: {key: 1} for key in parts}
@@ -130,10 +134,11 @@ def snapshot_context(item):
             members = sorted((parts[key] for key in route.part_node_ids), key=lambda part: part["part_no"])
             materials[route.material_node_id] = "（" + "+".join(part["part_name"] for part in members) + "）装配体"
     return {
-        "departments": {node.id: node.department_code for node in flow.nodes if node.type == "department"},
-        "department_labels": {node.id: node.label for node in flow.nodes if node.type == "department"},
+        "departments": departments,
+        "department_labels": {node.id: department_label(node.department_code, node.label) for node in flow.nodes if node.type == "department"},
         "department_occurrences": occurrences,
-        "routes": resolve_handoff_routes(flow), "materials": materials,
+        "department_sequences": ranks,
+        "routes": routes, "materials": materials,
         "receipt_materials": receipt_materials, "requirements": requirements,
         "product_requirements": {key: part["pcs"] for key, part in parts.items()},
         "parts": {key: {"part_no": part["part_no"], "part_name": part["part_name"]} for key, part in parts.items()},

@@ -1,0 +1,66 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import type { ProgressProduct } from '../api/plans'
+import { workOrderProgress } from '../domain/progressPresentation'
+
+const props = defineProps<{ material: ProgressProduct['materials'][number] }>()
+const nodes = computed(() => props.material.work_orders.map((order, index, orders) => ({
+  order,
+  progress: workOrderProgress(order),
+  label: orders.filter(item => item.department_code === order.department_code).length > 1
+    ? `${order.department_name} · ${order.department_occurrence}` : order.department_name,
+  directNext: !!orders[index + 1] && order.downstream_work_order_ids.includes(orders[index + 1]!.id),
+  branchCount: order.downstream_work_order_ids.length,
+})))
+</script>
+
+<template>
+  <section class="material-route" :aria-label="material.part_name">
+    <div class="material-heading"><span class="tree-branch" aria-hidden="true"></span><div><h4>{{ material.part_name }}</h4><span class="material-target">目标 {{ material.task_quantity }}</span></div></div>
+    <div class="route-strip" tabindex="0" role="group" :aria-label="`${material.part_name}完整路线，可横向滚动`">
+      <ol class="route-nodes">
+        <li v-for="(node, index) in nodes" :key="node.order.id" class="route-step">
+          <button type="button" class="route-node" :class="`is-${node.progress.tone}`" :aria-label="`${node.label}，${node.progress.status}，${node.progress.label}${node.progress.quantity}，目标${node.order.task_quantity}，进度${node.progress.percentage}%`">
+            <ElProgress class="node-progress" :percentage="node.progress.percentage" :show-text="false" :stroke-width="72" :color="node.progress.tone === 'complete' ? 'var(--erp-success-soft)' : 'var(--erp-primary-soft)'" aria-hidden="true" /><span class="node-heading"><span class="node-name">{{ node.label }}</span><span v-if="node.branchCount > 1" class="branch-count">{{ node.branchCount }}路</span></span>
+            <span class="node-quantity"><span>{{ node.progress.label }}</span><strong>{{ node.progress.quantity }}</strong><span>/ {{ node.order.task_quantity }}</span></span>
+          </button>
+          <span v-if="index < nodes.length - 1" class="route-connector" :class="{ 'is-direct': node.directNext }" aria-hidden="true"><svg v-if="node.directNext" viewBox="0 0 24 16" fill="none"><path d="M1 8h20m-5-5 5 5-5 5" /></svg><span v-else>·</span></span>
+        </li>
+      </ol>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.material-route { display: grid; grid-template-columns: 180px minmax(0, 1fr); align-items: center; min-width: 0; padding: 8px 16px 8px 0; }
+.material-route + .material-route { border-top: 1px solid var(--erp-border); }
+.material-heading { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 16px 12px 20px; }
+.tree-branch { align-self: stretch; width: 12px; flex-shrink: 0; border-left: 1px solid var(--erp-border-strong); position: relative; }
+.tree-branch::after { content: ''; position: absolute; top: 18px; width: 12px; border-top: 1px solid var(--erp-border-strong); }
+h4 { margin: 0 0 4px; color: var(--erp-text); font-size: 14px; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
+.material-target { color: var(--erp-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.route-strip { overflow-x: auto; min-width: 0; padding: 4px 2px 8px; margin: 4px; scrollbar-width: thin; scrollbar-color: var(--erp-border-strong) transparent; border-radius: 8px; }
+.route-nodes { display: flex; align-items: center; width: max-content; min-width: 100%; margin: 0; padding: 0; list-style: none; }
+.route-step { display: flex; align-items: center; flex: 1 0 auto; min-width: 0; }
+.route-node { position: relative; isolation: isolate; overflow: hidden; display: flex; flex-direction: column; gap: 8px; flex: 1 0 auto; width: max-content; min-width: 144px; padding: 10px 12px; text-align: left; color: var(--erp-text-secondary); background: var(--erp-surface); border: 1px solid var(--erp-border); border-radius: 8px; cursor: pointer; font: inherit; box-shadow: var(--erp-shadow-sm); transition: transform 150ms ease-out, box-shadow 150ms ease-out, border-color 150ms ease-out; }
+.route-node.is-active { border-color: var(--erp-primary); }
+.route-node.is-complete { border-color: var(--erp-success); }
+.route-node:hover { border-color: var(--erp-primary); box-shadow: var(--erp-shadow-md); transform: translateY(-1px); }
+.route-node:active { transform: scale(.98); box-shadow: var(--erp-shadow-sm); }
+.route-node:focus-visible, .route-strip:focus-visible { outline: 2px solid var(--erp-focus); outline-offset: 2px; }
+.node-heading { display: flex; align-items: center; gap: 8px; }
+.node-progress { position: absolute; inset: 0; pointer-events: none; z-index: -1; }
+.node-progress :deep(.el-progress-bar), .node-progress :deep(.el-progress-bar__outer) { height: 100% !important; }
+.node-progress :deep(.el-progress-bar__outer) { background: transparent; border-radius: 0; }
+.node-progress :deep(.el-progress-bar__inner) { border-radius: 0; transition: width 150ms ease-out, background-color 150ms ease-out; }
+.node-name { font-size: 14px; font-weight: 600; white-space: nowrap; color: var(--erp-text); }
+.branch-count { font-size: 12px; color: var(--erp-primary); white-space: nowrap; }
+.node-quantity { display: flex; align-items: baseline; gap: 4px; font-size: 12px; line-height: 1.5; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.node-quantity strong { font-size: 14px; color: var(--erp-text); font-weight: 700; }
+.is-complete .node-quantity strong { color: var(--erp-success-strong); }
+.route-connector { display: flex; align-items: center; justify-content: center; width: 24px; flex-shrink: 0; color: var(--erp-text-muted); }
+.route-connector svg { width: 22px; height: 16px; stroke: var(--erp-border-strong); stroke-width: 1.5; }
+@media (max-width: 900px) { .material-route { grid-template-columns: 140px minmax(0, 1fr); }.material-heading { padding-left: 12px; gap: 8px; } }
+@media (max-width: 520px) { .material-route { grid-template-columns: 108px minmax(0, 1fr); padding-right: 8px; }.material-heading { padding-left: 8px; padding-right: 8px; }.tree-branch { display: none; } }
+@media (prefers-reduced-motion: reduce) { .route-node, .node-progress :deep(.el-progress-bar__inner) { transition: none; }.route-node:hover, .route-node:active { transform: none; } }
+</style>

@@ -13,6 +13,7 @@ from modules.organization.read_api import (
     uses_assembly_tree,
 )
 from modules.planning.current_records import select_current
+from modules.planning.grinding_assignments import order_assignments
 from modules.planning.material_movements import (
     ensure_plan_without_movements,
     movement_totals,
@@ -22,6 +23,7 @@ from modules.planning.persistence import (
     DepartmentWorkOrderMovement,
     ProductionPlan,
     ProductionPlanItem,
+    QcReceipt,
 )
 from modules.planning.quality_totals import inspection_totals
 from modules.planning.snapshots import (
@@ -51,8 +53,10 @@ def rebuild_work_orders(session, plan: ProductionPlan) -> None:
     for item in items:
         if item.product_id not in routes_by_product:
             raise DomainError("plan_snapshot_routes_missing", "计划产品快照缺少路线，不能确认计划", status_code=409)
+        if item.production_quantity == 0:
+            continue
         for route in routes_by_product[item.product_id]:
-            quantity = item.production_quantity * route.unit_requirement
+            quantity = item.production_quantity if route.department_code == 'finished' else item.production_quantity * route.unit_requirement
             if not 0 < quantity <= 2147483647:
                 raise DomainError("department_task_quantity_invalid", "部门任务数量超出允许范围")
             quantities.append((item.product_id, route.material_node_id, route.department_node_id, quantity))
@@ -64,6 +68,19 @@ def rebuild_work_orders(session, plan: ProductionPlan) -> None:
             material_node_id=material_id, department_node_id=department_id, task_quantity=quantity,
         ))
     session.flush()
+
+
+def component_upstream_names(context, target):
+    upstream = {}
+    for source, targets in sorted(context['routes'].successors.items()):
+        if target not in targets:
+            continue
+        label = context['department_labels'][source[1]]
+        for part in context['requirements'][source[0]]:
+            names = upstream.setdefault(part, [])
+            if label not in names:
+                names.append(label)
+    return upstream
 
 
 def assembly_components(session, orders, routes, contexts):
@@ -83,7 +100,9 @@ def assembly_components(session, orders, routes, contexts):
     for order in assemblies:
         context = contexts[item_key(order)]
         requirements = context["requirements"][order.material_node_id]
+        upstream = component_upstream_names(context, (order.material_node_id, order.department_node_id))
         result[order.id] = [dict(material_node_id=part, **context["parts"][part],
+            upstream_departments=upstream.get(part, []),
             required_quantity=str(order.task_quantity * requirements[part]),
             received_quantity=str(received.get((order.id, part), 0)))
             for part in sorted(requirements, key=lambda part: context["parts"][part]["part_no"])]
@@ -96,9 +115,9 @@ def list_work_orders(
     product_keyword: str | None = None,
 ) -> tuple[list[dict], int]:
     if department_scope is not None:
-        if department_code is not None and department_code != department_scope:
+        if department_code is not None and department_code != department_scope and not (department_scope == 'warehouse' and department_code == 'finished'):
             raise DomainError("department_access_denied", "只能查看本部门工单", status_code=403)
-        department_code = department_scope
+        department_code = department_code or department_scope
     with SessionLocal() as session:
         departments = department_names(session)
         if department_code is not None and department_code not in departments:
@@ -142,7 +161,7 @@ def route_neighbor_names(context):
     } for key, targets in successors.items()}
 
 
-def serialize_work_orders(session, rows, *, include_components=True, departments=None):
+def serialize_work_orders(session, rows, *, include_components=True, include_assignments=True, departments=None):
     if not rows:
         return []
     routes = route_references(session, route_keys={route_key(order) for order, plan in rows})
@@ -157,32 +176,35 @@ def serialize_work_orders(session, rows, *, include_components=True, departments
     neighbors = {key: route_neighbor_names(context) for key, context in contexts.items()}
     components = assembly_components(session, orders, routes, contexts) if include_components else {}
     totals = movement_totals(session, orders, contexts)
+    qc_received = dict(session.execute(select_current(QcReceipt.work_order_id, func.sum(QcReceipt.quantity)).where(QcReceipt.work_order_id.in_({o.id for o in orders})).group_by(QcReceipt.work_order_id)).all())
     quality = inspection_totals(session, {order.id for order in orders if requires_inspection(routes[route_key(order)].department_code)})
     dispatched = warehouse_dispatched(session, {order.id for order in orders if is_warehouse(routes[route_key(order)].department_code)})
+    assignments = order_assignments(session, {order.id for order in orders if routes[route_key(order)].department_code == 'grinding'}) if include_assignments else {}
     data = []
     for order, plan in rows:
         route = routes[route_key(order)]
         item = items[item_key(order)]
         product = item
-        good, scrap, rework = quality.get(order.id, (0, 0, 0))
+        good, scrap, rework, lost = quality.get(order.id, (0, 0, 0, 0))
         data.append({
+            "assignments": assignments.get(order.id, []),
             **neighbors[item_key(order)][(order.material_node_id, order.department_node_id)],
             "id": order.id, "production_plan_id": plan.id, "material_node_id": order.material_node_id, "department_node_id": order.department_node_id,
             "order_no": plan.order_no, "customer_name": customers[plan.customer_id],
             "order_quantity": item.order_quantity,
             "product_id": order.product_id, "factory_code": product.factory_code,
-            "product_name": product.product_name, "part_no": material_number(contexts[item_key(order)], order.material_node_id),
-            "part_name": route.part_name, "department_code": route.department_code,
+            "product_name": product.product_name, "part_no": item.factory_code if route.department_code == 'finished' else material_number(contexts[item_key(order)], order.material_node_id),
+            "part_name": '成品' if route.department_code == 'finished' else route.part_name, "department_code": route.department_code,
             "department_name": departments[route.department_code],
-            "department_occurrence": contexts[item_key(order)]['department_occurrences'][order.department_node_id],
+            "department_occurrence": contexts[item_key(order)]['department_occurrences'][(order.material_node_id, order.department_node_id)],
             "can_receive": allows_receipts(route.department_code),
-            "can_issue": allows_manual_issue(route.department_code) and route.department_code != 'purchase',
+            "can_issue": order.task_quantity > 0 and allows_manual_issue(route.department_code) and route.department_code != 'purchase',
             "requires_inspection": requires_inspection(route.department_code),
-            "good_quantity": str(good), "scrap_quantity": str(scrap), "rework_quantity": str(rework),
+            "lost_quantity": str(lost), "good_quantity": str(good), "scrap_quantity": str(scrap), "rework_quantity": str(rework),
             "task_quantity": order.task_quantity, "plan_status": plan.status,
             "scheduled_date": order.scheduled_date.isoformat() if order.scheduled_date else None,
             "schedule_revision": order.schedule_revision,
-            "received_quantity": str(good + scrap + rework) if requires_inspection(route.department_code) else totals.get(order.id, ("0", "0"))[0],
+            "received_quantity": str(qc_received.get(order.id, 0)) if requires_inspection(route.department_code) else totals.get(order.id, ("0", "0"))[0],
             "issued_quantity": str(int(totals.get(order.id, ("0", "0"))[1]) + dispatched.get(order.id, 0)),
             "components": components.get(order.id, []),
         })

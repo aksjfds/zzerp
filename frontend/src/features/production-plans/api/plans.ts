@@ -2,9 +2,17 @@ import { service } from '@/api/request'
 import type { Operation } from './operations'
 import type { PlanAction, PlanProductSnapshot, ProductionPlan, ProductionPlanInput } from '../domain/types'
 
-export async function queryPlans(page = 1, pageSize = 50) {
+export type PlanSort = 'status' | 'order_date' | 'delivery_date'
+
+export type PlanListFilters = {
+  sort_by?: PlanSort; sort_direction?: 'asc' | 'desc'
+  order_no?: string; product_keyword?: string
+  order_from?: string; order_to?: string; delivery_from?: string; delivery_to?: string
+}
+
+export async function queryPlans(page: number, filters: PlanListFilters, signal: AbortSignal) {
   const response = await service.get<{ data: ProductionPlan[]; total: number }>('/production-plans', {
-    params: { page, page_size: pageSize },
+    params: { page, ...filters }, signal,
   })
   return response.data
 }
@@ -32,6 +40,13 @@ export async function deletePlan(plan: ProductionPlan) {
   })
 }
 
+export async function changeProductFreeze(plan: ProductionPlan, productId: number, note: string | null) {
+  const response = await service.put<{ data: ProductionPlan }>(`/production-plans/${plan.id}/products/${productId}/freeze`, {
+    expected_revision: plan.revision, freeze_note: note,
+  })
+  return response.data.data
+}
+
 export type PlanProduct = {
   version_value: string
   version: number
@@ -50,6 +65,7 @@ export async function queryPlanProducts(customerId: number, keyword = '') {
 
 
 export type WorkOrderComponent = {
+  upstream_departments: string[]
   material_node_id: string
   part_no: string
   part_name: string
@@ -73,7 +89,17 @@ export async function saveWorkOrderSchedule(order: DepartmentWorkOrder, schedule
   return response.data.data
 }
 
+export type GrindingAssignment = {
+  id: number; worker_id: number; process_id: number; worker_name: string; process_name: string
+  quantity: string; issued_quantity: string; remaining_quantity: string; created_at: string; note: string
+}
+export async function createGrindingAssignment(orderId: number, payload: { worker_id: number; process_id: number; quantity: number; request_id: string; note: string }) {
+  return (await service.post<{ data: GrindingAssignment }>(`/production-plans/department-work-orders/${orderId}/assignments`, payload)).data.data
+}
 export type DepartmentWorkOrder = WorkOrderSchedule & {
+  downstream_work_order_ids: number[]
+  lost_quantity: string
+  assignments: GrindingAssignment[]
   department_occurrence: number
   upstream_departments: string[]
   downstream_departments: string[]
@@ -104,16 +130,27 @@ export type DepartmentWorkOrder = WorkOrderSchedule & {
   components: WorkOrderComponent[]
 }
 
-export async function queryDepartmentWorkOrders(params: {
-  page: number; department_code?: string; plan_id?: number; work_order_id?: number
-  order_no?: string; product_keyword?: string
-}) {
-  const response = await service.get<{ data: DepartmentWorkOrder[]; total: number }>(
-    '/production-plans/department-work-orders', { params },
-  )
-  return response.data
+type WorkOrderFilters = {
+  page: number
+  department_code?: string
+  plan_id?: number
+  work_order_id?: number
+  order_no?: string
+  product_keyword?: string
 }
 
+export async function queryDepartmentWorkOrders(params: WorkOrderFilters) {
+  return readWorkOrders('/production-plans/department-work-orders', params)
+}
+
+async function readWorkOrders(path: string, params: WorkOrderFilters) {
+  return (await service.get<{ data: DepartmentWorkOrder[]; total: number }>(path, { params })).data
+}
+
+export function departmentWorkOrderQuery(code: string) {
+  return ({ page, order_no, product_keyword }: WorkOrderFilters) =>
+    readWorkOrders(`/departments/${code}/work-orders`, { page, order_no, product_keyword })
+}
 
 export type ProgressProduct = {
   completed_quantity: string
@@ -132,7 +169,7 @@ export type ProgressProduct = {
   }[]
 }
 
-export async function queryProductionProgress(params: { page: number; order_no?: string; product_keyword?: string }) {
+export async function queryProductionProgress(params: { page: number; order_no?: string; product_keyword?: string; plan_id?: number }) {
   return (await service.get<{ data: ProgressPlan[]; total: number }>(
     '/production-plans/progress', { params: { ...params, page_size: 20 } },
   )).data
@@ -146,9 +183,14 @@ export type ProgressPlan = {
 }
 
 export type DepartmentMovementInput = {
+  freeze_to_warehouse?: boolean
+  processing_status?: string | null
+  source_department_code?: string | null
+  assignment_id?: number | null
+  quality_status: 'good' | 'scrap'
+  worker_id?: number | null
+  process_id?: number | null
   document_type?: 'normal' | 'piecework'
-  worker_name?: string
-  piecework_process?: string
   direction: 'receipt' | 'issue'
   quantity: number
   note: string
@@ -161,6 +203,12 @@ export type DepartmentMovementInput = {
 }
 
 export type DepartmentMovement = Omit<DepartmentMovementInput, 'receipt_source'> & {
+  assignment_worker_name: string
+  assignment_process_name: string
+  is_finished: boolean
+  display_quantity: number
+  worker_id: number | null
+  process_id: number | null
   document_type: 'normal' | 'piecework'
   worker_name: string
   piecework_process: string
@@ -183,10 +231,10 @@ export async function recordDepartmentMovement(orderId: number, payload: Departm
   return response.data.data
 }
 
-export async function queryDepartmentMovements(orderId: number, page = 1, inputMaterialNodeId?: string) {
+export async function queryDepartmentMovements(orderId: number, page = 1, inputMaterialNodeId?: string, assignmentId?: number) {
   const response = await service.get<{ data: DepartmentMovement[]; total: number }>(
     `/production-plans/department-work-orders/${orderId}/movements`,
-    { params: { page, page_size: 50, input_material_node_id: inputMaterialNodeId } },
+    { params: { page, page_size: 50, input_material_node_id: inputMaterialNodeId, assignment_id: assignmentId } },
   )
   return response.data
 }
@@ -198,25 +246,31 @@ export type DepartmentLedgerMovement = DepartmentMovement & {
 export type DepartmentLedgerRecord = Operation & {
   counterpart: string; can_revoke: boolean; revoke_blocker: string | null; movement: DepartmentLedgerMovement | null
 }
-export async function queryDepartmentLedger(page: number, departmentCode?: string) {
+export async function queryDepartmentLedger(page: number, departmentCode?: string, path = '/production-plans/department-movements', workOrderId?: number) {
   return (await service.get<{ data: DepartmentLedgerRecord[]; total: number }>(
-    '/production-plans/department-movements', { params: { page, page_size: 50, department_code: departmentCode } },
+    path, { params: { page, page_size: 50, department_code: departmentCode, work_order_id: workOrderId } },
   )).data
 }
 
 export type HandoffOptions = {
+  freeze_to_warehouse: boolean
+  warehouse_quality_sources: { code: string; name: string; available_quantity: string }[]
+  available_scrap_quantity: string | null
   available_issue_quantity: string | null
   can_receive: boolean
-  targets: { id: number; label: string; department_name: string; can_piecework: boolean }[]
+  targets: { is_warehouse: boolean; requires_processing_status: boolean; is_finished: boolean; source_units_per_item: number; id: number; label: string; department_name: string; can_piecework: boolean }[]
 }
 export type HandoffTicket = {
+  source_record_id: number | null; revision: number; department_code: string
+  status: 'pending' | 'confirmed' | 'received' | 'cancelled' | 'revoked'
+  is_finished: boolean
   outsource_available_quantity: string | null
   outsource_pending_return: boolean
   document_type: 'normal' | 'piecework'
   worker_name: string
   piecework_process: string
-  kind: 'normal' | 'rework' | 'return' | 'warehouse'
-  action: 'none' | 'receive' | 'inspect' | 'rework_receive' | 'rework_return' | 'outsource'
+  kind: 'normal' | 'rework' | 'return' | 'warehouse' | 'frozen' | 'scrap' | 'terminal'
+  action: 'none' | 'receive' | 'inspect' | 'rework_receive' | 'rework_return' | 'outsource' | 'confirm' | 'frozen_receive' | 'qc_receive'
   receipt_id: number | null
   can_receive: boolean
   id: number; ticket_no: string; order_no: string; material_no: string; material_name: string
@@ -224,10 +278,10 @@ export type HandoffTicket = {
   source_department: string; target_department: string; quantity: number; received_quantity: string
   created_at: string; note: string; target_work_order_id: number | null; plan_status: ProductionPlan['status']
 }
-export async function queryHandoffOptions(orderId: number) {
-  return (await service.get<HandoffOptions>(`/production-plans/department-work-orders/${orderId}/handoff-options`)).data
+export async function queryHandoffOptions(orderId: number, assignmentId?: number) {
+  return (await service.get<HandoffOptions>(`/production-plans/department-work-orders/${orderId}/handoff-options`, { params: { assignment_id: assignmentId } })).data
 }
-export async function queryHandoffTickets(params: { page: number; unreceived: boolean; order_no?: string; department_code?: string; direction?: 'incoming' | 'outgoing' }) {
+export async function queryHandoffTickets(params: { page: number; unreceived: boolean; processed?: boolean; order_no?: string; department_code?: string; direction?: 'incoming' | 'outgoing' }) {
   return (await service.get<{ data: HandoffTicket[]; total: number }>('/production-plans/handoff-tickets', { params })).data
 }
 

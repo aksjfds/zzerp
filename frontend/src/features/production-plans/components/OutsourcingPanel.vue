@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { formatBusinessDateTime, formatTimeCell } from '@/shared/format/dateTime'
+import { labelName } from '@/shared/format/labelName'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
@@ -124,23 +126,23 @@ onBeforeUnmount(() => { active = false; revision += 1 })
               <span class="batch-quantities">外发 <b>{{ batch.quantity }}</b> / 回料 <b class="returned">{{ batch.returned_quantity }}</b></span>
               <ElButton v-if="canOperate" link type="primary" :disabled="row.plan_status !== 'confirmed' || remaining(batch.quantity, batch.returned_quantity) <= 0" @click="open(row, batch)">登记到料</ElButton>
             </div>
-            <p class="event-meta">{{ batch.actor_username }} · {{ batch.created_at }}<span v-if="batch.note"> · {{ batch.note }}</span></p>
+            <p class="event-meta">{{ batch.actor_username }} · {{ formatBusinessDateTime(batch.created_at) }}<span v-if="batch.note"> · {{ batch.note }}</span></p>
             <ElTable :data="batch.returns" size="small" empty-text="等待厂商回料">
               <ElTableColumn class-name="returned-cell" prop="quantity" label="回料数量" width="120" align="right" />
               <ElTableColumn prop="actor_username" label="操作人" min-width="100" />
-              <ElTableColumn prop="created_at" label="时间" min-width="180" />
+              <ElTableColumn prop="created_at" label="时间" min-width="180"  :formatter="formatTimeCell" />
               <ElTableColumn prop="note" label="备注" min-width="160" />
             </ElTable>
           </article>
         </div>
       </template></ElTableColumn>
       <ElTableColumn class-name="material-cell" prop="product" label="产品" min-width="180" />
-      <ElTableColumn class-name="material-cell" prop="material" label="配件/装配体" min-width="220" />
+      <ElTableColumn class-name="material-cell" label="配件/装配体" prop="material" min-width="220"><template #default="{ row }">{{ labelName(row.material) }}</template></ElTableColumn>
       <ElTableColumn prop="order_no" label="订单号" min-width="160" />
       <ElTableColumn class-name="quantity-cell" prop="quantity" label="到料数量" width="120" align="right" />
       <ElTableColumn class-name="quantity-cell" prop="dispatched_quantity" label="已外发" width="120" align="right" />
       <ElTableColumn class-name="quantity-cell" label="待外发" width="120" align="right"><template #default="{ row }">{{ remaining(row.quantity, row.dispatched_quantity) }}</template></ElTableColumn>
-      <ElTableColumn prop="created_at" label="到料时间" min-width="180" />
+      <ElTableColumn prop="created_at" label="到料时间" min-width="180"  :formatter="formatTimeCell" />
     </ElTable>
     <ElPagination v-if="!receiptId" v-model:current-page="page" :total="total" :page-size="50" layout="prev, pager, next, total" @current-change="load" />
     <ElDialog :model-value="!!receipt" :title="dispatch ? '登记厂商到料' : '外发单据'" :width="dispatch ? 'min(560px, 94vw)' : 'min(760px, 96vw)'" align-center :close-on-click-modal="false" :close-on-press-escape="!saving && !printing" :show-close="!saving && !printing" @update:model-value="visibilityChanged">

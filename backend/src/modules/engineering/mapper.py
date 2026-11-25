@@ -1,3 +1,4 @@
+from domain.route_order import department_route_order
 from domain.time import business_iso
 from schemas.engineering import ProcessFlowPayload
 
@@ -62,6 +63,13 @@ def serialize_product_detail(
     process_flow = next(
         (item for item in product.process_flows if item.product_version == version), None
     )
+    flow = validate_nodes(
+        session, product.id, version, ProcessFlowPayload.model_validate(
+            process_flow.draft_flow_json
+            if process_flow and process_flow.draft_flow_json is not None
+            else process_flow.flow_json if process_flow else empty_flow
+        ),
+    )
     return {
         "id": product.id,
         "version": version,
@@ -78,13 +86,8 @@ def serialize_product_detail(
         "factory_code": product.factory_code,
         "customer_code": product.customer_code,
         "bom_items": [serialize_bom(item) for item in bom_items],
-        "process_flow": validate_nodes(
-            session, product.id, version, ProcessFlowPayload.model_validate(
-                process_flow.draft_flow_json
-                if process_flow and process_flow.draft_flow_json is not None
-                else process_flow.flow_json if process_flow else empty_flow
-            ),
-        ).model_dump(exclude_none=True),
+        "process_flow": flow.model_dump(exclude_none=True),
+        "department_sequences": department_route_order(flow),
         "process_flow_is_draft": bool(
             process_flow and process_flow.draft_flow_json is not None
         ),

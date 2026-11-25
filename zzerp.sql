@@ -174,6 +174,8 @@ CREATE TABLE production_plan_item (
     customer_id BIGINT NOT NULL,
     order_quantity INT NOT NULL,
     production_quantity INT NOT NULL,
+    finished_stock_quantity INT NOT NULL DEFAULT 0,
+    freeze_note TEXT,
     source_version INT NOT NULL,
     source_version_value TEXT NOT NULL,
     product_name TEXT NOT NULL,
@@ -186,9 +188,11 @@ CREATE TABLE production_plan_item (
         REFERENCES production_plan(id, customer_id) ON DELETE CASCADE,
     CONSTRAINT fk_production_plan_item_product FOREIGN KEY (product_id) REFERENCES product(id),
     CONSTRAINT ck_plan_item_source_version CHECK (source_version > 0),
+    CONSTRAINT ck_plan_item_freeze_note CHECK (freeze_note IS NULL OR (length(freeze_note) <= 1000 AND freeze_note ~ '[^[:space:]]')),
     CONSTRAINT ck_plan_item_version_value CHECK (length(btrim(source_version_value)) BETWEEN 1 AND 100),
+    CONSTRAINT ck_plan_item_finished_stock CHECK (finished_stock_quantity >= 0 AND finished_stock_quantity <= order_quantity),
     CONSTRAINT ck_production_plan_item_order_quantity CHECK (order_quantity > 0),
-    CONSTRAINT ck_production_plan_item_production_quantity CHECK (production_quantity > 0)
+    CONSTRAINT ck_production_plan_item_production_quantity CHECK (production_quantity >= 0 AND (production_quantity > 0 OR finished_stock_quantity = order_quantity))
 );
 CREATE INDEX idx_production_plan_item_product ON production_plan_item(product_id);
 
@@ -261,18 +265,66 @@ CREATE TABLE department_work_order (
         FOREIGN KEY (production_plan_id, product_id, material_node_id, department_node_id)
         REFERENCES plan_product_route(production_plan_id, product_id, material_node_id, department_node_id),
     CONSTRAINT uq_department_work_order_plan_route UNIQUE (production_plan_id, product_id, material_node_id, department_node_id),
-    CONSTRAINT ck_department_work_order_quantity CHECK (task_quantity > 0),
+    CONSTRAINT ck_department_work_order_quantity CHECK (task_quantity >= 0),
     CONSTRAINT ck_department_work_order_schedule_revision CHECK (schedule_revision > 0)
 );
 
 CREATE INDEX idx_department_work_order_route ON department_work_order(product_id, material_node_id, department_node_id);
 CREATE INDEX idx_department_work_order_product ON department_work_order(product_id);
 
+CREATE TABLE grinding_worker (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    CONSTRAINT uq_grinding_worker_name UNIQUE (name),
+    CONSTRAINT ck_grinding_worker_name CHECK (length(name) BETWEEN 1 AND 100 AND name ~ '[^[:space:]]')
+);
+
+CREATE TABLE grinding_process (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    CONSTRAINT uq_grinding_process_name UNIQUE (name),
+    CONSTRAINT ck_grinding_process_name CHECK (length(name) BETWEEN 1 AND 100 AND name ~ '[^[:space:]]')
+);
+
+INSERT INTO grinding_worker (name) VALUES ('张三'), ('李四'), ('王五');
+INSERT INTO grinding_process (name) VALUES ('清光'), ('粗光'), ('扫边');
+
+CREATE TABLE grinding_assignment (
+    id BIGSERIAL PRIMARY KEY,
+    work_order_id BIGINT NOT NULL REFERENCES department_work_order(id),
+    worker_id BIGINT NOT NULL REFERENCES grinding_worker(id),
+    process_id BIGINT NOT NULL REFERENCES grinding_process(id),
+    worker_name TEXT NOT NULL,
+    process_name TEXT NOT NULL,
+    quantity BIGINT NOT NULL,
+    request_id UUID NOT NULL,
+    actor_user_id BIGINT NOT NULL REFERENCES users(id),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at TIMESTAMPTZ,
+    revoked_by BIGINT REFERENCES users(id),
+    revoke_reason TEXT,
+    CONSTRAINT uq_grinding_assignment_request UNIQUE (request_id),
+    CONSTRAINT uq_grinding_assignment_order UNIQUE (id, work_order_id),
+    CONSTRAINT ck_grinding_assignment_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991),
+    CONSTRAINT ck_grinding_assignment_names CHECK (length(btrim(worker_name)) BETWEEN 1 AND 100 AND length(btrim(process_name)) BETWEEN 1 AND 100)
+);
+CREATE INDEX idx_grinding_assignment_order ON grinding_assignment(work_order_id, id);
+
 CREATE TABLE department_work_order_movement (
+    processing_status TEXT,
+    frozen_step INT,
+    source_department_code TEXT REFERENCES production_department(code),
     piecework_process TEXT NOT NULL DEFAULT '',
     revoked_at TIMESTAMPTZ,
     revoked_by BIGINT REFERENCES users(id),
     revoke_reason TEXT,
+    worker_id BIGINT REFERENCES grinding_worker(id),
+    process_id BIGINT REFERENCES grinding_process(id),
+    assignment_id BIGINT,
+    quality_status TEXT NOT NULL DEFAULT 'good',
     document_type TEXT NOT NULL DEFAULT 'normal',
     worker_name TEXT NOT NULL DEFAULT '',
     id BIGSERIAL PRIMARY KEY,
@@ -287,7 +339,14 @@ CREATE TABLE department_work_order_movement (
     warehouse_pick_id BIGINT,
     input_material_node_id TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_movement_assignment_order FOREIGN KEY (assignment_id, work_order_id) REFERENCES grinding_assignment(id, work_order_id),
+    CONSTRAINT ck_movement_processing CHECK (processing_status IS NULL OR (direction = 'issue' AND quality_status = 'good' AND length(processing_status) <= 100 AND processing_status ~ '[^[:space:]]')),
+    CONSTRAINT ck_movement_frozen_step CHECK (frozen_step IS NULL OR (frozen_step > 0 AND direction = 'issue' AND document_type = 'normal' AND processing_status IS NOT NULL)),
+    CONSTRAINT ck_movement_assignment_issue CHECK (assignment_id IS NULL OR (direction = 'issue' AND quality_status = 'good')),
+    CONSTRAINT ck_movement_quality_status CHECK (quality_status IN ('good', 'scrap') AND (quality_status = 'good' OR direction = 'issue')),
     CONSTRAINT uq_department_movement_request UNIQUE (work_order_id, request_id),
+    CONSTRAINT ck_movement_grinding_refs CHECK ((document_type = 'normal' AND worker_id IS NULL AND process_id IS NULL) OR (document_type = 'piecework' AND worker_id IS NOT NULL)),
+    CONSTRAINT ck_movement_process_ref CHECK ((process_id IS NULL AND piecework_process = '') OR (process_id IS NOT NULL AND piecework_process <> '')),
     CONSTRAINT ck_movement_piecework_process CHECK ((document_type = 'normal' AND piecework_process = '') OR (document_type = 'piecework' AND length(btrim(piecework_process)) <= 100)),
     CONSTRAINT ck_movement_piecework CHECK ((document_type = 'normal' AND worker_name = '') OR (document_type = 'piecework' AND direction = 'issue' AND length(worker_name) BETWEEN 1 AND 100 AND worker_name ~ '[^[:space:]]')),
     CONSTRAINT ck_department_movement_warehouse_pick CHECK ((warehouse_pick_id IS NOT NULL) = (receipt_source IS NOT DISTINCT FROM 'warehouse')),
@@ -299,19 +358,55 @@ CREATE TABLE department_work_order_movement (
             AND ((receipt_source = 'ticket' AND ticket_id IS NOT NULL) OR (receipt_source = 'warehouse' AND ticket_id IS NULL))))
 );
 
+CREATE INDEX idx_movement_assignment ON department_work_order_movement(assignment_id, id);
 CREATE UNIQUE INDEX uq_department_movement_warehouse_pick ON department_work_order_movement(warehouse_pick_id) WHERE revoked_at IS NULL;
 CREATE UNIQUE INDEX uq_department_movement_ticket ON department_work_order_movement(ticket_id) WHERE revoked_at IS NULL;
 CREATE INDEX idx_department_movement_order ON department_work_order_movement(work_order_id, created_at, id);
 CREATE INDEX idx_department_movement_actor ON department_work_order_movement(actor_user_id);
-CREATE INDEX idx_movement_piecework_worker ON department_work_order_movement(worker_name, id) WHERE document_type = 'piecework';
+CREATE INDEX idx_movement_piecework_worker ON department_work_order_movement(worker_id, id) WHERE document_type = 'piecework';
+CREATE INDEX idx_movement_frozen ON department_work_order_movement(id) WHERE frozen_step IS NOT NULL AND revoked_at IS NULL;
 
 CREATE TABLE department_handoff_ticket (
     id BIGSERIAL PRIMARY KEY,
-    issue_movement_id BIGINT NOT NULL REFERENCES department_work_order_movement(id),
-    target_work_order_id BIGINT NOT NULL REFERENCES department_work_order(id),
-    CONSTRAINT uq_handoff_issue UNIQUE (issue_movement_id)
+    work_order_id BIGINT NOT NULL REFERENCES department_work_order(id) ON DELETE CASCADE,
+    department_code TEXT NOT NULL REFERENCES production_department(code),
+    target_department_code TEXT REFERENCES production_department(code),
+    target_work_order_id BIGINT REFERENCES department_work_order(id),
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    revision INT NOT NULL DEFAULT 1,
+    quantity BIGINT NOT NULL,
+    source_units_per_item INT NOT NULL DEFAULT 1,
+    request_id UUID NOT NULL UNIQUE,
+    payload JSONB NOT NULL,
+    actor_user_id BIGINT NOT NULL REFERENCES users(id),
+    material_assignment_id BIGINT,
+    issue_movement_id BIGINT REFERENCES department_work_order_movement(id),
+    warehouse_pick_id BIGINT,
+    rework_event_id BIGINT,
+    repair_case_id BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    confirmed_at TIMESTAMPTZ,
+    confirmed_by BIGINT REFERENCES users(id),
+    received_at TIMESTAMPTZ,
+    received_by BIGINT REFERENCES users(id),
+    CONSTRAINT ck_handoff_kind CHECK (kind IN ('movement', 'warehouse', 'rework', 'repair')),
+    CONSTRAINT ck_handoff_status CHECK (status IN ('pending', 'confirmed', 'received', 'cancelled', 'revoked')),
+    CONSTRAINT ck_handoff_revision CHECK (revision > 0),
+    CONSTRAINT ck_handoff_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991 AND source_units_per_item > 0),
+    CONSTRAINT ck_handoff_result_kind CHECK ((issue_movement_id IS NULL OR kind = 'movement') AND (warehouse_pick_id IS NULL OR kind = 'warehouse') AND (rework_event_id IS NULL OR kind = 'rework') AND (repair_case_id IS NULL OR kind = 'repair')),
+    CONSTRAINT ck_handoff_result CHECK ((status IN ('confirmed', 'received', 'revoked') AND confirmed_at IS NOT NULL AND confirmed_by IS NOT NULL AND num_nonnulls(issue_movement_id, warehouse_pick_id, rework_event_id, repair_case_id) = 1) OR (status IN ('pending', 'cancelled') AND confirmed_at IS NULL AND confirmed_by IS NULL AND num_nonnulls(issue_movement_id, warehouse_pick_id, rework_event_id, repair_case_id) = 0)),
+    CONSTRAINT ck_handoff_received CHECK ((status = 'received' AND received_at IS NOT NULL AND received_by IS NOT NULL) OR (status <> 'received' AND received_at IS NULL AND received_by IS NULL)),
+    CONSTRAINT uq_handoff_issue UNIQUE (issue_movement_id),
+    CONSTRAINT uq_handoff_warehouse UNIQUE (warehouse_pick_id),
+    CONSTRAINT uq_handoff_rework UNIQUE (rework_event_id),
+    CONSTRAINT uq_handoff_repair UNIQUE (repair_case_id)
 );
 CREATE INDEX idx_handoff_target ON department_handoff_ticket(target_work_order_id, id);
+CREATE INDEX idx_handoff_department ON department_handoff_ticket(department_code, status, id);
+CREATE INDEX idx_handoff_recipient ON department_handoff_ticket(target_department_code, status, id);
+CREATE UNIQUE INDEX uq_handoff_pending_assignment ON department_handoff_ticket(material_assignment_id)
+    WHERE status = 'pending' AND material_assignment_id IS NOT NULL;
 ALTER TABLE department_work_order_movement ADD FOREIGN KEY (ticket_id) REFERENCES department_handoff_ticket(id);
 
 CREATE TABLE department_movement_receipt_link (
@@ -321,7 +416,48 @@ CREATE TABLE department_movement_receipt_link (
 );
 CREATE INDEX idx_movement_link_receipt ON department_movement_receipt_link(receipt_movement_id);
 
+CREATE TABLE qc_worker (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL CONSTRAINT uq_qc_worker_name UNIQUE CONSTRAINT ck_qc_worker_name CHECK (length(name) BETWEEN 1 AND 100 AND name ~ '[^[:space:]]'),
+    enabled BOOLEAN NOT NULL DEFAULT TRUE
+);
+INSERT INTO qc_worker (name) VALUES ('Peter'), ('Meg'), ('Brian');
+CREATE TABLE qc_receipt (
+    id BIGSERIAL PRIMARY KEY,
+    handoff_id BIGINT NOT NULL REFERENCES department_handoff_ticket(id),
+    work_order_id BIGINT NOT NULL REFERENCES department_work_order(id),
+    quantity BIGINT NOT NULL CONSTRAINT ck_qc_receipt_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991),
+    request_id UUID NOT NULL CONSTRAINT uq_qc_receipt_request UNIQUE,
+    actor_user_id BIGINT NOT NULL REFERENCES users(id),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at TIMESTAMPTZ,
+    revoked_by BIGINT REFERENCES users(id),
+    revoke_reason TEXT
+);
+CREATE INDEX idx_qc_receipt_order ON qc_receipt(work_order_id, id);
+CREATE INDEX idx_qc_receipt_parent ON qc_receipt(handoff_id, id);
+CREATE TABLE qc_assignment (
+    id BIGSERIAL PRIMARY KEY,
+    receipt_id BIGINT NOT NULL REFERENCES qc_receipt(id),
+    work_order_id BIGINT NOT NULL REFERENCES department_work_order(id),
+    worker_id BIGINT NOT NULL REFERENCES qc_worker(id),
+    worker_name TEXT NOT NULL,
+    quantity BIGINT NOT NULL CONSTRAINT ck_qc_assignment_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991),
+    request_id UUID NOT NULL CONSTRAINT uq_qc_assignment_request UNIQUE,
+    actor_user_id BIGINT NOT NULL REFERENCES users(id),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at TIMESTAMPTZ,
+    revoked_by BIGINT REFERENCES users(id),
+    revoke_reason TEXT
+);
+CREATE INDEX idx_qc_assignment_order ON qc_assignment(work_order_id, id);
+CREATE INDEX idx_qc_assignment_parent ON qc_assignment(receipt_id, id);
+CREATE UNIQUE INDEX uq_qc_receipt_source ON qc_receipt(handoff_id) WHERE revoked_at IS NULL;
+
 CREATE TABLE qc_inspection (
+    assignment_id BIGINT NOT NULL REFERENCES qc_assignment(id),
     revoked_at TIMESTAMPTZ,
     revoked_by BIGINT REFERENCES users(id),
     revoke_reason TEXT,
@@ -334,6 +470,7 @@ CREATE TABLE qc_inspection (
     source_pick_id BIGINT,
     good_quantity BIGINT NOT NULL,
     scrap_quantity BIGINT NOT NULL,
+    lost_quantity BIGINT NOT NULL DEFAULT 0,
     rework_quantity BIGINT NOT NULL,
     repair_department_code TEXT REFERENCES production_department(code),
     request_id UUID NOT NULL,
@@ -342,19 +479,18 @@ CREATE TABLE qc_inspection (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT ck_qc_repair_kind CHECK ((rework_quantity = 0 AND repair_kind IS NULL AND repair_worker_name = '') OR (rework_quantity > 0 AND repair_kind IS NOT NULL AND repair_kind IN ('original', 'cross') AND (repair_kind = 'original' OR repair_worker_name = ''))),
     CONSTRAINT uq_qc_inspection_request UNIQUE (request_id),
-    CONSTRAINT ck_qc_inspection_note CHECK ((scrap_quantity = 0 AND rework_quantity = 0) OR note ~ '[^[:space:]]'),
+    CONSTRAINT ck_qc_inspection_note CHECK ((scrap_quantity = 0 AND rework_quantity = 0 AND lost_quantity = 0) OR note ~ '[^[:space:]]'),
     CONSTRAINT ck_qc_inspection_source CHECK ((CASE WHEN source_ticket_id IS NULL THEN 0 ELSE 1 END + CASE WHEN source_return_id IS NULL THEN 0 ELSE 1 END + CASE WHEN source_pick_id IS NULL THEN 0 ELSE 1 END) = 1),
-    CONSTRAINT ck_qc_inspection_quantities CHECK (good_quantity >= 0 AND scrap_quantity >= 0 AND rework_quantity >= 0 AND good_quantity + scrap_quantity + rework_quantity BETWEEN 1 AND 9007199254740991),
+    CONSTRAINT ck_qc_inspection_quantities CHECK (good_quantity >= 0 AND scrap_quantity >= 0 AND rework_quantity >= 0 AND lost_quantity >= 0 AND good_quantity + scrap_quantity + rework_quantity + lost_quantity BETWEEN 1 AND 9007199254740991),
     CONSTRAINT ck_qc_repair_department CHECK (repair_department_code IS NULL OR repair_department_code <> 'qc'),
     CONSTRAINT ck_qc_inspection_repair CHECK ((rework_quantity > 0) = (repair_department_code IS NOT NULL))
 );
 
-CREATE UNIQUE INDEX uq_qc_inspection_pick ON qc_inspection(source_pick_id) WHERE revoked_at IS NULL;
-CREATE UNIQUE INDEX uq_qc_inspection_return ON qc_inspection(source_return_id) WHERE revoked_at IS NULL;
-CREATE UNIQUE INDEX uq_qc_inspection_ticket ON qc_inspection(source_ticket_id) WHERE revoked_at IS NULL;
 CREATE INDEX idx_qc_inspection_order ON qc_inspection(work_order_id, id);
 CREATE INDEX idx_qc_inspection_repair ON qc_inspection(repair_department_code, id);
-CREATE TABLE qc_rework_ticket (
+CREATE UNIQUE INDEX uq_qc_inspection_assignment ON qc_inspection(assignment_id) WHERE revoked_at IS NULL;
+
+CREATE TABLE qc_repair_case (
     id BIGSERIAL PRIMARY KEY,
     inspection_id BIGINT NOT NULL REFERENCES qc_inspection(id),
     CONSTRAINT uq_qc_rework_inspection UNIQUE (inspection_id)
@@ -364,8 +500,10 @@ CREATE TABLE qc_rework_event (
     revoked_by BIGINT REFERENCES users(id),
     revoke_reason TEXT,
     id BIGSERIAL PRIMARY KEY,
-    ticket_id BIGINT NOT NULL REFERENCES qc_rework_ticket(id),
+    ticket_id BIGINT NOT NULL REFERENCES qc_repair_case(id),
     action TEXT NOT NULL,
+    worker_id BIGINT REFERENCES grinding_worker(id),
+    worker_name TEXT NOT NULL DEFAULT '',
     quantity BIGINT NOT NULL,
     repaired_quantity BIGINT NOT NULL,
     unrepaired_quantity BIGINT NOT NULL,
@@ -373,50 +511,250 @@ CREATE TABLE qc_rework_event (
     actor_user_id BIGINT NOT NULL REFERENCES users(id),
     note TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ck_rework_worker_ref CHECK ((worker_id IS NULL AND worker_name = '') OR (action = 'return' AND worker_id IS NOT NULL AND worker_name <> '')),
+    CONSTRAINT ck_rework_worker CHECK (length(worker_name) <= 100 AND (action = 'return' OR worker_name = '')),
     CONSTRAINT uq_qc_rework_event_request UNIQUE (request_id),
     CONSTRAINT ck_qc_rework_event_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991),
     CONSTRAINT ck_qc_rework_event_result CHECK (repaired_quantity >= 0 AND unrepaired_quantity >= 0 AND ((action = 'receive' AND repaired_quantity = 0 AND unrepaired_quantity = 0) OR (action = 'return' AND repaired_quantity + unrepaired_quantity = quantity))),
     CONSTRAINT ck_qc_rework_event_action CHECK (action IN ('receive', 'return'))
 );
 
+CREATE INDEX idx_rework_worker ON qc_rework_event(worker_id, id) WHERE action = 'return' AND worker_id IS NOT NULL AND revoked_at IS NULL;
 CREATE UNIQUE INDEX uq_qc_rework_event_action ON qc_rework_event(ticket_id, action) WHERE revoked_at IS NULL;
 ALTER TABLE qc_inspection ADD CONSTRAINT fk_qc_inspection_return FOREIGN KEY (source_return_id) REFERENCES qc_rework_event(id);
 
 CREATE TABLE warehouse_lot (
     id BIGSERIAL PRIMARY KEY,
-    warehouse_order_id BIGINT NOT NULL REFERENCES department_work_order(id),
-    receipt_movement_id BIGINT NOT NULL REFERENCES department_work_order_movement(id),
+    source_version INT NOT NULL,
+    source_version_value TEXT NOT NULL,
+    completed_material_node_id TEXT,
+    completed_department_node_id TEXT,
+    completed_step INT,
+    completed_department_code TEXT REFERENCES production_department(code),
+    revoked_at TIMESTAMPTZ,
+    revoked_by BIGINT REFERENCES users(id),
+    revoke_reason TEXT,
+    request_id UUID UNIQUE,
+    actor_user_id BIGINT REFERENCES users(id),
+    note TEXT NOT NULL DEFAULT '',
+    product_label TEXT NOT NULL DEFAULT '',
+    material_label TEXT NOT NULL DEFAULT '',
+    source_department_code TEXT REFERENCES production_department(code),
+    processing_status TEXT,
+    stock_location TEXT NOT NULL DEFAULT 'transit',
+    finished_version INT,
+    finished_version_value TEXT NOT NULL DEFAULT '',
+    scrap_issue_id BIGINT REFERENCES department_work_order_movement(id),
+    frozen_issue_id BIGINT REFERENCES department_work_order_movement(id),
+    warehouse_order_id BIGINT REFERENCES department_work_order(id),
+    purchase_receipt_id BIGINT,
+    receipt_movement_id BIGINT REFERENCES department_work_order_movement(id),
     product_id BIGINT NOT NULL REFERENCES product(id),
     material_key TEXT NOT NULL,
     quantity BIGINT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ck_warehouse_lot_origin CHECK (
+        (num_nonnulls(receipt_movement_id, purchase_receipt_id, scrap_issue_id, frozen_issue_id) = 1
+            AND warehouse_order_id IS NOT NULL AND (request_id IS NOT NULL) = (frozen_issue_id IS NOT NULL))
+        OR (num_nonnulls(receipt_movement_id, purchase_receipt_id, scrap_issue_id, frozen_issue_id) = 0
+            AND warehouse_order_id IS NULL AND request_id IS NOT NULL AND actor_user_id IS NOT NULL
+            AND note ~ '[^[:space:]]' AND product_label <> '' AND material_label <> '')),
+    CONSTRAINT ck_warehouse_lot_finished_version CHECK ((stock_location = 'finished' AND finished_version IS NOT NULL AND finished_version > 0 AND length(btrim(finished_version_value)) BETWEEN 1 AND 100) OR (stock_location <> 'finished' AND finished_version IS NULL AND finished_version_value = '')),
+    CONSTRAINT ck_warehouse_lot_manual_processing CHECK (request_id IS NULL OR (source_department_code IS NOT NULL AND processing_status IS NOT NULL AND processing_status ~ '[^[:space:]]')),
+    CONSTRAINT ck_warehouse_lot_location CHECK (stock_location IN ('transit', 'finished', 'scrap')),
+    CONSTRAINT uq_warehouse_lot_scrap_issue UNIQUE (scrap_issue_id),
+    CONSTRAINT uq_warehouse_lot_purchase_receipt UNIQUE (purchase_receipt_id),
     CONSTRAINT uq_warehouse_lot_receipt UNIQUE (receipt_movement_id),
     CONSTRAINT ck_warehouse_lot_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991)
 );
-CREATE INDEX idx_warehouse_lot_pool ON warehouse_lot(product_id, material_key, id);
+ALTER TABLE warehouse_lot ADD CONSTRAINT fk_warehouse_lot_version FOREIGN KEY (product_id, source_version)
+    REFERENCES product_version(product_id, version);
+ALTER TABLE warehouse_lot ADD CONSTRAINT ck_warehouse_lot_checkpoint CHECK (
+    (stock_location <> 'transit') OR (completed_material_node_id IS NOT NULL
+        AND completed_department_node_id IS NOT NULL AND completed_step > 0));
+CREATE INDEX idx_warehouse_lot_pool ON warehouse_lot(product_id, material_key, stock_location, id);
+CREATE UNIQUE INDEX uq_warehouse_lot_frozen_issue ON warehouse_lot(frozen_issue_id) WHERE revoked_at IS NULL AND frozen_issue_id IS NOT NULL;
+CREATE INDEX idx_warehouse_lot_finished ON warehouse_lot(product_id, finished_version, material_key, id) WHERE stock_location = 'finished';
+CREATE TABLE plan_finished_stock_allocation (
+    production_plan_id BIGINT NOT NULL,
+    product_id BIGINT NOT NULL,
+    lot_id BIGINT NOT NULL REFERENCES warehouse_lot(id),
+    quantity BIGINT NOT NULL,
+    PRIMARY KEY (production_plan_id, product_id, lot_id),
+    CONSTRAINT fk_plan_finished_stock_item FOREIGN KEY (production_plan_id, product_id)
+        REFERENCES production_plan_item(production_plan_id, product_id) ON DELETE CASCADE,
+    CONSTRAINT ck_plan_finished_stock_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991)
+);
+CREATE INDEX idx_plan_finished_stock_lot ON plan_finished_stock_allocation(lot_id);
+
+CREATE TABLE plan_material_stock_allocation (
+    id BIGSERIAL PRIMARY KEY,
+    target_work_order_id BIGINT NOT NULL REFERENCES department_work_order(id),
+    source_work_order_id BIGINT NOT NULL REFERENCES department_work_order(id),
+    production_plan_id BIGINT NOT NULL,
+    product_id BIGINT NOT NULL,
+    lot_id BIGINT NOT NULL REFERENCES warehouse_lot(id),
+    quantity BIGINT NOT NULL,
+    CONSTRAINT fk_plan_material_stock_item FOREIGN KEY (production_plan_id, product_id)
+        REFERENCES production_plan_item(production_plan_id, product_id) ON DELETE CASCADE,
+    CONSTRAINT ck_plan_material_stock_quantity CHECK (quantity >= 0 AND quantity <= 9007199254740991)
+);
+CREATE INDEX idx_plan_material_stock_lot ON plan_material_stock_allocation(lot_id);
+CREATE INDEX idx_plan_material_stock_plan ON plan_material_stock_allocation(production_plan_id, product_id, id);
+
+CREATE TABLE sales_shipment (
+    id BIGSERIAL PRIMARY KEY,
+    production_plan_id BIGINT NOT NULL REFERENCES production_plan(id),
+    request_id UUID NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    note TEXT NOT NULL,
+    actor_user_id BIGINT NOT NULL REFERENCES users(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    handled_at TIMESTAMPTZ,
+    handled_by BIGINT REFERENCES users(id),
+    CONSTRAINT uq_sales_shipment_plan UNIQUE (id, production_plan_id),
+    CONSTRAINT uq_sales_shipment_request UNIQUE (request_id),
+    CONSTRAINT ck_sales_shipment_status CHECK ((status = 'pending' AND handled_at IS NULL AND handled_by IS NULL) OR
+        (status IN ('shipped', 'cancelled') AND handled_at IS NOT NULL AND handled_by IS NOT NULL))
+);
+CREATE INDEX idx_sales_shipment_plan ON sales_shipment(production_plan_id, status);
+CREATE INDEX idx_sales_shipment_status ON sales_shipment(status, id);
+
+CREATE TABLE sales_shipment_item (
+    shipment_id BIGINT NOT NULL,
+    product_id BIGINT NOT NULL REFERENCES product(id),
+    production_plan_id BIGINT NOT NULL,
+    quantity INT NOT NULL,
+    product_label TEXT NOT NULL,
+    version_value TEXT NOT NULL,
+    PRIMARY KEY (shipment_id, product_id),
+    CONSTRAINT fk_sales_shipment_item_shipment FOREIGN KEY (shipment_id, production_plan_id)
+        REFERENCES sales_shipment(id, production_plan_id),
+    CONSTRAINT ck_sales_shipment_item_quantity CHECK (quantity BETWEEN 1 AND 2147483647)
+);
+
+CREATE TABLE sales_shipment_allocation (
+    shipment_id BIGINT NOT NULL,
+    product_id BIGINT NOT NULL,
+    lot_id BIGINT NOT NULL REFERENCES warehouse_lot(id),
+    quantity INT NOT NULL,
+    reserved_quantity INT NOT NULL,
+    PRIMARY KEY (shipment_id, product_id, lot_id),
+    CONSTRAINT fk_sales_shipment_allocation_item FOREIGN KEY (shipment_id, product_id)
+        REFERENCES sales_shipment_item(shipment_id, product_id),
+    CONSTRAINT ck_sales_shipment_allocation_quantity CHECK (quantity > 0 AND reserved_quantity BETWEEN 0 AND quantity)
+);
+CREATE INDEX idx_sales_shipment_allocation_lot ON sales_shipment_allocation(lot_id);
+
+CREATE FUNCTION validate_plan_finished_stock() RETURNS TRIGGER AS $$
+DECLARE lot_quantity BIGINT; occupied NUMERIC;
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        RAISE EXCEPTION '订单库存占用不能直接改写，应撤回确认后重新分配' USING ERRCODE = '23514';
+    END IF;
+    SELECT quantity INTO lot_quantity FROM warehouse_lot WHERE id = NEW.lot_id FOR UPDATE;
+    IF NOT EXISTS (SELECT 1 FROM warehouse_lot lot WHERE lot.id = NEW.lot_id
+        AND lot.product_id = NEW.product_id AND lot.stock_location = 'finished' AND lot.revoked_at IS NULL
+        AND EXISTS (SELECT 1 FROM production_plan_item item JOIN production_plan plan ON plan.id = item.production_plan_id
+            WHERE item.production_plan_id = NEW.production_plan_id AND item.product_id = NEW.product_id
+                AND plan.status = 'confirmed')
+        AND ((lot.receipt_movement_id IS NULL AND lot.purchase_receipt_id IS NULL AND lot.scrap_issue_id IS NULL)
+            OR EXISTS (SELECT 1 FROM department_work_order_movement receipt WHERE receipt.id = lot.receipt_movement_id AND receipt.revoked_at IS NULL))) THEN
+        RAISE EXCEPTION '订单只能占用本产品的有效成品库存' USING ERRCODE = '23514';
+    END IF;
+    SELECT COALESCE(SUM(allocation.quantity), 0) INTO occupied FROM plan_finished_stock_allocation allocation
+        JOIN production_plan plan ON plan.id = allocation.production_plan_id
+        WHERE allocation.lot_id = NEW.lot_id AND plan.status = 'confirmed';
+    occupied := occupied + (SELECT COALESCE(SUM(allocation.quantity -
+        CASE WHEN plan.status = 'confirmed' THEN allocation.reserved_quantity ELSE 0 END), 0)
+        FROM sales_shipment_allocation allocation JOIN sales_shipment shipment ON shipment.id = allocation.shipment_id
+        JOIN production_plan plan ON plan.id = shipment.production_plan_id WHERE allocation.lot_id = NEW.lot_id);
+    IF NEW.quantity + occupied > lot_quantity THEN
+        RAISE EXCEPTION '订单占用不能超过成品可用库存' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER trg_plan_finished_stock BEFORE INSERT OR UPDATE ON plan_finished_stock_allocation
+FOR EACH ROW EXECUTE FUNCTION validate_plan_finished_stock();
+
+CREATE FUNCTION validate_sales_shipment_allocation() RETURNS TRIGGER AS $$
+DECLARE lot_qty BIGINT; order_id BIGINT; lot_owner BIGINT;
+DECLARE reserved NUMERIC; reserved_used NUMERIC; unreserved_used NUMERIC; all_reserved NUMERIC;
+BEGIN
+    SELECT lot.quantity, line.production_plan_id, source.production_plan_id
+        INTO lot_qty, order_id, lot_owner
+    FROM warehouse_lot lot
+    JOIN sales_shipment_item line ON line.shipment_id = NEW.shipment_id AND line.product_id = NEW.product_id
+    JOIN production_plan_item item ON (item.production_plan_id, item.product_id) = (line.production_plan_id, line.product_id)
+    LEFT JOIN department_work_order source ON source.id = lot.warehouse_order_id
+    LEFT JOIN department_work_order_movement receipt ON receipt.id = lot.receipt_movement_id
+    WHERE lot.id = NEW.lot_id AND lot.stock_location = 'finished' AND lot.revoked_at IS NULL
+      AND lot.product_id = line.product_id AND (lot.finished_version = item.source_version OR EXISTS (
+          SELECT 1 FROM plan_finished_stock_allocation assigned WHERE assigned.production_plan_id = line.production_plan_id
+              AND assigned.product_id = line.product_id AND assigned.lot_id = lot.id))
+      AND (lot.receipt_movement_id IS NULL OR receipt.revoked_at IS NULL)
+    FOR UPDATE OF lot;
+    IF lot_qty IS NULL THEN
+        RAISE EXCEPTION '销售出库必须使用同产品同外观的有效成品批次' USING ERRCODE = '23514';
+    END IF;
+
+    SELECT COALESCE(SUM(quantity) FILTER (WHERE stock.production_plan_id = order_id), 0), COALESCE(SUM(quantity), 0)
+        INTO reserved, all_reserved
+    FROM plan_finished_stock_allocation stock JOIN production_plan plan ON plan.id = stock.production_plan_id
+    WHERE stock.lot_id = NEW.lot_id AND plan.status = 'confirmed';
+
+    SELECT COALESCE(SUM(allocation.reserved_quantity) FILTER (WHERE shipment.production_plan_id = order_id), 0),
+           COALESCE(SUM(allocation.quantity - CASE WHEN plan.status = 'confirmed' THEN allocation.reserved_quantity ELSE 0 END), 0)
+        INTO reserved_used, unreserved_used
+    FROM sales_shipment_allocation allocation JOIN sales_shipment shipment ON shipment.id = allocation.shipment_id
+    JOIN production_plan plan ON plan.id = shipment.production_plan_id
+    WHERE allocation.lot_id = NEW.lot_id;
+
+    IF reserved_used + NEW.reserved_quantity > reserved OR
+       (NEW.quantity > NEW.reserved_quantity AND lot_owner IS DISTINCT FROM order_id) OR
+       all_reserved + unreserved_used + NEW.quantity - NEW.reserved_quantity > lot_qty THEN
+        RAISE EXCEPTION '销售出库超出订单可用成品库存' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER trg_sales_shipment_lot BEFORE INSERT ON sales_shipment_allocation
+FOR EACH ROW EXECUTE FUNCTION validate_sales_shipment_allocation();
+
 CREATE TABLE warehouse_pick (
+    material_assignment_id BIGINT NOT NULL REFERENCES plan_material_stock_allocation(id),
     revoked_at TIMESTAMPTZ,
     revoked_by BIGINT REFERENCES users(id),
     revoke_reason TEXT,
     id BIGSERIAL PRIMARY KEY,
     target_order_id BIGINT NOT NULL REFERENCES department_work_order(id),
+    frozen_lot_id BIGINT REFERENCES warehouse_lot(id),
     route_warehouse_order_id BIGINT NOT NULL REFERENCES department_work_order(id),
     product_id BIGINT NOT NULL REFERENCES product(id),
     material_key TEXT NOT NULL,
     quantity BIGINT NOT NULL,
+    handoff_quantity BIGINT NOT NULL,
+    source_units_per_item INT NOT NULL,
     request_id UUID NOT NULL,
     actor_user_id BIGINT NOT NULL REFERENCES users(id),
     note TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ck_warehouse_pick_handoff CHECK (handoff_quantity > 0 AND source_units_per_item > 0 AND quantity::numeric = handoff_quantity::numeric * source_units_per_item),
     CONSTRAINT uq_warehouse_pick_request UNIQUE (request_id),
     CONSTRAINT ck_warehouse_pick_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991)
 );
 CREATE INDEX idx_warehouse_pick_target ON warehouse_pick(target_order_id, id);
+CREATE INDEX idx_warehouse_pick_assignment ON warehouse_pick(material_assignment_id, id);
 CREATE TABLE warehouse_allocation (
-    pick_id BIGINT NOT NULL REFERENCES warehouse_pick(id),
+    id BIGSERIAL PRIMARY KEY,
+    pick_id BIGINT REFERENCES warehouse_pick(id),
+    issue_movement_id BIGINT REFERENCES department_work_order_movement(id),
     lot_id BIGINT NOT NULL REFERENCES warehouse_lot(id),
     quantity BIGINT NOT NULL,
-    PRIMARY KEY (pick_id, lot_id),
+    CONSTRAINT ck_allocation_source CHECK ((pick_id IS NULL) <> (issue_movement_id IS NULL)),
+    CONSTRAINT uq_allocation_pick_lot UNIQUE (pick_id, lot_id),
+    CONSTRAINT uq_allocation_issue_lot UNIQUE (issue_movement_id, lot_id),
     CONSTRAINT ck_warehouse_allocation_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991)
 );
 CREATE INDEX idx_warehouse_allocation_lot ON warehouse_allocation(lot_id);
@@ -440,6 +778,7 @@ CREATE TABLE purchase_order (
 CREATE INDEX idx_purchase_order_work_order ON purchase_order(work_order_id, id);
 
 CREATE TABLE purchase_receipt (
+    processing_status TEXT NOT NULL CONSTRAINT ck_purchase_receipt_processing CHECK (length(processing_status) BETWEEN 1 AND 100 AND processing_status ~ '[^[:space:]]'),
     id BIGSERIAL PRIMARY KEY,
     purchase_order_id BIGINT NOT NULL REFERENCES purchase_order(id),
     quantity BIGINT NOT NULL,
@@ -454,13 +793,16 @@ CREATE TABLE purchase_receipt (
     CONSTRAINT uq_purchase_receipt_request UNIQUE (request_id)
 );
 CREATE UNIQUE INDEX uq_purchase_receipt_order ON purchase_receipt(purchase_order_id) WHERE revoked_at IS NULL;
+ALTER TABLE warehouse_lot ADD CONSTRAINT fk_warehouse_lot_purchase_receipt FOREIGN KEY (purchase_receipt_id) REFERENCES purchase_receipt(id);
 
 CREATE TABLE outsource_dispatch (
     revoked_at TIMESTAMPTZ,
     revoked_by BIGINT REFERENCES users(id),
     revoke_reason TEXT,
     id BIGSERIAL PRIMARY KEY,
-    receipt_id BIGINT NOT NULL REFERENCES department_work_order_movement(id),
+    receipt_id BIGINT REFERENCES department_work_order_movement(id),
+    rework_receipt_id BIGINT,
+    CONSTRAINT fk_outsource_dispatch_rework FOREIGN KEY (rework_receipt_id) REFERENCES qc_rework_event(id),
     process TEXT NOT NULL,
     vendor TEXT NOT NULL,
     quantity BIGINT NOT NULL,
@@ -468,6 +810,7 @@ CREATE TABLE outsource_dispatch (
     request_id UUID NOT NULL,
     actor_user_id BIGINT NOT NULL REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ck_outsource_dispatch_source CHECK ((receipt_id IS NULL) <> (rework_receipt_id IS NULL)),
     CONSTRAINT ck_outsource_process CHECK (process IN ('etching', 'plating')),
     CONSTRAINT ck_outsource_vendor CHECK (length(btrim(vendor)) BETWEEN 1 AND 100 AND vendor ~ '[^[:space:]]'),
     CONSTRAINT ck_outsource_dispatch_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991),
@@ -475,6 +818,7 @@ CREATE TABLE outsource_dispatch (
 );
 CREATE INDEX idx_outsource_dispatch_receipt ON outsource_dispatch(receipt_id, id);
 
+CREATE INDEX idx_outsource_dispatch_rework ON outsource_dispatch(rework_receipt_id, id);
 CREATE TABLE outsource_return (
     revoked_at TIMESTAMPTZ,
     revoked_by BIGINT REFERENCES users(id),
@@ -490,6 +834,15 @@ CREATE TABLE outsource_return (
     CONSTRAINT uq_outsource_return_request UNIQUE (request_id)
 );
 CREATE INDEX idx_outsource_return_dispatch ON outsource_return(dispatch_id, id);
+
+ALTER TABLE department_handoff_ticket ADD CONSTRAINT fk_handoff_assignment
+    FOREIGN KEY (material_assignment_id) REFERENCES plan_material_stock_allocation(id) ON DELETE SET NULL;
+ALTER TABLE department_handoff_ticket ADD CONSTRAINT fk_handoff_warehouse
+    FOREIGN KEY (warehouse_pick_id) REFERENCES warehouse_pick(id);
+ALTER TABLE department_handoff_ticket ADD CONSTRAINT fk_handoff_rework
+    FOREIGN KEY (rework_event_id) REFERENCES qc_rework_event(id);
+ALTER TABLE department_handoff_ticket ADD CONSTRAINT fk_handoff_repair
+    FOREIGN KEY (repair_case_id) REFERENCES qc_repair_case(id);
 
 CREATE FUNCTION validate_operation_initial_state() RETURNS TRIGGER AS $$
 BEGIN
@@ -550,7 +903,6 @@ CREATE TRIGGER trg_validate_purchase_receipt BEFORE INSERT ON purchase_receipt
 FOR EACH ROW EXECUTE FUNCTION validate_purchase_receipt();
 
 CREATE FUNCTION validate_purchase_movement() RETURNS TRIGGER AS $$
-DECLARE received NUMERIC; issued NUMERIC;
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM department_work_order wo JOIN plan_product_route route
         ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
@@ -563,14 +915,6 @@ BEGIN
     IF NEW.direction <> 'issue' THEN
         RAISE EXCEPTION '外购到料必须通过采购记录登记' USING ERRCODE = '23514';
     END IF;
-    SELECT COALESCE(SUM(receipt.quantity), 0) INTO received FROM purchase_receipt receipt
-        JOIN purchase_order purchase ON purchase.id = receipt.purchase_order_id
-        WHERE purchase.work_order_id = NEW.work_order_id AND purchase.revoked_at IS NULL AND receipt.revoked_at IS NULL;
-    SELECT COALESCE(SUM(quantity), 0) INTO issued FROM department_work_order_movement
-        WHERE work_order_id = NEW.work_order_id AND direction = 'issue' AND revoked_at IS NULL;
-    IF NEW.quantity > received - issued THEN
-        RAISE EXCEPTION '外购出料不能超过实际采购到料余量' USING ERRCODE = '23514';
-    END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -580,6 +924,19 @@ FOR EACH ROW EXECUTE FUNCTION validate_purchase_movement();
 CREATE FUNCTION validate_outsource_dispatch() RETURNS TRIGGER AS $$
 DECLARE received BIGINT;
 BEGIN
+    IF NEW.rework_receipt_id IS NOT NULL THEN
+        SELECT event.quantity INTO received FROM qc_rework_event event
+            JOIN qc_repair_case ticket ON ticket.id = event.ticket_id
+            JOIN qc_inspection inspection ON inspection.id = ticket.inspection_id
+            WHERE event.id = NEW.rework_receipt_id AND event.action = 'receive' AND event.revoked_at IS NULL
+                AND inspection.revoked_at IS NULL AND inspection.repair_department_code = 'outsource'
+            FOR UPDATE OF event;
+        IF received IS NULL OR NEW.quantity + COALESCE((SELECT SUM(quantity) FROM outsource_dispatch
+            WHERE rework_receipt_id = NEW.rework_receipt_id AND revoked_at IS NULL), 0) > received THEN
+            RAISE EXCEPTION '返修退货累计不能超过已接收返修数量' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
     SELECT movement.quantity INTO received FROM department_work_order_movement movement
         JOIN department_work_order wo ON wo.id = movement.work_order_id
         JOIN plan_product_route route ON
@@ -613,14 +970,68 @@ FOR EACH ROW EXECUTE FUNCTION validate_outsource_return();
 
 CREATE FUNCTION validate_warehouse_lot() RETURNS TRIGGER AS $$
 BEGIN
+    IF NEW.revoked_at IS NOT NULL OR NEW.revoked_by IS NOT NULL OR NEW.revoke_reason IS NOT NULL THEN
+        RAISE EXCEPTION '新增库存不可带撤回状态' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.frozen_issue_id IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM department_work_order_movement issue
+            JOIN department_work_order wo ON wo.id = issue.work_order_id
+            JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
+                = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+            WHERE issue.id = NEW.frozen_issue_id AND issue.revoked_at IS NULL AND issue.frozen_step IS NOT NULL
+                AND wo.id = NEW.warehouse_order_id AND wo.product_id = NEW.product_id AND NEW.stock_location = 'transit'
+                AND NEW.actor_user_id IS NOT NULL AND NEW.processing_status = issue.processing_status
+                AND NEW.source_department_code = COALESCE(issue.source_department_code, route.department_code)
+                AND (NEW.quantity = issue.quantity OR (NEW.quantity < issue.quantity AND NEW.note ~ '[^[:space:]]'))) THEN
+            RAISE EXCEPTION '冻结库存必须来自有效冻结出料' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.scrap_issue_id IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM department_work_order_movement issue
+            JOIN department_work_order wo ON wo.id = issue.work_order_id
+            JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
+                = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+            WHERE issue.id = NEW.scrap_issue_id AND issue.revoked_at IS NULL AND issue.direction = 'issue'
+                AND issue.quality_status = 'scrap' AND route.department_code = 'qc'
+                AND wo.id = NEW.warehouse_order_id AND wo.product_id = NEW.product_id
+                AND issue.quantity = NEW.quantity AND NEW.stock_location = 'scrap') THEN
+            RAISE EXCEPTION '报废库存必须来自QC实际报废出料并进入报废仓' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.purchase_receipt_id IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM purchase_receipt receipt JOIN purchase_order purchase ON purchase.id = receipt.purchase_order_id
+            JOIN department_work_order wo ON wo.id = purchase.work_order_id
+            WHERE receipt.id = NEW.purchase_receipt_id AND receipt.revoked_at IS NULL
+                AND purchase.revoked_at IS NULL AND wo.id = NEW.warehouse_order_id
+                AND wo.product_id = NEW.product_id AND receipt.quantity = NEW.quantity AND NEW.stock_location = 'transit') THEN
+            RAISE EXCEPTION '采购入库批次必须匹配采购到料' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.receipt_movement_id IS NULL THEN RETURN NEW; END IF;
     IF NOT EXISTS (
         SELECT 1 FROM department_work_order_movement movement
         JOIN department_work_order wo ON wo.id = movement.work_order_id
         JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
             = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
-        WHERE movement.id = NEW.receipt_movement_id AND movement.direction = 'receipt'
+        LEFT JOIN department_handoff_ticket ticket ON ticket.id = movement.ticket_id
+        LEFT JOIN department_work_order_movement issue ON issue.id = ticket.issue_movement_id AND issue.revoked_at IS NULL
+        WHERE movement.id = NEW.receipt_movement_id AND movement.revoked_at IS NULL AND movement.direction = 'receipt'
           AND movement.quantity = NEW.quantity AND movement.input_material_node_id = wo.material_node_id
-          AND wo.id = NEW.warehouse_order_id AND wo.product_id = NEW.product_id AND route.department_code = 'warehouse'
+          AND wo.id = NEW.warehouse_order_id AND wo.product_id = NEW.product_id AND route.department_code IN ('warehouse', 'finished')
+          AND NEW.stock_location = CASE WHEN route.department_code = 'finished' THEN 'finished' ELSE 'transit' END
+          AND NEW.processing_status IS NOT DISTINCT FROM issue.processing_status
+          AND NEW.source_department_code IS NOT DISTINCT FROM COALESCE(issue.source_department_code,
+              (SELECT source_route.department_code FROM department_work_order source_work
+                  JOIN plan_product_route source_route ON
+                    (source_route.production_plan_id, source_route.product_id, source_route.material_node_id, source_route.department_node_id)
+                    = (source_work.production_plan_id, source_work.product_id, source_work.material_node_id, source_work.department_node_id)
+                  WHERE source_work.id = issue.work_order_id), route.department_code)
+          AND (route.department_code <> 'finished' OR EXISTS (SELECT 1 FROM production_plan_item item
+              WHERE item.production_plan_id = wo.production_plan_id AND item.product_id = wo.product_id
+                  AND item.source_version = NEW.finished_version AND item.source_version_value = NEW.finished_version_value))
     ) THEN
         RAISE EXCEPTION '仓库批次必须来自对应物料的实际入库流水' USING ERRCODE = '23514';
     END IF;
@@ -629,43 +1040,131 @@ END;
 $$ LANGUAGE plpgsql;
 CREATE TRIGGER trg_validate_warehouse_lot BEFORE INSERT ON warehouse_lot FOR EACH ROW EXECUTE FUNCTION validate_warehouse_lot();
 
-CREATE FUNCTION validate_warehouse_pick() RETURNS TRIGGER AS $$
+CREATE FUNCTION require_scrap_issue_stock() RETURNS TRIGGER AS $$
 BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM department_work_order source JOIN department_work_order target
-        ON (source.production_plan_id, source.product_id) = (target.production_plan_id, target.product_id)
-        JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-            = (source.production_plan_id, source.product_id, source.material_node_id, source.department_node_id)
-        WHERE source.id = NEW.route_warehouse_order_id AND target.id = NEW.target_order_id
-          AND target.product_id = NEW.product_id AND route.department_code = 'warehouse'
-          AND NOT EXISTS (SELECT 1 FROM plan_product_route target_route
-              WHERE (target_route.production_plan_id, target_route.product_id, target_route.material_node_id, target_route.department_node_id)
-                  = (target.production_plan_id, target.product_id, target.material_node_id, target.department_node_id)
-                AND target_route.department_code = 'warehouse')
-    ) THEN
-        RAISE EXCEPTION '领料来源必须为本计划产品的仓库工单' USING ERRCODE = '23514';
+    IF NEW.quality_status = 'scrap' AND NOT EXISTS (SELECT 1 FROM warehouse_lot WHERE scrap_issue_id = NEW.id) THEN
+        RAISE EXCEPTION '报废出料必须同事务进入报废仓' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE CONSTRAINT TRIGGER trg_scrap_issue_stock AFTER INSERT ON department_work_order_movement
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_scrap_issue_stock();
+
+CREATE FUNCTION validate_warehouse_pick() RETURNS TRIGGER AS $$
+DECLARE remaining NUMERIC;
+BEGIN
+    PERFORM id FROM warehouse_lot WHERE id = NEW.frozen_lot_id FOR UPDATE;
+    SELECT reserved.quantity - COALESCE((SELECT SUM(pick.quantity) FROM warehouse_pick pick
+        WHERE pick.material_assignment_id = reserved.id
+            AND pick.revoked_at IS NULL), 0) INTO remaining
+    FROM plan_material_stock_allocation reserved
+    JOIN production_plan plan ON plan.id = reserved.production_plan_id
+    JOIN production_plan_item item ON item.production_plan_id = plan.id AND item.product_id = reserved.product_id
+    JOIN warehouse_lot lot ON lot.id = reserved.lot_id
+    WHERE reserved.id = NEW.material_assignment_id AND reserved.lot_id = NEW.frozen_lot_id
+        AND reserved.target_work_order_id = NEW.target_order_id
+        AND reserved.source_work_order_id = NEW.route_warehouse_order_id AND reserved.product_id = NEW.product_id
+        AND plan.status = 'confirmed' AND item.freeze_note IS NULL AND lot.revoked_at IS NULL
+        AND lot.material_key = NEW.material_key;
+    IF remaining IS NULL OR NEW.quantity > remaining THEN
+        RAISE EXCEPTION '仓库只能按确认订单的剩余划拨出料' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 CREATE TRIGGER trg_validate_warehouse_pick BEFORE INSERT ON warehouse_pick FOR EACH ROW EXECUTE FUNCTION validate_warehouse_pick();
 
+CREATE FUNCTION material_reservation_balances(stock_lot BIGINT)
+RETURNS TABLE (plan_id BIGINT, remaining NUMERIC) AS $$
+    SELECT reserved.production_plan_id, GREATEST(SUM(reserved.quantity) - COALESCE((
+        SELECT SUM(pick.quantity) FROM warehouse_pick pick
+        JOIN plan_material_stock_allocation detail ON detail.id = pick.material_assignment_id
+        WHERE detail.lot_id = stock_lot AND detail.production_plan_id = reserved.production_plan_id
+            AND pick.revoked_at IS NULL), 0), 0)
+    FROM plan_material_stock_allocation reserved
+    JOIN production_plan plan ON plan.id = reserved.production_plan_id
+    WHERE reserved.lot_id = stock_lot AND plan.status = 'confirmed'
+    GROUP BY reserved.production_plan_id
+$$ LANGUAGE sql STABLE;
+
+CREATE FUNCTION validate_plan_material_stock() RETURNS TRIGGER AS $$
+DECLARE capacity BIGINT; occupied NUMERIC; used NUMERIC; own_used NUMERIC;
+BEGIN
+    IF TG_OP = 'UPDATE' AND ROW(NEW.production_plan_id, NEW.product_id, NEW.lot_id)
+        IS DISTINCT FROM ROW(OLD.production_plan_id, OLD.product_id, OLD.lot_id) THEN
+        RAISE EXCEPTION '已有划拨不能更换订单产品或库存批次' USING ERRCODE = '23514';
+    END IF;
+    SELECT quantity INTO capacity FROM warehouse_lot
+        WHERE id = NEW.lot_id AND product_id = NEW.product_id AND stock_location = 'transit' AND revoked_at IS NULL FOR UPDATE;
+    IF capacity IS NULL THEN
+        RAISE EXCEPTION '只能锁定本订单产品的有效半成品批次' USING ERRCODE = '23514';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM production_plan plan
+        JOIN department_work_order target ON target.production_plan_id = plan.id
+        JOIN department_work_order source ON source.production_plan_id = plan.id AND source.product_id = target.product_id
+        WHERE plan.id = NEW.production_plan_id AND plan.status = 'confirmed'
+            AND target.product_id = NEW.product_id AND target.id = NEW.target_work_order_id
+            AND source.id = NEW.source_work_order_id) THEN
+        RAISE EXCEPTION '划拨目标必须属于确认订单产品' USING ERRCODE = '23514';
+    END IF;
+    SELECT COALESCE(SUM(remaining), 0) INTO occupied FROM material_reservation_balances(NEW.lot_id);
+    SELECT COALESCE(SUM(allocation.quantity), 0) INTO used
+    FROM warehouse_allocation allocation
+    LEFT JOIN warehouse_pick pick ON pick.id = allocation.pick_id
+    LEFT JOIN department_work_order_movement issue ON issue.id = allocation.issue_movement_id
+    WHERE allocation.lot_id = NEW.lot_id AND
+        ((pick.id IS NOT NULL AND pick.revoked_at IS NULL) OR (issue.id IS NOT NULL AND issue.revoked_at IS NULL));
+    SELECT COALESCE(SUM(quantity), 0) INTO own_used FROM warehouse_pick
+        WHERE material_assignment_id = NEW.id AND revoked_at IS NULL;
+    IF TG_OP = 'UPDATE' THEN
+        IF own_used > 0 AND ROW(NEW.target_work_order_id, NEW.source_work_order_id)
+            IS DISTINCT FROM ROW(OLD.target_work_order_id, OLD.source_work_order_id) THEN
+            RAISE EXCEPTION '已生成交接票的划拨须先撤回交接再改目标' USING ERRCODE = '23514';
+        END IF;
+        occupied := occupied - GREATEST(OLD.quantity - own_used, 0);
+    END IF;
+    IF NEW.quantity < own_used OR occupied + used + NEW.quantity - own_used > capacity THEN
+        RAISE EXCEPTION '订单锁定超过半成品批次余额' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER trg_plan_material_stock BEFORE INSERT OR UPDATE ON plan_material_stock_allocation
+FOR EACH ROW EXECUTE FUNCTION validate_plan_material_stock();
+
 CREATE FUNCTION validate_warehouse_allocation() RETURNS TRIGGER AS $$
-DECLARE lot_quantity BIGINT; allocated NUMERIC;
+DECLARE lot_quantity BIGINT; allocated NUMERIC; other_reserved NUMERIC; target_plan BIGINT;
 BEGIN
     SELECT quantity INTO lot_quantity FROM warehouse_lot WHERE id = NEW.lot_id FOR UPDATE;
-    IF NOT EXISTS (SELECT 1 FROM warehouse_pick pick JOIN warehouse_lot lot
-        ON pick.product_id = lot.product_id AND pick.material_key = lot.material_key
-        WHERE pick.id = NEW.pick_id AND pick.revoked_at IS NULL AND lot.id = NEW.lot_id
-            AND EXISTS (SELECT 1 FROM department_work_order_movement receipt
-                WHERE receipt.id = lot.receipt_movement_id AND receipt.revoked_at IS NULL)) THEN
-        RAISE EXCEPTION '领料产品和物料规格与库存批次不一致' USING ERRCODE = '23514';
+    IF NOT EXISTS (SELECT 1 FROM warehouse_lot lot WHERE lot.id = NEW.lot_id AND lot.revoked_at IS NULL AND lot.stock_location = 'transit'
+        AND ((num_nonnulls(lot.receipt_movement_id, lot.purchase_receipt_id, lot.scrap_issue_id, lot.frozen_issue_id) = 0)
+            OR EXISTS (SELECT 1 FROM department_work_order_movement receipt WHERE receipt.id = lot.receipt_movement_id AND receipt.revoked_at IS NULL)
+            OR EXISTS (SELECT 1 FROM purchase_receipt receipt WHERE receipt.id = lot.purchase_receipt_id AND receipt.revoked_at IS NULL)
+            OR EXISTS (SELECT 1 FROM department_work_order_movement issue WHERE issue.id = lot.frozen_issue_id AND issue.revoked_at IS NULL))
+        AND (EXISTS (SELECT 1 FROM warehouse_pick pick WHERE pick.id = NEW.pick_id AND pick.revoked_at IS NULL
+                AND pick.product_id = lot.product_id AND pick.material_key = lot.material_key
+                AND ((pick.frozen_lot_id IS NULL AND lot.frozen_issue_id IS NULL) OR pick.frozen_lot_id = lot.id))
+            OR EXISTS (SELECT 1 FROM department_work_order_movement issue JOIN department_work_order wo ON wo.id = issue.work_order_id
+                JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
+                    = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+                WHERE issue.id = NEW.issue_movement_id AND issue.direction = 'issue' AND issue.quality_status = 'good' AND issue.revoked_at IS NULL
+                    AND wo.product_id = lot.product_id AND route.department_code = 'purchase' AND lot.frozen_issue_id IS NULL))) THEN
+        RAISE EXCEPTION '出料与有效库存批次不匹配' USING ERRCODE = '23514';
     END IF;
     SELECT COALESCE(SUM(allocation.quantity), 0) INTO allocated FROM warehouse_allocation allocation
-        JOIN warehouse_pick pick ON pick.id = allocation.pick_id
-        WHERE allocation.lot_id = NEW.lot_id AND pick.revoked_at IS NULL;
-    IF allocated + NEW.quantity > lot_quantity THEN
-        RAISE EXCEPTION '领料数量超过仓库批次库存' USING ERRCODE = '23514';
+        LEFT JOIN warehouse_pick pick ON pick.id = allocation.pick_id
+        LEFT JOIN department_work_order_movement issue ON issue.id = allocation.issue_movement_id
+        WHERE allocation.lot_id = NEW.lot_id AND ((pick.id IS NOT NULL AND pick.revoked_at IS NULL)
+            OR (issue.id IS NOT NULL AND issue.revoked_at IS NULL));
+    SELECT work.production_plan_id INTO target_plan
+    FROM department_work_order work WHERE work.id = COALESCE(
+        (SELECT target_order_id FROM warehouse_pick WHERE id = NEW.pick_id),
+        (SELECT work_order_id FROM department_work_order_movement WHERE id = NEW.issue_movement_id));
+    SELECT COALESCE(SUM(remaining), 0) INTO other_reserved
+        FROM material_reservation_balances(NEW.lot_id) WHERE plan_id <> target_plan;
+    IF allocated + other_reserved + NEW.quantity > lot_quantity THEN
+        RAISE EXCEPTION '出料数量超过库存批次余额' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
@@ -673,19 +1172,32 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER trg_validate_warehouse_allocation BEFORE INSERT ON warehouse_allocation FOR EACH ROW EXECUTE FUNCTION validate_warehouse_allocation();
 
 CREATE FUNCTION validate_warehouse_pick_total() RETURNS TRIGGER AS $$
-DECLARE pick_id_value BIGINT; expected BIGINT; allocated NUMERIC;
+DECLARE pick_id_value BIGINT; issue_id_value BIGINT; expected BIGINT; allocated NUMERIC;
 BEGIN
     IF TG_TABLE_NAME = 'warehouse_pick' THEN pick_id_value := NEW.id;
-    ELSE pick_id_value := NEW.pick_id;
+    ELSIF TG_TABLE_NAME = 'department_work_order_movement' THEN
+        IF NEW.direction <> 'issue' OR NOT EXISTS (SELECT 1 FROM department_work_order wo JOIN plan_product_route route
+            ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
+                = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+            WHERE wo.id = NEW.work_order_id AND route.department_code = 'purchase') THEN RETURN NEW; END IF;
+        issue_id_value := NEW.id;
+    ELSE pick_id_value := NEW.pick_id; issue_id_value := NEW.issue_movement_id;
     END IF;
-    SELECT quantity INTO expected FROM warehouse_pick WHERE id = pick_id_value;
-    SELECT COALESCE(SUM(quantity), 0) INTO allocated FROM warehouse_allocation WHERE pick_id = pick_id_value;
+    IF issue_id_value IS NOT NULL THEN
+        SELECT quantity INTO expected FROM department_work_order_movement WHERE id = issue_id_value;
+        SELECT COALESCE(SUM(quantity), 0) INTO allocated FROM warehouse_allocation WHERE issue_movement_id = issue_id_value;
+    ELSE
+        SELECT quantity INTO expected FROM warehouse_pick WHERE id = pick_id_value;
+        SELECT COALESCE(SUM(quantity), 0) INTO allocated FROM warehouse_allocation WHERE pick_id = pick_id_value;
+    END IF;
     IF expected IS DISTINCT FROM allocated THEN
-        RAISE EXCEPTION '领料单数量必须等于全部批次扣减数量' USING ERRCODE = '23514';
+        RAISE EXCEPTION '出料数量必须等于全部批次扣减数量' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+CREATE CONSTRAINT TRIGGER trg_purchase_issue_allocation_total AFTER INSERT ON department_work_order_movement
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION validate_warehouse_pick_total();
 CREATE CONSTRAINT TRIGGER trg_warehouse_pick_total AFTER INSERT ON warehouse_pick DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION validate_warehouse_pick_total();
 CREATE CONSTRAINT TRIGGER trg_warehouse_allocation_total AFTER INSERT ON warehouse_allocation DEFERRABLE INITIALLY DEFERRED
@@ -696,7 +1208,7 @@ BEGIN
     IF NEW.warehouse_pick_id IS NOT NULL THEN
         PERFORM id FROM warehouse_pick WHERE id = NEW.warehouse_pick_id FOR UPDATE;
         IF EXISTS (SELECT 1 FROM warehouse_pick WHERE id = NEW.warehouse_pick_id
-            AND NEW.quantity < quantity) AND NEW.note !~ '[^[:space:]]' THEN
+            AND NEW.quantity < handoff_quantity) AND NEW.note !~ '[^[:space:]]' THEN
             RAISE EXCEPTION '到料数量小于仓库交接票数量，必须填写备注' USING ERRCODE = '23514';
         END IF;
     END IF;
@@ -704,13 +1216,13 @@ BEGIN
         SELECT 1 FROM department_work_order wo JOIN plan_product_route route
         ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
         = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
-        WHERE wo.id = NEW.work_order_id AND route.department_code = 'warehouse'
-    ) THEN RAISE EXCEPTION '仓库出料必须通过库存出料流程' USING ERRCODE = '23514';
+        WHERE wo.id = NEW.work_order_id AND route.department_code IN ('warehouse', 'finished')
+    ) THEN RAISE EXCEPTION '仓库及成品入仓不能直接登记部门出料' USING ERRCODE = '23514';
     END IF;
     IF NEW.warehouse_pick_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM warehouse_pick pick JOIN department_work_order source ON source.id = pick.route_warehouse_order_id
         WHERE pick.id = NEW.warehouse_pick_id AND pick.revoked_at IS NULL AND pick.target_order_id = NEW.work_order_id
-          AND NEW.quantity <= pick.quantity AND NEW.direction = 'receipt'
+          AND NEW.quantity <= pick.handoff_quantity AND NEW.direction = 'receipt'
           AND NEW.input_material_node_id = source.material_node_id
     ) THEN RAISE EXCEPTION '仓库领料到料必须匹配对应领料单' USING ERRCODE = '23514';
     END IF;
@@ -718,6 +1230,35 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 CREATE TRIGGER trg_validate_warehouse_movement BEFORE INSERT ON department_work_order_movement FOR EACH ROW EXECUTE FUNCTION validate_warehouse_movement();
+
+CREATE FUNCTION validate_qc_receipt_assignment() RETURNS TRIGGER AS $$
+DECLARE available BIGINT; expected_order BIGINT;
+BEGIN
+    PERFORM plan.id FROM production_plan plan JOIN department_work_order wo ON wo.production_plan_id = plan.id
+        WHERE wo.id = NEW.work_order_id FOR UPDATE OF plan;
+    IF TG_TABLE_NAME = 'qc_receipt' THEN
+        SELECT quantity, target_work_order_id INTO available, expected_order FROM department_handoff_ticket
+            WHERE id = NEW.handoff_id AND target_department_code = 'qc' AND status = 'confirmed' FOR UPDATE;
+        IF available IS NULL OR NEW.work_order_id <> expected_order OR NEW.quantity > available
+            OR (NEW.quantity < available AND NEW.note !~ '[^[:space:]]') THEN
+            RAISE EXCEPTION 'QC到料必须匹配有效交接单数量，少到料须备注' USING ERRCODE = '23514';
+        END IF;
+    ELSE
+        SELECT quantity, work_order_id INTO available, expected_order FROM qc_receipt
+            WHERE id = NEW.receipt_id AND revoked_at IS NULL FOR UPDATE;
+        available := available - (SELECT COALESCE(sum(quantity), 0) FROM qc_assignment WHERE receipt_id = NEW.receipt_id AND revoked_at IS NULL);
+        IF available IS NULL OR NEW.work_order_id <> expected_order OR NEW.quantity > available
+            OR NOT EXISTS (SELECT 1 FROM qc_worker WHERE id = NEW.worker_id AND enabled AND name = NEW.worker_name) THEN
+            RAISE EXCEPTION 'QC派工超出未派数量或工人无效' USING ERRCODE = '23514';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER trg_qc_receipt_validate BEFORE INSERT ON qc_receipt FOR EACH ROW EXECUTE FUNCTION validate_qc_receipt_assignment();
+CREATE TRIGGER trg_qc_assignment_validate BEFORE INSERT ON qc_assignment FOR EACH ROW EXECUTE FUNCTION validate_qc_receipt_assignment();
+CREATE TRIGGER trg_qc_receipt_initial BEFORE INSERT ON qc_receipt FOR EACH ROW EXECUTE FUNCTION validate_operation_initial_state();
+CREATE TRIGGER trg_qc_assignment_initial BEFORE INSERT ON qc_assignment FOR EACH ROW EXECUTE FUNCTION validate_operation_initial_state();
 
 CREATE FUNCTION validate_qc_inspection() RETURNS TRIGGER AS $$
 DECLARE expected_quantity BIGINT;
@@ -731,21 +1272,28 @@ BEGIN
         RAISE EXCEPTION '质检记录必须归属QC工单' USING ERRCODE = '23514';
     END IF;
     IF NEW.source_ticket_id IS NOT NULL THEN
-        SELECT issue.quantity INTO expected_quantity FROM department_handoff_ticket ticket
+        SELECT ticket.quantity INTO expected_quantity FROM department_handoff_ticket ticket
             JOIN department_work_order_movement issue ON issue.id = ticket.issue_movement_id
             WHERE ticket.id = NEW.source_ticket_id AND ticket.target_work_order_id = NEW.work_order_id AND issue.revoked_at IS NULL;
         IF EXISTS (SELECT 1 FROM department_work_order_movement WHERE ticket_id = NEW.source_ticket_id AND revoked_at IS NULL) THEN
             RAISE EXCEPTION '此来料已登记到料' USING ERRCODE = '23514';
         END IF;
     ELSIF NEW.source_pick_id IS NOT NULL THEN
-        SELECT quantity INTO expected_quantity FROM warehouse_pick WHERE id = NEW.source_pick_id AND revoked_at IS NULL AND target_order_id = NEW.work_order_id;
+        SELECT handoff_quantity INTO expected_quantity FROM warehouse_pick WHERE id = NEW.source_pick_id AND revoked_at IS NULL AND target_order_id = NEW.work_order_id;
     ELSE
         SELECT event.quantity INTO expected_quantity FROM qc_rework_event event
-            JOIN qc_rework_ticket ticket ON ticket.id = event.ticket_id
+            JOIN qc_repair_case ticket ON ticket.id = event.ticket_id
             JOIN qc_inspection original ON original.id = ticket.inspection_id
             WHERE event.id = NEW.source_return_id AND event.revoked_at IS NULL AND original.revoked_at IS NULL AND event.action = 'return' AND original.work_order_id = NEW.work_order_id;
     END IF;
-    IF expected_quantity IS NULL OR NEW.good_quantity + NEW.scrap_quantity + NEW.rework_quantity <> expected_quantity THEN
+    SELECT assignment.quantity INTO expected_quantity FROM qc_assignment assignment
+        JOIN qc_receipt receipt ON receipt.id = assignment.receipt_id
+        JOIN department_handoff_ticket document ON document.id = receipt.handoff_id
+        WHERE assignment.id = NEW.assignment_id AND assignment.revoked_at IS NULL AND receipt.revoked_at IS NULL
+            AND assignment.work_order_id = NEW.work_order_id AND document.status = 'received'
+            AND ((NEW.source_ticket_id = document.id AND document.kind = 'movement')
+                OR NEW.source_pick_id = document.warehouse_pick_id OR NEW.source_return_id = document.rework_event_id);
+    IF expected_quantity IS NULL OR NEW.good_quantity + NEW.scrap_quantity + NEW.rework_quantity + NEW.lost_quantity <> expected_quantity THEN
         RAISE EXCEPTION '质检分类数量必须等于来料数量' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
@@ -760,9 +1308,9 @@ BEGIN
     PERFORM plan.id FROM production_plan plan
         JOIN department_work_order wo ON wo.production_plan_id = plan.id
         JOIN qc_inspection inspection ON inspection.work_order_id = wo.id
-        JOIN qc_rework_ticket ticket ON ticket.inspection_id = inspection.id
+        JOIN qc_repair_case ticket ON ticket.inspection_id = inspection.id
         WHERE ticket.id = NEW.ticket_id FOR UPDATE OF plan;
-    SELECT inspection.rework_quantity INTO ticket_quantity FROM qc_rework_ticket ticket
+    SELECT inspection.rework_quantity INTO ticket_quantity FROM qc_repair_case ticket
         JOIN qc_inspection inspection ON inspection.id = ticket.inspection_id WHERE ticket.id = NEW.ticket_id AND inspection.revoked_at IS NULL;
     IF ticket_quantity IS NULL THEN
         RAISE EXCEPTION '原质检已撤回' USING ERRCODE = '23514';
@@ -779,6 +1327,20 @@ BEGIN
         IF received_quantity IS NULL OR NEW.quantity <> received_quantity THEN
             RAISE EXCEPTION '返修回交总数必须等于实际接收数量' USING ERRCODE = '23514';
         END IF;
+        IF EXISTS (SELECT 1 FROM qc_repair_case ticket JOIN qc_inspection inspection ON inspection.id = ticket.inspection_id
+            WHERE ticket.id = NEW.ticket_id AND inspection.repair_department_code = 'outsource') THEN
+            IF NEW.quantity <> COALESCE((SELECT SUM(dispatch.quantity) FROM outsource_dispatch dispatch
+                JOIN qc_rework_event receipt ON receipt.id = dispatch.rework_receipt_id
+                WHERE receipt.ticket_id = NEW.ticket_id AND receipt.action = 'receive'
+                    AND receipt.revoked_at IS NULL AND dispatch.revoked_at IS NULL), 0)
+                OR NEW.quantity <> COALESCE((SELECT SUM(arrival.quantity) FROM outsource_return arrival
+                    JOIN outsource_dispatch dispatch ON dispatch.id = arrival.dispatch_id
+                    JOIN qc_rework_event receipt ON receipt.id = dispatch.rework_receipt_id
+                    WHERE receipt.ticket_id = NEW.ticket_id AND receipt.action = 'receive'
+                        AND receipt.revoked_at IS NULL AND dispatch.revoked_at IS NULL AND arrival.revoked_at IS NULL), 0) THEN
+                RAISE EXCEPTION '委外返修须全部退货厂商并登记回料后才能回交QC' USING ERRCODE = '23514';
+            END IF;
+        END IF;
     END IF;
     RETURN NEW;
 END;
@@ -786,8 +1348,51 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER trg_validate_qc_rework_event BEFORE INSERT ON qc_rework_event
 FOR EACH ROW EXECUTE FUNCTION validate_qc_rework_event();
 
+CREATE FUNCTION validate_grinding_assignment() RETURNS TRIGGER AS $$
+BEGIN
+    PERFORM plan.id FROM production_plan plan JOIN department_work_order wo ON wo.production_plan_id = plan.id
+        WHERE wo.id = NEW.work_order_id AND plan.status = 'confirmed' FOR UPDATE OF plan;
+    IF NOT FOUND OR NOT EXISTS (SELECT 1 FROM department_work_order wo JOIN plan_product_route route
+        ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
+            = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+        WHERE wo.id = NEW.work_order_id AND route.department_code = 'grinding') THEN
+        RAISE EXCEPTION '派工必须归属已确认的磨房工单' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER trg_validate_grinding_assignment BEFORE INSERT ON grinding_assignment
+FOR EACH ROW EXECUTE FUNCTION validate_grinding_assignment();
+
+CREATE FUNCTION validate_assignment_issue() RETURNS TRIGGER AS $$
+DECLARE claimed BIGINT; issued NUMERIC;
+BEGIN
+    IF NEW.assignment_id IS NOT NULL THEN
+        PERFORM plan.id FROM production_plan plan JOIN department_work_order wo ON wo.production_plan_id = plan.id
+            WHERE wo.id = NEW.work_order_id FOR UPDATE OF plan;
+        SELECT quantity INTO claimed FROM grinding_assignment WHERE id = NEW.assignment_id
+            AND work_order_id = NEW.work_order_id AND revoked_at IS NULL FOR UPDATE;
+        SELECT COALESCE(SUM(quantity), 0) INTO issued FROM department_work_order_movement
+            WHERE assignment_id = NEW.assignment_id AND revoked_at IS NULL;
+        IF claimed IS NULL OR NEW.quantity + issued > claimed THEN
+            RAISE EXCEPTION '派工出料必须属于有效派工且不超过剩余领料' USING ERRCODE = '23514';
+        END IF;
+        IF NEW.document_type = 'piecework' AND NOT EXISTS (SELECT 1 FROM grinding_assignment
+            WHERE id = NEW.assignment_id AND (worker_id, process_id, worker_name, process_name)
+                = (NEW.worker_id, NEW.process_id, NEW.worker_name, NEW.piecework_process)) THEN
+            RAISE EXCEPTION '计件工人和工艺必须来自派工单' USING ERRCODE = '23514';
+        END IF;
+    ELSIF NEW.document_type = 'piecework' THEN
+        RAISE EXCEPTION '计件出料必须来自派工单' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER trg_validate_assignment_issue BEFORE INSERT ON department_work_order_movement
+FOR EACH ROW EXECUTE FUNCTION validate_assignment_issue();
+
 CREATE FUNCTION validate_qc_movement() RETURNS TRIGGER AS $$
-DECLARE good NUMERIC; issued NUMERIC;
+DECLARE available NUMERIC; issued NUMERIC;
 BEGIN
     IF EXISTS (SELECT 1 FROM department_work_order wo JOIN plan_product_route route
         ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
@@ -798,12 +1403,18 @@ BEGIN
         IF NEW.direction = 'receipt' THEN
             RAISE EXCEPTION 'QC来料必须登记质检' USING ERRCODE = '23514';
         END IF;
-        SELECT COALESCE(SUM(good_quantity), 0) INTO good FROM qc_inspection WHERE work_order_id = NEW.work_order_id AND revoked_at IS NULL;
-        SELECT COALESCE(SUM(quantity), 0) INTO issued FROM department_work_order_movement
-            WHERE work_order_id = NEW.work_order_id AND direction = 'issue' AND revoked_at IS NULL;
-        IF NEW.quantity > good - issued THEN
-            RAISE EXCEPTION 'QC出料不能超过合格余量' USING ERRCODE = '23514';
+        IF NEW.quality_status = 'good' AND NEW.source_department_code IS NULL THEN
+            RAISE EXCEPTION 'QC合格出料必须记录实际来料部门' USING ERRCODE = '23514';
         END IF;
+        SELECT COALESCE(SUM(CASE WHEN NEW.quality_status = 'scrap' THEN scrap_quantity ELSE good_quantity END), 0)
+            INTO available FROM qc_inspection WHERE work_order_id = NEW.work_order_id AND revoked_at IS NULL;
+        SELECT COALESCE(SUM(quantity), 0) INTO issued FROM department_work_order_movement
+            WHERE work_order_id = NEW.work_order_id AND direction = 'issue' AND revoked_at IS NULL AND quality_status = NEW.quality_status;
+        IF NEW.quantity > available - issued THEN
+            RAISE EXCEPTION 'QC出料不能超过对应合格/报废余量' USING ERRCODE = '23514';
+        END IF;
+    ELSIF NEW.quality_status = 'scrap' THEN
+        RAISE EXCEPTION '仅QC可以登记报废出料' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
@@ -813,19 +1424,35 @@ FOR EACH ROW EXECUTE FUNCTION validate_qc_movement();
 
 CREATE FUNCTION validate_handoff_ticket() RETURNS TRIGGER AS $$
 BEGIN
+    IF NEW.target_work_order_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM department_work_order source JOIN department_work_order target
+            ON target.id = NEW.target_work_order_id
+        WHERE source.id = NEW.work_order_id AND source.production_plan_id = target.production_plan_id
+            AND source.product_id = target.product_id
+    ) THEN
+        RAISE EXCEPTION '交接单来源与目标必须属于同订单同产品' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.issue_movement_id IS NULL OR NEW.target_work_order_id IS NULL THEN
+        RETURN NEW;
+    END IF;
     IF NOT EXISTS (
         SELECT 1 FROM department_work_order_movement AS issue
         JOIN department_work_order AS source ON source.id = issue.work_order_id
         JOIN department_work_order AS target ON target.id = NEW.target_work_order_id
-        WHERE issue.id = NEW.issue_movement_id AND issue.direction = 'issue'
+        WHERE issue.id = NEW.issue_movement_id AND issue.work_order_id = NEW.work_order_id AND issue.direction = 'issue' AND issue.quality_status = 'good' AND issue.frozen_step IS NULL
             AND source.production_plan_id = target.production_plan_id AND source.product_id = target.product_id
+            AND issue.quantity::numeric = NEW.quantity::numeric * NEW.source_units_per_item
+            AND (NEW.source_units_per_item = 1 OR EXISTS (SELECT 1 FROM plan_product_route route
+                WHERE (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
+                    = (target.production_plan_id, target.product_id, target.material_node_id, target.department_node_id)
+                    AND route.department_code = 'finished'))
     ) THEN
         RAISE EXCEPTION '交接票必须引用同计划的出料和目标工单' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
-CREATE TRIGGER trg_validate_handoff_ticket BEFORE INSERT ON department_handoff_ticket
+CREATE TRIGGER trg_validate_handoff_ticket BEFORE INSERT OR UPDATE OF issue_movement_id, target_work_order_id, quantity, source_units_per_item ON department_handoff_ticket
 FOR EACH ROW EXECUTE FUNCTION validate_handoff_ticket();
 
 CREATE FUNCTION validate_piecework_route() RETURNS TRIGGER AS $$
@@ -840,6 +1467,13 @@ BEGIN
             = (target.production_plan_id, target.product_id, target.material_node_id, target.department_node_id)
         WHERE ticket.issue_movement_id = NEW.id AND sr.department_code = 'grinding' AND tr.department_code = 'qc'
     ) THEN RAISE EXCEPTION '计件单仅允许磨房向QC交接' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.assignment_id IS NOT NULL AND NEW.document_type <> 'piecework' AND EXISTS (
+        SELECT 1 FROM department_handoff_ticket ticket JOIN department_work_order target ON target.id = ticket.target_work_order_id
+        JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
+            = (target.production_plan_id, target.product_id, target.material_node_id, target.department_node_id)
+        WHERE ticket.issue_movement_id = NEW.id AND route.department_code = 'qc'
+    ) THEN RAISE EXCEPTION '派工交QC必须记录派工工人计件信息' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
@@ -868,10 +1502,10 @@ DECLARE
     issue_quantity BIGINT;
 BEGIN
     IF NEW.receipt_source = 'ticket' THEN
-        SELECT issue.quantity INTO issue_quantity
+        SELECT ticket.quantity INTO issue_quantity
         FROM department_handoff_ticket AS ticket
         JOIN department_work_order_movement AS issue ON issue.id = ticket.issue_movement_id
-        WHERE ticket.id = NEW.ticket_id FOR UPDATE OF ticket;
+        WHERE ticket.id = NEW.ticket_id AND ticket.status = 'confirmed' FOR UPDATE OF ticket;
         IF NOT FOUND THEN
             RAISE EXCEPTION '交接票不存在' USING ERRCODE = '23514';
         END IF;
@@ -903,7 +1537,7 @@ FOR EACH ROW EXECUTE FUNCTION validate_ticket_receipt();
 CREATE FUNCTION protect_department_movement_history() RETURNS TRIGGER AS $$
 BEGIN
     IF TG_OP = 'UPDATE' AND TG_TABLE_NAME IN ('department_work_order_movement', 'qc_inspection',
-        'qc_rework_event', 'warehouse_pick', 'outsource_dispatch', 'outsource_return', 'purchase_order', 'purchase_receipt') THEN
+        'qc_rework_event', 'qc_receipt', 'qc_assignment', 'warehouse_lot', 'warehouse_pick', 'outsource_dispatch', 'outsource_return', 'purchase_order', 'purchase_receipt', 'grinding_assignment') THEN
         IF (to_jsonb(OLD)->>'revoked_at') IS NULL AND (to_jsonb(NEW)->>'revoked_at') IS NOT NULL
             AND (to_jsonb(NEW)->>'revoked_by') IS NOT NULL
             AND (to_jsonb(NEW)->>'revoke_reason') ~ '[^[:space:]]'
@@ -915,6 +1549,20 @@ BEGIN
     RAISE EXCEPTION '到料和出料流水不能修改或删除' USING ERRCODE = '23514';
 END;
 $$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_sales_shipment_allocation_immutable BEFORE UPDATE OR DELETE ON sales_shipment_allocation
+FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
+CREATE TRIGGER trg_sales_shipment_allocation_no_truncate BEFORE TRUNCATE ON sales_shipment_allocation
+FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
+CREATE TRIGGER trg_sales_shipment_item_immutable BEFORE UPDATE OR DELETE ON sales_shipment_item
+FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
+CREATE TRIGGER trg_sales_shipment_item_no_truncate BEFORE TRUNCATE ON sales_shipment_item
+FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
+
+CREATE TRIGGER trg_grinding_assignment_immutable BEFORE UPDATE OR DELETE ON grinding_assignment
+FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
+CREATE TRIGGER trg_grinding_assignment_no_truncate BEFORE TRUNCATE ON grinding_assignment
+FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
 
 CREATE TRIGGER trg_purchase_order_immutable BEFORE UPDATE OR DELETE ON purchase_order
 FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
@@ -938,9 +1586,9 @@ CREATE TRIGGER trg_qc_inspection_immutable BEFORE UPDATE OR DELETE ON qc_inspect
 FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
 CREATE TRIGGER trg_qc_inspection_no_truncate BEFORE TRUNCATE ON qc_inspection
 FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
-CREATE TRIGGER trg_qc_rework_ticket_immutable BEFORE UPDATE OR DELETE ON qc_rework_ticket
+CREATE TRIGGER trg_qc_repair_case_immutable BEFORE UPDATE OR DELETE ON qc_repair_case
 FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
-CREATE TRIGGER trg_qc_rework_ticket_no_truncate BEFORE TRUNCATE ON qc_rework_ticket
+CREATE TRIGGER trg_qc_repair_case_no_truncate BEFORE TRUNCATE ON qc_repair_case
 FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
 CREATE TRIGGER trg_qc_rework_event_immutable BEFORE UPDATE OR DELETE ON qc_rework_event
 FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
@@ -968,10 +1616,62 @@ CREATE TRIGGER trg_department_movement_no_truncate
 BEFORE TRUNCATE ON department_work_order_movement
 FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
 
+CREATE FUNCTION protect_handoff_document() RETURNS TRIGGER AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        IF OLD.status IN ('pending', 'cancelled') THEN RETURN OLD; END IF;
+        RAISE EXCEPTION '已确认交接单不得删除' USING ERRCODE = '23514';
+    END IF;
+    IF OLD.status <> 'pending' AND
+        (to_jsonb(NEW) - ARRAY['status', 'revision', 'received_at', 'received_by']) IS DISTINCT FROM
+        (to_jsonb(OLD) - ARRAY['status', 'revision', 'received_at', 'received_by']) THEN
+        RAISE EXCEPTION '已确认交接单内容不得修改' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
 CREATE TRIGGER trg_handoff_immutable BEFORE UPDATE OR DELETE ON department_handoff_ticket
-FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
+FOR EACH ROW EXECUTE FUNCTION protect_handoff_document();
 CREATE TRIGGER trg_handoff_no_truncate BEFORE TRUNCATE ON department_handoff_ticket
 FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
+
+CREATE FUNCTION require_operation_handoff() RETURNS TRIGGER AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'department_work_order_movement' THEN
+        IF NEW.direction <> 'issue' THEN RETURN NEW; END IF;
+        IF EXISTS (SELECT 1 FROM department_handoff_ticket d WHERE d.issue_movement_id = NEW.id
+            AND d.work_order_id = NEW.work_order_id AND NEW.quantity::numeric = d.quantity::numeric * d.source_units_per_item
+            AND d.status IN ('confirmed', 'received')) THEN RETURN NEW; END IF;
+    ELSIF TG_TABLE_NAME = 'warehouse_pick' THEN
+        IF EXISTS (SELECT 1 FROM department_handoff_ticket d WHERE d.warehouse_pick_id = NEW.id
+            AND d.target_work_order_id = NEW.target_order_id AND d.work_order_id = NEW.route_warehouse_order_id
+            AND d.quantity = NEW.handoff_quantity AND d.source_units_per_item = NEW.source_units_per_item
+            AND d.status IN ('confirmed', 'received')) THEN RETURN NEW; END IF;
+    ELSIF TG_TABLE_NAME = 'qc_rework_event' THEN
+        IF NEW.action <> 'return' THEN RETURN NEW; END IF;
+        IF EXISTS (SELECT 1 FROM department_handoff_ticket d WHERE d.rework_event_id = NEW.id
+            AND d.quantity = NEW.quantity AND d.status IN ('confirmed', 'received')) THEN RETURN NEW; END IF;
+    ELSIF TG_TABLE_NAME = 'qc_repair_case' THEN
+        IF EXISTS (SELECT 1 FROM department_handoff_ticket d JOIN qc_inspection i ON i.id = NEW.inspection_id
+            WHERE d.repair_case_id = NEW.id AND d.work_order_id = i.work_order_id AND d.quantity = i.rework_quantity
+            AND d.target_department_code = i.repair_department_code AND d.status IN ('confirmed', 'received')) THEN RETURN NEW; END IF;
+    END IF;
+    RAISE EXCEPTION '物料交出事实必须关联同一张已确认交接单' USING ERRCODE = '23514';
+END;
+$$ LANGUAGE plpgsql;
+CREATE CONSTRAINT TRIGGER trg_issue_handoff AFTER INSERT ON department_work_order_movement
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_operation_handoff();
+CREATE CONSTRAINT TRIGGER trg_pick_handoff AFTER INSERT ON warehouse_pick
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_operation_handoff();
+CREATE CONSTRAINT TRIGGER trg_rework_handoff AFTER INSERT ON qc_rework_event
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_operation_handoff();
+CREATE CONSTRAINT TRIGGER trg_repair_handoff AFTER INSERT ON qc_repair_case
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION require_operation_handoff();
+CREATE TRIGGER trg_qc_receipt_immutable BEFORE UPDATE OR DELETE ON qc_receipt FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
+CREATE TRIGGER trg_qc_receipt_no_truncate BEFORE TRUNCATE ON qc_receipt FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
+CREATE TRIGGER trg_qc_assignment_immutable BEFORE UPDATE OR DELETE ON qc_assignment FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
+CREATE TRIGGER trg_qc_assignment_no_truncate BEFORE TRUNCATE ON qc_assignment FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
+
 CREATE TRIGGER trg_receipt_link_immutable BEFORE UPDATE OR DELETE ON department_movement_receipt_link
 FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
 CREATE TRIGGER trg_receipt_link_no_truncate BEFORE TRUNCATE ON department_movement_receipt_link
@@ -979,12 +1679,13 @@ FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
 
 CREATE FUNCTION protect_recorded_department_work_order() RETURNS TRIGGER AS $$
 BEGIN
-    IF ROW(NEW.production_plan_id, NEW.product_id, NEW.material_node_id, NEW.department_node_id, NEW.task_quantity)
-        IS DISTINCT FROM ROW(OLD.production_plan_id, OLD.product_id, OLD.material_node_id, OLD.department_node_id, OLD.task_quantity)
+    IF ROW(NEW.production_plan_id, NEW.product_id, NEW.material_node_id, NEW.department_node_id)
+        IS DISTINCT FROM ROW(OLD.production_plan_id, OLD.product_id, OLD.material_node_id, OLD.department_node_id)
         AND (EXISTS (SELECT 1 FROM department_work_order_movement WHERE work_order_id = OLD.id)
              OR EXISTS (SELECT 1 FROM qc_inspection WHERE work_order_id = OLD.id)
-             OR EXISTS (SELECT 1 FROM purchase_order WHERE work_order_id = OLD.id)) THEN
-        RAISE EXCEPTION '已有流水或质检记录，不能修改工单来源或任务数量' USING ERRCODE = '23514';
+             OR EXISTS (SELECT 1 FROM purchase_order WHERE work_order_id = OLD.id)
+             OR EXISTS (SELECT 1 FROM grinding_assignment WHERE work_order_id = OLD.id)) THEN
+        RAISE EXCEPTION '已有流水或质检记录，不能修改工单来源' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
@@ -1074,7 +1775,7 @@ CREATE INDEX idx_user_sessions_user ON user_sessions(user_id);
 INSERT INTO production_department (code, name) VALUES
 ('stamp', '冲压部'), ('cnc', 'CNC部'), ('grinding', '磨房'),
 ('outsource', '委外部'), ('vibration', '震机部'), ('laser', '激光部'), ('assembly', '装配部'),
-('purchase', '外购部'), ('finished', '成品部'), ('qc', 'QC部'), ('warehouse', '仓库部');
+('purchase', '外购部'), ('finished', '成品入仓'), ('qc', 'QC部'), ('warehouse', '仓库部');
 
 INSERT INTO users (
     username, password, is_system, role, permissions
@@ -1167,7 +1868,7 @@ SELECT product.id, 1, jsonb_build_object(
         jsonb_build_object('id', 'qc-assembly-after-outsource', 'type', 'department', 'x', 6000, 'y', 500,
             'label', 'QC部', 'department_code', 'qc'),
         jsonb_build_object('id', 'finished-end', 'type', 'department', 'x', 6500, 'y', 500,
-            'label', '成品部', 'department_code', 'finished')
+            'label', '成品入仓', 'department_code', 'finished')
     ),
     'edges', jsonb_build_array(
         jsonb_build_object('id', 'line-1', 'edge_type', 'polyline',
@@ -1307,7 +2008,7 @@ SELECT product.id, 1, jsonb_build_object(
         jsonb_build_object('id', 'assembly-final', 'type', 'department', 'x', 1500, 'y', 500,
             'label', '装配部', 'department_code', 'assembly'),
         jsonb_build_object('id', 'finished-final', 'type', 'department', 'x', 2000, 'y', 500,
-            'label', '成品部', 'department_code', 'finished')
+            'label', '成品入仓', 'department_code', 'finished')
     ),
     'edges', jsonb_build_array(
         jsonb_build_object('id', 'line-1', 'edge_type', 'polyline',
@@ -1422,7 +2123,7 @@ WITH nodes AS (
         ('plating-head', 'outsource', '外发电镀', 800, 800),
         ('qc-head', 'qc', 'QC部', 1200, 800),
         ('assembly-final', 'assembly', '装配部', 1600, 400),
-        ('finished-final', 'finished', '成品部', 2000, 400)
+        ('finished-final', 'finished', '成品入仓', 2000, 400)
     ) AS department(node_id, code, label, x, y) WHERE product.factory_code = 'Z8739'
 ), edges AS (
     SELECT jsonb_agg(jsonb_build_object('id', 'edge-' || source || '-' || target,
@@ -1501,7 +2202,7 @@ GROUP BY item.production_plan_id, item.product_id, route.material_node_id, route
 -- 仅已确认的新订单预置工单；两个原草稿仍由业务确认时生成。
 INSERT INTO department_work_order (production_plan_id, product_id, material_node_id, department_node_id, task_quantity)
 SELECT route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id,
-    item.production_quantity * route.unit_requirement
+    item.production_quantity * CASE WHEN route.department_code = 'finished' THEN 1 ELSE route.unit_requirement END
 FROM plan_product_route route
 JOIN production_plan plan ON plan.id = route.production_plan_id
 JOIN production_plan_item item ON item.production_plan_id = route.production_plan_id AND item.product_id = route.product_id

@@ -66,4 +66,4 @@ def qc_repair_targets(order_id, *, department_scope):
         if not requires_inspection(ref.department_code):
             raise DomainError('qc_target_order_invalid', '仅QC工单可选择返修部门', status_code=403)
         return [{'code': code, 'label': name} for code, name in department_names(session).items()
-                if not requires_inspection(code)]
+                if not requires_inspection(code) and code != 'finished']

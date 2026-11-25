@@ -1,0 +1,59 @@
+"""One scoped page of shared handoff documents, viewed by either department."""
+
+from database import SessionLocal
+from sqlalchemy import func, literal, select, union_all
+
+from modules.planning.current_records import select_current
+from modules.planning.handoff_documents import serialize_pending_handoffs
+from modules.planning.handoff_receipts import enrich_receipts
+from modules.planning.material_tickets import handoff_statement, serialize_tickets
+from modules.planning.persistence import (
+    DepartmentHandoffTicket,
+    DepartmentWorkOrder,
+    ProductionPlan,
+)
+
+
+def ticket_index(statement, direction):
+    return select(literal(direction).label('direction'), statement.c.handoff_id.label('id'), statement.c.created_at)
+
+
+def list_handoff_feed(page, page_size, *, history, department_scope, department_code=None):
+    incoming = handoff_statement(department_scope=department_scope, department_code=department_code,
+        unreceived=not history, processed=history).subquery()
+    scope = department_code or department_scope
+    sources = {'incoming': incoming}
+    indexes = [ticket_index(incoming, 'incoming')]
+    if history and scope != 'finished':
+        outgoing = handoff_statement(department_scope=department_scope, department_code=department_code,
+            direction='outgoing').subquery()
+        sources['outgoing'] = outgoing
+        duplicate = select(incoming.c.handoff_id).where(incoming.c.handoff_id == outgoing.c.handoff_id).correlate(outgoing).exists()
+        indexes.append(ticket_index(outgoing, 'outgoing').where(~duplicate))
+    if not history and scope != 'finished':
+        pending = select(literal('outgoing').label('direction'), DepartmentHandoffTicket.id,
+            DepartmentHandoffTicket.created_at).where(DepartmentHandoffTicket.status == 'pending')
+        if scope:
+            pending = pending.where(DepartmentHandoffTicket.department_code == scope)
+        indexes.append(pending)
+    entries = union_all(*indexes).subquery() if len(indexes) > 1 else indexes[0].subquery()
+    with SessionLocal() as session:
+        session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+        total = session.scalar(select_current(func.count()).select_from(entries)) or 0
+        selected = session.execute(select_current(entries).order_by(entries.c.created_at.desc(),
+            entries.c.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+        documents = {}
+        for direction, source in sources.items():
+            ids = {row.id for row in selected if row.direction == direction}
+            if ids:
+                rows = session.execute(select_current(source).where(source.c.handoff_id.in_(ids))).all()
+                documents.update({document['id']: document for document in serialize_tickets(session, rows)})
+        if not history:
+            ids = {row.id for row in selected if row.direction == 'outgoing'}
+            if ids:
+                rows = session.execute(select(DepartmentHandoffTicket, DepartmentWorkOrder, ProductionPlan).join(
+                    DepartmentWorkOrder, DepartmentWorkOrder.id == DepartmentHandoffTicket.work_order_id).join(
+                    ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
+                    .where(DepartmentHandoffTicket.id.in_(ids))).all()
+                documents.update({document['id']: document for document in serialize_pending_handoffs(session, rows)})
+        return enrich_receipts(session, [documents[row.id] | {'direction': row.direction} for row in selected]), total

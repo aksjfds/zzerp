@@ -70,4 +70,4 @@ def department_route_order(flow) -> dict[str, int]:
             if not indegrees[target]:
                 heappush(pending, (priorities[target], target))
     departments = {node.id for node in flow.nodes if node.type == "department"}
-    return {key: index for index, key in enumerate(key for key in ordered if key in departments)}
+    return {key: index for index, key in enumerate((key for key in ordered if key in departments), start=1)}

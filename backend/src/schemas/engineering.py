@@ -136,6 +136,7 @@ class ProductDetailResponse(ProductResponseFields):
     bom_items: list[BomItemResponse]
     process_flow: ProcessFlowPayload
     process_flow_is_draft: bool
+    department_sequences: dict[str, int]
     created_at: str
     updated_at: str
 

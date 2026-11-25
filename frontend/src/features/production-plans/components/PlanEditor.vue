@@ -32,7 +32,7 @@ const form = reactive({
   order_date: props.plan?.order_date || '',
   delivery_date: props.plan?.delivery_date || '',
   items: props.plan?.items.map(item => ({ product_id: item.product_id,
-    order_quantity: item.order_quantity, production_quantity: item.production_quantity, source_version: item.source_version })) ?? [] as ProductionPlanItemInput[],
+    stock_lots: props.readonly ? item.stock_lots : [], finished_stock_quantity: props.readonly ? item.finished_stock_quantity : 0, order_quantity: item.order_quantity, production_quantity: item.production_quantity, source_version: item.source_version })) ?? [] as ProductionPlanItemInput[],
 })
 const selectedProducts = ref<PlanProduct[]>(props.plan?.items.map(item => ({
   id: item.product_id, customer_id: props.plan!.customer_id, version: item.source_version,
@@ -45,6 +45,11 @@ const options = computed(() => {
   return [...byId.values()]
 })
 const disabled = computed(() => props.readonly || saving.value)
+
+function changeVersion(item: ProductionPlanItemInput) {
+  item.stock_lots = []
+  item.finished_stock_quantity = 0
+}
 
 async function loadCustomers() {
   customerLoading.value = true
@@ -104,7 +109,7 @@ function chooseProducts(ids: number[]) {
   const previous = new Map(form.items.map(item => [item.product_id, item]))
   selectedProducts.value = options.value.filter(item => ids.includes(item.id))
   form.items = ids.map(product_id => previous.get(product_id)
-    ?? { product_id, order_quantity: 1, production_quantity: 1, source_version: options.value.find(item => item.id === product_id)?.version })
+    ?? { product_id, stock_lots: [], finished_stock_quantity: 0, order_quantity: 1, production_quantity: 1, source_version: options.value.find(item => item.id === product_id)?.version })
   void loadAppearanceVersions()
 }
 function productLabel(id: number) {
@@ -121,8 +126,12 @@ async function save() {
   if (!form.customer_id || !form.order_no.trim() || !form.items.length
     || form.items.some(item => !Number.isInteger(item.order_quantity) || item.order_quantity < 1
       || item.order_quantity > 2147483647 || !Number.isInteger(item.production_quantity)
-      || item.production_quantity < 1 || item.production_quantity > 2147483647)) {
-    ElMessage.warning('请填写客户、订单号，并为每个产品填写有效订单数量和生产数量')
+      || item.production_quantity < 0 || item.production_quantity > 2147483647
+      || !Number.isInteger(item.finished_stock_quantity) || item.finished_stock_quantity < 0
+      || item.finished_stock_quantity > item.order_quantity
+      || (item.production_quantity === 0 && item.finished_stock_quantity !== item.order_quantity)
+      || (item.finished_stock_quantity > 0 && !item.stock_lots.length))) {
+    ElMessage.warning('请填写有效订单数量和生产数量，请先选择成品抵扣批次，抵扣量不能超过订单数量')
     return
   }
   if (!form.order_date || !form.delivery_date || form.delivery_date < form.order_date) {
@@ -199,7 +208,7 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
       <div v-if="readonly"><h3>{{ productLabel(item.product_id) }}</h3><button type="button" class="snapshot-link" @click="snapshotProductId = item.product_id">查看计划产品快照</button></div>
       <h3 v-else>{{ productLabel(item.product_id) }}</h3>
       <ElFormItem v-if="!readonly" label="外观版本" required>
-        <ElSelect v-model="item.source_version" :loading="versionLoading" :disabled="versionLoading || !!versionError" placeholder="选择创建快照的外观版本">
+        <ElSelect v-model="item.source_version" :loading="versionLoading" :disabled="versionLoading || !!versionError" placeholder="选择创建快照的外观版本" @change="changeVersion(item)">
           <ElOption v-for="version in appearanceVersions[item.product_id] || []" :key="version.version" :value="version.version" :label="version.value" />
         </ElSelect>
       </ElFormItem>
@@ -211,7 +220,7 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
         </ElFormItem>
         <ElFormItem label="生产数量" required>
           <span v-if="readonly">{{ item.production_quantity }}</span>
-          <ElInputNumber v-else v-model="item.production_quantity" :min="1" :max="2147483647" :precision="0" />
+          <ElInputNumber v-else v-model="item.production_quantity" :min="item.finished_stock_quantity === item.order_quantity ? 0 : 1" :max="2147483647" :precision="0" />
         </ElFormItem>
       </div>
     </section>

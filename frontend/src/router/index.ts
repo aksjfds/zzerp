@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { departmentRoutes } from './departments'
 import { setupRouterGuard } from '@/permission/guard'
-import { DEPARTMENT_WORK_ORDER_VIEW, PLAN_PERMISSIONS, PRODUCT_PERMISSIONS } from '@/permission/constants'
+import { PLAN_PERMISSIONS, PRODUCT_PERMISSIONS } from '@/permission/constants'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -26,15 +27,17 @@ const router = createRouter({
     {
       path: '/department-work-orders',
       name: 'department-work-orders',
-      component: () => import('@/features/production-plans/views/DepartmentWorkOrdersView.vue'),
+      component: () => import('@/features/production-plans').then(module => module.ProductionProgressView),
       meta: { requiresAuth: true, permissions: [PLAN_PERMISSIONS.view] },
     },
     {
-      path: '/departments/:departmentCode/work-orders',
-      name: 'department-production',
-      component: () => import('@/features/production-plans/views/DepartmentWorkOrdersView.vue'),
-      meta: { requiresAuth: true, permissions: [PLAN_PERMISSIONS.view, DEPARTMENT_WORK_ORDER_VIEW] },
+      path: '/sales-shipments',
+      name: 'sales-shipments',
+      component: () => import('@/features/sales-shipments').then(module => module.SalesShipmentsView),
+      meta: { requiresAuth: true, permissions: [PLAN_PERMISSIONS.view] },
     },
+    ...departmentRoutes,
+    { path: '/departments/:departmentCode/work-orders', redirect: '/forbidden' },
     {
       path: '/products',
       name: 'engineering-products',

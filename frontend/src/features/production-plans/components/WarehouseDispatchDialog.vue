@@ -13,21 +13,24 @@ const stockId = ref<number | undefined>(props.stocks.length === 1 ? props.stocks
 const plans = ref<WarehouseDispatchPlan[]>([]), targets = ref<WarehouseDispatchTarget[]>([])
 const planLoading = ref(false), targetLoading = ref(false), saving = ref(false), error = ref('')
 const quantity = ref(1), note = ref('')
-const stockChoices = computed(() => [...new Map(props.stocks.map(stock => [`${stock.product_id}:${stock.material_key}`, stock])).values()])
+const stockChoices = computed(() => props.stocks)
 const stock = computed(() => stockChoices.value.find(item => item.id === stockId.value))
-const target = computed(() => targets.value.find(item => item.target_order_id === targetId.value))
-const limit = computed(() => Math.min(Number(target.value?.available_quantity || 0), Number.MAX_SAFE_INTEGER))
+const target = computed(() => targets.value.find(item => item.material_assignment_id === targetId.value))
+function targetLabel(item: WarehouseDispatchTarget) {
+  return `划拨 #${item.material_assignment_id} · 工序 ${item.department_sequence} · ${item.department} · 待出 ${item.available_quantity}`
+}
+const limit = computed(() => Math.min(Number(target.value?.available_quantity || 0), Math.floor(Number.MAX_SAFE_INTEGER / (target.value?.source_units_per_item || 1))))
 const requestId = crypto.randomUUID()
 const savedPickId = ref<number>()
 const printing = ref(false)
 const draftSheet = ref<InstanceType<typeof ProductionDocumentSheet>>()
 const documentFields = computed<[string, string | null, string?][]>(() => [
-  ['产品', stock.value?.product || '请选择库存物料'], ['配件/装配体', stock.value?.material || '—'],
+  ['产品', stock.value?.product || '请选择库存物料'], ['配件/装配体', target.value?.is_finished ? '成品' : stock.value?.material || '—'],
   ['交接', null, 'handoff'], ['备注', null, 'note'],
 ])
 const draftFields = computed<[string, string | null][]>(() => [
-  ['产品', stock.value?.product || '—'], ['配件/装配体', stock.value?.material || '—'],
-  ['交接', `仓库部 -> ${target.value?.department || '—'}，${quantity.value}`], ['备注', note.value.trim()],
+  ['产品', stock.value?.product || '—'], ['配件/装配体', target.value?.is_finished ? '成品' : stock.value?.material || '—'],
+  ['交接', `${target.value?.source_department || '仓库部'} -> ${target.value?.department || '—'}，${quantity.value}`], ['备注', note.value.trim()],
 ])
 let active = true, planSequence = 0, targetSequence = 0
 function close() { if (savedPickId.value) emit('saved'); else emit('close') }
@@ -75,7 +78,7 @@ async function save() {
     const result = await dispatchWarehouse(stock.value, target.value, quantity.value, requestId, note.value.trim())
     if (active) {
       savedPickId.value = result.id
-      ElMessage.success('仓库出料已登记')
+      ElMessage.success('交接票已创建，请在物料交接确认出料')
       emit('saved')
     }
   } catch (cause) { if (active) ElMessage.error(getApiErrorDetail(cause)?.message || '出料失败，请刷新库存后重试') }
@@ -85,14 +88,14 @@ onMounted(() => { if (stock.value) void loadPlans() })
 onBeforeUnmount(() => { active = false; planSequence += 1; targetSequence += 1 })
 </script>
 <template>
-  <ElDialog :model-value="true" title="物料交接单" width="min(760px, 96vw)" :close-on-click-modal="!saving && !printing" :close-on-press-escape="!saving && !printing" :show-close="!saving && !printing" @close="close">
+  <ElDialog class="handoff-document-dialog" align-center :model-value="true" title="物料交接单" width="min(760px, 96vw)" :close-on-click-modal="!saving && !printing" :close-on-press-escape="!saving && !printing" :show-close="!saving && !printing" @close="close">
     <LoadErrorAlert :message="error" :loading="planLoading || targetLoading" @retry="stock && (planId ? loadTargets() : loadPlans())" />
     <ElForm label-position="top" :disabled="saving || printing || !!savedPickId" @submit.prevent="save()">
       <ElFormItem v-if="stockChoices.length > 1" label="库存物料" required><ElSelect v-model="stockId" filterable placeholder="选择本页库存物料" @change="changeStock"><ElOption v-for="item in stockChoices" :key="item.id" :value="item.id" :label="`${item.product} · ${item.material}`" /></ElSelect></ElFormItem>
       <ElFormItem label="目标订单" required><ElSelect v-model="planId" filterable remote :remote-method="loadPlans" :loading="planLoading" :disabled="!stock" placeholder="搜索已确认订单号" @change="loadTargets"><ElOption v-for="item in plans" :key="item.id" :value="item.id" :label="item.order_no" /></ElSelect></ElFormItem>
       <ProductionDocumentSheet title="物料交接单 - 仓库出料" :fields="documentFields">
-        <template #handoff><div class="handoff-inputs"><span>仓库部 -&gt;</span>
-          <ElSelect v-model="targetId" aria-label="接收部门" :loading="targetLoading" :disabled="!planId || targetLoading" placeholder="选择接收部门" no-data-text="此订单无匹配的下游工单"><ElOption v-for="item in targets" :key="item.target_order_id" :value="item.target_order_id" :label="`${item.department} · ${item.material}`" /></ElSelect><span>，</span>
+        <template #handoff><div class="handoff-inputs"><span>{{ target?.source_department || '仓库部' }} -&gt;</span>
+          <ElSelect v-model="targetId" aria-label="划拨明细" :loading="targetLoading" :disabled="!planId || targetLoading" placeholder="选择待出料划拨明细" no-data-text="此订单无待出料划拨"><ElOption v-for="item in targets" :key="item.material_assignment_id" :value="item.material_assignment_id" :label="targetLabel(item)" /></ElSelect><span>，</span>
           <ElInputNumber v-model="quantity" aria-label="交接数量" :min="1" :max="Math.max(1, limit)" :precision="0" :disabled="!target || limit < 1" />
         </div></template>
         <template #note><ElInput v-model="note" aria-label="备注" type="textarea" :rows="3" maxlength="1000" show-word-limit /></template>
@@ -100,7 +103,7 @@ onBeforeUnmount(() => { active = false; planSequence += 1; targetSequence += 1 }
       <p v-if="target">可出料数量：{{ target.available_quantity }}</p>
     </ElForm>
     <div hidden><ProductionDocumentSheet ref="draftSheet" title="物料交接单 - 仓库出料" :fields="draftFields" /></div>
-    <template #footer><ElButton :disabled="saving || printing" @click="close">关闭</ElButton><ElButton :loading="saving" :disabled="printing || !target || limit < 1 || planLoading || targetLoading || !!error" @click="save()">出料</ElButton><ElButton type="primary" :loading="printing" :disabled="saving || !target || planLoading || targetLoading || !!error" @click="printDraft">打印</ElButton></template>
+    <template #footer><ElButton :disabled="saving || printing" @click="close">关闭</ElButton><ElButton :loading="saving" :disabled="printing || !target || limit < 1 || planLoading || targetLoading || !!error" @click="save()">生成交接票</ElButton><ElButton type="primary" :loading="printing" :disabled="saving || !target || planLoading || targetLoading || !!error" @click="printDraft">打印</ElButton></template>
   </ElDialog>
 </template>
 <style scoped>

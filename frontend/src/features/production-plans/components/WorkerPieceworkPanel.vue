@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { formatBusinessDateTime } from '@/shared/format/dateTime'
+import { labelName } from '@/shared/format/labelName'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
@@ -26,17 +28,19 @@ onBeforeUnmount(() => { active = false; revision += 1 })
     <ElForm class="query-toolbar" inline label-position="top" @submit.prevent="search"><ElFormItem label="工人姓名"><ElInput v-model="name" clearable maxlength="100" /></ElFormItem><ElFormItem><ElButton type="primary" native-type="submit">查询</ElButton><ElButton :loading="loading" @click="load">刷新</ElButton></ElFormItem></ElForm>
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     <div v-if="!error" v-loading="loading"><ElEmpty v-if="!loading && !rows.length" description="暂无计件单" />
-      <ElCollapse class="worker-records"><ElCollapseItem v-for="worker in rows" :key="worker.worker_name" :name="worker.worker_name">
-        <template #title><div class="worker-summary"><strong>{{ worker.worker_name }}</strong><span>计件 <b>{{ worker.quantity }}</b></span><span>合格 <b class="good">{{ worker.good_quantity }}</b></span><span>报废 <b class="scrap">{{ worker.scrap_quantity }}</b></span><span>返修/未结 <b class="pending">{{ worker.unsettled_quantity }}</b></span></div></template>
+      <ElCollapse class="worker-records"><ElCollapseItem v-for="worker in rows" :key="worker.worker_id" :name="worker.worker_id">
+        <template #title><div class="worker-summary"><strong>{{ worker.worker_name }}</strong><span>计件 <b>{{ worker.quantity }}</b></span><span>合格 <b class="good">{{ worker.good_quantity }}</b></span><span>不良 <b class="scrap">{{ worker.defective_quantity }}</b></span><span>报废 <b class="scrap">{{ worker.scrap_quantity }}</b></span><span>遗失 <b class="scrap">{{ worker.lost_quantity }}</b></span><span>未结 <b class="pending">{{ worker.unsettled_quantity }}</b></span></div></template>
         <ElTable :data="worker.tickets" row-key="id">
           <ElTableColumn prop="ticket_no" label="计件单" min-width="145" />
           <ElTableColumn prop="product" label="产品" min-width="180" />
-          <ElTableColumn prop="material" label="配件/装配体" min-width="200" />
+          <ElTableColumn label="配件/装配体" prop="material" min-width="200"><template #default="{ row }">{{ labelName(row.material) }}</template></ElTableColumn>
           <ElTableColumn prop="piecework_process" label="工艺" min-width="120" />
           <ElTableColumn class-name="quantity-cell" prop="quantity" label="计件数" width="100" align="right" />
           <ElTableColumn class-name="good-cell" prop="good_quantity" label="统计合格" width="100" align="right" />
+          <ElTableColumn class-name="scrap-cell" prop="defective_quantity" label="不良" width="100" align="right" />
           <ElTableColumn class-name="scrap-cell" prop="scrap_quantity" label="统计报废" width="100" align="right" />
-          <ElTableColumn label="统计口径" min-width="170"><template #default="{ row }">{{ !row.events.length ? '待质检' : row.first_only ? '跨部门：仅首检' : '原工人：累计结果' }}</template></ElTableColumn>
+          <ElTableColumn class-name="scrap-cell" prop="lost_quantity" label="遗失" width="100" align="right" />
+          <ElTableColumn label="统计口径" min-width="170"><template #default="{ row }">{{ !row.events.length ? '待质检' : row.first_only ? '按本人经手轮次' : '本人累计结果' }}</template></ElTableColumn>
           <ElTableColumn label="操作" width="110"><template #default="{ row }"><ElButton link type="primary" @click="selected = row">质检记录</ElButton></template></ElTableColumn>
         </ElTable>
       </ElCollapseItem></ElCollapse>
@@ -44,10 +48,10 @@ onBeforeUnmount(() => { active = false; revision += 1 })
     <ElPagination v-model:current-page="page" :page-size="20" :total="total" layout="prev, pager, next, total" @current-change="load" />
     <ElDialog :model-value="!!selected" title="计件单质检记录" width="min(760px, 96vw)" align-center @close="selected = undefined">
       <template v-if="selected"><p class="ticket-context">{{ selected.ticket_no }} · {{ selected.product }} · {{ selected.material }}</p><p>工艺：{{ selected.piecework_process || '—' }}</p><ElEmpty v-if="!selected.events.length" description="尚未质检" />
-        <ElTimeline><ElTimelineItem v-for="event in selected.events.filter(item => item.kind === 'inspection')" :key="event.key" :timestamp="event.created_at" placement="top">
+        <ElTimeline><ElTimelineItem v-for="event in selected.events.filter(item => item.kind === 'inspection')" :key="event.key" :timestamp="formatBusinessDateTime(event.created_at)" placement="top">
           <div class="inspection-record">
-            <template v-if="event.inspection"><strong class="inspection-title">{{ event.round === 0 ? '首次质检' : '第' + event.round + '次复检' }}</strong><p class="inspection-quantities">质检 <b>{{ event.quantity }}</b> · 合格 <b class="good">{{ event.inspection.good_quantity }}</b> · 报废 <b class="scrap">{{ event.inspection.scrap_quantity }}</b> · 返修 <b class="pending">{{ event.inspection.rework_quantity }}</b></p><p class="record-meta">{{ event.actor_username }} · {{ event.note }}</p><p v-if="event.inspection.repair_kind">{{ event.inspection.repair_kind === 'original' ? '原部门原工人返修' : '跨部门返修（工人只计首检）' }} · {{ event.inspection.repair_department }} {{ event.inspection.repair_worker_name }}</p><ElButton link type="primary" @click="printRecord = event.inspection">打印质检单</ElButton></template>
-            <div v-for="repair in selected.events.filter(item => item.kind !== 'inspection' && item.round === event.round + 1)" :key="repair.key" class="repair-record"><p><strong>{{ repair.kind === 'receive' ? '接收返修' : '回交QC' }} {{ repair.quantity }}</strong> · {{ repair.created_at }} · {{ repair.actor_username }}</p><p v-if="repair.kind === 'return'">修好 {{ repair.repaired_quantity }} / 未修好 {{ repair.unrepaired_quantity }}</p><p class="record-meta">{{ repair.note }}</p></div>
+            <template v-if="event.inspection"><strong class="inspection-title">{{ event.round === 0 ? '首次质检' : '第' + event.round + '次复检' }}</strong><p class="inspection-quantities">质检 <b>{{ event.quantity }}</b> · 合格 <b class="good">{{ event.inspection.good_quantity }}</b> · 报废 <b class="scrap">{{ event.inspection.scrap_quantity }}</b> · 返修 <b class="pending">{{ event.inspection.rework_quantity }}</b> · 遗失 <b class="scrap">{{ event.inspection.lost_quantity }}</b> · 不良 <b class="scrap">{{ String(BigInt(event.inspection.rework_quantity) + BigInt(event.inspection.scrap_quantity)) }}</b></p><p class="record-meta">{{ event.actor_username }} · {{ event.note }}</p><p v-if="event.inspection.repair_kind">{{ event.inspection.repair_kind === 'original' ? '原部门原工人返修' : '跨部门返修' }} · {{ event.inspection.repair_department }} {{ event.inspection.repair_worker_name }}</p><ElButton link type="primary" @click="printRecord = event.inspection">打印质检单</ElButton></template>
+            <div v-for="repair in selected.events.filter(item => item.kind !== 'inspection' && item.round === event.round + 1)" :key="repair.key" class="repair-record"><p><strong>{{ repair.kind === 'receive' ? '接收返修' : '回交QC' }} {{ repair.quantity }}</strong> · {{ formatBusinessDateTime(repair.created_at) }} · {{ repair.actor_username }}</p><p v-if="repair.worker_name">返修工人：{{ repair.worker_name }}</p><p v-if="repair.kind === 'return'">修好 {{ repair.repaired_quantity }} / 未修好 {{ repair.unrepaired_quantity }}</p><p class="record-meta">{{ repair.note }}</p></div>
           </div>
         </ElTimelineItem></ElTimeline>
       </template>

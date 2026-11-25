@@ -1,6 +1,6 @@
 import { service } from '@/api/request'
 
-export type OperationKind = 'movement' | 'inspection' | 'rework' | 'warehouse' | 'outsource' | 'outsource_return' | 'purchase' | 'purchase_receipt'
+export type OperationKind = 'qc_receipt' | 'qc_assignment' | 'assignment' | 'manual_stock' | 'frozen_receipt' | 'movement' | 'inspection' | 'rework' | 'warehouse' | 'outsource' | 'outsource_return' | 'purchase' | 'purchase_receipt'
 export type Operation = {
   kind: OperationKind; id: number; label: string; order_no: string; product: string; material: string
   quantity: string; actor_username: string; created_at: string; note: string

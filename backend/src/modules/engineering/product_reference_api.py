@@ -138,6 +138,7 @@ __all__ = [
     "get_product_references",
     "matching_product_ids",
     "resolve_plan_product",
+    "warehouse_catalog",
 ]
 
 
@@ -174,3 +175,51 @@ def capture_product_snapshot(
                                            item.remark or "", item.sort_order) for item in items),
         process_flow_snapshot=flow.model_dump(exclude_none=True),
     )
+
+
+def warehouse_catalog(session, keyword='', product_id=None):
+    """Current product/BOM material choices, without granting engineering access."""
+    from domain.process_flow import material_routes
+    from domain.route_order import department_route_order
+    from domain.warehouse import finished_stock_key, material_stock_key
+
+    if product_id is None:
+        rows = session.scalars(select(Product).where(
+            Product.factory_code.ilike(f'%{keyword}%') | Product.product_name.ilike(f'%{keyword}%'))
+            .order_by(Product.id.desc()).limit(50))
+        return [{'id': row.id, 'label': f'{row.factory_code} · {row.product_name}'} for row in rows]
+    product = session.scalar(select(Product).where(Product.id == product_id).with_for_update())
+    if product is None:
+        raise DomainError('product_not_found', '产品不存在', status_code=404)
+    bom = {row.id: row for row in session.scalars(select(ProductBom).where(
+        ProductBom.product_id == product_id, ProductBom.product_version == product.version))}
+    choices = {}
+    checkpoints = []
+    for row in bom.values():
+        context = {'parts': {'part': {'part_no': row.part_no}}}
+        choices[material_stock_key(context, 'part')] = f'{row.part_no} · {row.part_name}'
+    flow_row = session.scalar(select(ProductProcessFlow).where(
+        ProductProcessFlow.product_id == product_id, ProductProcessFlow.product_version == product.version))
+    if flow_row:
+        flow = ProcessFlowPayload.model_validate(flow_row.flow_json)
+        nodes = {node.id: node for node in flow.nodes}
+        ranks = department_route_order(flow)
+        parts = {node.id: {'part_no': bom[node.bom_item_id].part_no} for node in flow.nodes if node.type == 'part'}
+        for route in material_routes(flow):
+            route_context = {'parts': parts, 'requirements': {route.material_node_id: {
+                node: bom[nodes[node].bom_item_id].pcs for node in route.part_node_ids}}}
+            checkpoints.append({'material_key': material_stock_key(route_context, route.material_node_id),
+                'material_node_id': route.material_node_id, 'department_node_id': route.department_node_id,
+                'sequence': ranks[route.department_node_id], 'department_code': nodes[route.department_node_id].department_code})
+            if route.material_node_id in parts:
+                continue
+            members = sorted((bom[nodes[node].bom_item_id] for node in route.part_node_ids), key=lambda row: row.part_no)
+            context = {'parts': parts, 'requirements': {route.material_node_id: {
+                node: bom[nodes[node].bom_item_id].pcs for node in route.part_node_ids}}}
+            choices[material_stock_key(context, route.material_node_id)] = '+'.join(row.part_no for row in members) + ' · （' + '+'.join(row.part_name for row in members) + '）装配体'
+    version_value = session.scalar(select(ProductVersion.value).where(ProductVersion.product_id == product_id, ProductVersion.version == product.version))
+    if version_value is None:
+        raise DomainError('product_version_missing', '产品当前外观版本不存在', status_code=409)
+    return {'finished_material_key': finished_stock_key(product_id, product.version), 'source_version': product.version, 'source_version_value': version_value, 'product': f'{product.factory_code} · {product.product_name}',
+            'checkpoints': checkpoints,
+            'materials': [{'key': key, 'label': label} for key, label in choices.items()]}

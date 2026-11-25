@@ -10,9 +10,15 @@ from modules.planning.persistence import (
     DepartmentWorkOrderMovement,
     OutsourceDispatch,
     OutsourceReturn,
+    QcInspection,
+    QcRepairCase,
+    QcReworkEvent,
 )
 from modules.planning.queries import load_plan
-from modules.planning.work_order_access import load_scoped_order
+from modules.planning.work_order_access import (
+    load_scoped_order,
+    require_product_unfrozen,
+)
 
 
 def require_outsource_operator(department_scope):
@@ -57,6 +63,7 @@ def dispatch_outsource(payload, *, department_scope, actor_user_id):
                 require_effective(previous)
                 return check_retry(previous, values)
             require_open_plan(plan)
+            require_product_unfrozen(session, load_scoped_order(session, receipt.work_order_id, 'outsource'))
             dispatched = session.scalar(select_current(func.coalesce(func.sum(OutsourceDispatch.quantity), 0)).where(
                 OutsourceDispatch.receipt_id == receipt.id))
             if payload.quantity > receipt.quantity - int(dispatched):
@@ -77,7 +84,8 @@ def return_outsource(dispatch_id, payload, *, department_scope, actor_user_id):
             dispatch = session.scalar(select_current(OutsourceDispatch).where(OutsourceDispatch.id == dispatch_id))
             if dispatch is None:
                 raise DomainError('outsource_dispatch_missing', '外发记录不存在', status_code=404)
-            _, plan = lock_receipt(session, dispatch.receipt_id)
+            _, plan = (lock_rework_receipt(session, dispatch.rework_receipt_id) if dispatch.rework_receipt_id is not None
+                else lock_receipt(session, dispatch.receipt_id))
             dispatch = session.scalar(select_current(OutsourceDispatch).where(
                 OutsourceDispatch.id == dispatch_id).with_for_update())
             if dispatch is None:
@@ -97,3 +105,33 @@ def return_outsource(dispatch_id, payload, *, department_scope, actor_user_id):
             return {'id': row.id}
     except IntegrityError as exc:
         raise DomainError('outsource_return_conflict', '回料数量或提交标识冲突，请刷新后重试', status_code=409) from exc
+
+
+def lock_rework_receipt(session, receipt_id):
+    receipt = session.scalar(select_current(QcReworkEvent).where(QcReworkEvent.id == receipt_id, QcReworkEvent.action == 'receive'))
+    if receipt is None:
+        raise DomainError('outsource_rework_missing', '请先接收有效的委外返修票', status_code=409)
+    ticket = session.get(QcRepairCase, receipt.ticket_id)
+    inspection = session.scalar(select_current(QcInspection).where(QcInspection.id == ticket.inspection_id))
+    if inspection is None or inspection.repair_department_code != 'outsource':
+        raise DomainError('outsource_rework_denied', '此返修不属于委外部', status_code=403)
+    order = load_scoped_order(session, inspection.work_order_id, None)
+    plan = load_plan(session, order.production_plan_id, for_update=True)
+    receipt = session.scalar(select_current(QcReworkEvent).where(QcReworkEvent.id == receipt_id).with_for_update())
+    if receipt is None:
+        raise DomainError('outsource_rework_revoked', '返修接收已撤回，请刷新', status_code=409)
+    return receipt, plan
+
+
+def rework_processing_totals(session, receipt_id):
+    sent = session.scalar(select_current(func.coalesce(func.sum(OutsourceDispatch.quantity), 0)).where(
+        OutsourceDispatch.rework_receipt_id == receipt_id))
+    returned = session.scalar(select_current(func.coalesce(func.sum(OutsourceReturn.quantity), 0)).join(
+        OutsourceDispatch, OutsourceDispatch.id == OutsourceReturn.dispatch_id).where(OutsourceDispatch.rework_receipt_id == receipt_id))
+    return int(sent), int(returned)
+
+
+def require_rework_vendor_return(session, ticket_id, quantity):
+    receipt = session.scalar(select_current(QcReworkEvent).where(QcReworkEvent.ticket_id == ticket_id, QcReworkEvent.action == 'receive'))
+    if receipt is None or rework_processing_totals(session, receipt.id) != (quantity, quantity):
+        raise DomainError('outsource_rework_pending', '请先将全部返修数量退回原厂商并登记返修回料，再回交QC', status_code=409)

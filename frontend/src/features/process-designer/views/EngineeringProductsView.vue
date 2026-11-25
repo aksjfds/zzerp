@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatTimeCell } from '@/shared/format/dateTime'
 import { useCompactViewport } from '@/shared/layout/useCompactViewport'
 
 import { computed, onMounted, ref } from 'vue'
@@ -66,7 +67,7 @@ onMounted(loadProducts)
             </div>
           </template>
         </ElTableColumn>
-        <ElTableColumn prop="updated_at" label="更新时间" min-width="160" />
+        <ElTableColumn prop="updated_at" label="更新时间" min-width="160"  :formatter="formatTimeCell" />
         <ElTableColumn label="操作" min-width="120" :fixed="compact ? false : 'right'">
           <template #default="{ row }">
             <div class="row-actions">

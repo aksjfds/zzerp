@@ -11,11 +11,27 @@ class PlanningModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class PlanStockSelection(PlanningModel):
+    lot_id: int = Field(strict=True, gt=0, le=9007199254740991)
+    quantity: int = Field(strict=True, gt=0, le=9007199254740991)
+
+
 class ProductionPlanItemCreate(PlanningModel):
+    stock_lots: list[PlanStockSelection] = Field(default_factory=list, max_length=100)
+    finished_stock_quantity: int = Field(default=0, strict=True, ge=0, le=2147483647)
     source_version: int | None = Field(default=None, gt=0)
     order_quantity: int = Field(strict=True, gt=0, le=2147483647)
     product_id: int = Field(gt=0)
-    production_quantity: int = Field(strict=True, gt=0, le=2147483647)
+    production_quantity: int = Field(strict=True, ge=0, le=2147483647)
+
+
+    @model_validator(mode='after')
+    def stock_and_production(self):
+        if self.finished_stock_quantity > self.order_quantity:
+            raise ValueError('库存抵扣数量不能超过订单数量')
+        if self.production_quantity == 0 and self.finished_stock_quantity != self.order_quantity:
+            raise ValueError('仅成品库存足额抵扣订单时，生产数量可以为零')
+        return self
 
 
 class ProductionPlanCreate(PlanningModel):
@@ -39,6 +55,8 @@ class ProductionPlanUpdate(ProductionPlanCreate):
 
 
 class ProductionPlanItemResponse(ProductionPlanItemCreate):
+    freeze_note: str | None
+    completed_quantity: str
     source_version: int
     source_version_value: str
     customer_code: str
@@ -64,12 +82,18 @@ class ProductionPlanEnvelope(PlanningModel):
     data: ProductionPlanResponse
 
 
+class ProductFreezeUpdate(PlanningModel):
+    expected_revision: int = Field(gt=0)
+    freeze_note: str | None = Field(min_length=1, max_length=1000)
+
+
 class ProductionPlanListEnvelope(PlanningModel):
     data: list[ProductionPlanResponse]
     total: int
 
 
 class WorkOrderComponent(PlanningModel):
+    upstream_departments: list[str]
     material_node_id: str
     part_no: str
     part_name: str
@@ -93,7 +117,35 @@ class WorkOrderScheduleEnvelope(PlanningModel):
     data: list[WorkOrderScheduleResponse]
 
 
+class GrindingAssignmentCreate(PlanningModel):
+    worker_id: int = Field(gt=0)
+    process_id: int = Field(gt=0)
+    quantity: int = Field(strict=True, gt=0, le=9007199254740991)
+    request_id: UUID
+    note: str = Field(default='', max_length=1000)
+
+
+class GrindingAssignmentResponse(PlanningModel):
+    id: int
+    worker_id: int
+    process_id: int
+    worker_name: str
+    process_name: str
+    quantity: str
+    issued_quantity: str
+    remaining_quantity: str
+    created_at: str
+    note: str
+
+
+class GrindingAssignmentEnvelope(PlanningModel):
+    data: GrindingAssignmentResponse
+
+
 class DepartmentWorkOrderResponse(PlanningModel):
+    downstream_work_order_ids: list[int] = Field(default_factory=list)
+    lost_quantity: str
+    assignments: list[GrindingAssignmentResponse]
     department_occurrence: int
     upstream_departments: list[str]
     downstream_departments: list[str]
@@ -163,9 +215,14 @@ class ProductionProgressEnvelope(PlanningModel):
 
 
 class DepartmentMovementCreate(PlanningModel):
-    piecework_process: str = Field(default='', max_length=100)
+    freeze_to_warehouse: bool = False
+    processing_status: str | None = Field(default=None, min_length=1, max_length=100)
+    source_department_code: str | None = Field(default=None, min_length=1, max_length=50)
+    assignment_id: int | None = Field(default=None, gt=0)
+    quality_status: Literal['good', 'scrap'] = 'good'
+    worker_id: int | None = Field(default=None, gt=0)
+    process_id: int | None = Field(default=None, gt=0)
     document_type: Literal['normal', 'piecework'] = 'normal'
-    worker_name: str = Field(default='', max_length=100)
     direction: Literal["receipt", "issue"]
     quantity: int = Field(strict=True, gt=0, le=9007199254740991)
     note: str = Field(default="", max_length=1000)
@@ -178,6 +235,12 @@ class DepartmentMovementCreate(PlanningModel):
 
 
 class DepartmentMovementResponse(DepartmentMovementCreate):
+    assignment_worker_name: str
+    assignment_process_name: str
+    is_finished: bool
+    display_quantity: int
+    worker_name: str
+    piecework_process: str
     receipt_source: Literal["external", "ticket", "warehouse"] | None
     source_department: str | None
     target_department: str | None
@@ -191,26 +254,44 @@ class DepartmentMovementResponse(DepartmentMovementCreate):
 
 
 class HandoffChoice(PlanningModel):
+    is_warehouse: bool
+    requires_processing_status: bool
+    is_finished: bool
+    source_units_per_item: int
     can_piecework: bool
     id: int
     label: str
     department_name: str
 
 
+class WarehouseQualitySource(PlanningModel):
+    code: str
+    name: str
+    available_quantity: str
+
+
 class HandoffOptionsResponse(PlanningModel):
+    freeze_to_warehouse: bool
+    warehouse_quality_sources: list[WarehouseQualitySource]
+    available_scrap_quantity: str | None
     available_issue_quantity: str | None
     can_receive: bool
     targets: list[HandoffChoice]
 
 
 class HandoffTicketResponse(PlanningModel):
+    source_record_id: int | None
+    revision: int
+    status: Literal['pending', 'confirmed', 'received', 'cancelled', 'revoked']
+    department_code: str
+    is_finished: bool
     piecework_process: str
     outsource_available_quantity: str | None
     outsource_pending_return: bool
     document_type: Literal['normal', 'piecework']
     worker_name: str
-    kind: Literal["normal", "rework", "return", "warehouse"]
-    action: Literal["none", "receive", "inspect", "rework_receive", "rework_return", "outsource"]
+    kind: Literal["normal", "rework", "return", "warehouse", "frozen", "scrap", "terminal"]
+    action: Literal["none", "receive", "inspect", "rework_receive", "rework_return", "outsource", "confirm", "frozen_receive", "qc_receive"]
     receipt_id: int | None
     can_receive: bool
     id: int
@@ -270,7 +351,16 @@ class PlanProductSnapshotResponse(PlanningModel):
     customer_code: str
     bom_items: list[SnapshotBomItemResponse]
     process_flow: ProcessFlowPayload
+    department_sequences: dict[str, int]
 
 
 class PlanProductSnapshotEnvelope(PlanningModel):
     data: PlanProductSnapshotResponse
+
+
+class ReportOrderChoice(PlanningModel):
+    value: str
+
+
+class ReportOrderChoicesEnvelope(PlanningModel):
+    data: list[ReportOrderChoice]

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatBusinessDateTime } from '@/shared/format/dateTime'
 import { ref } from 'vue'
 const element = ref<HTMLElement>()
 defineExpose({ element })
@@ -14,7 +15,7 @@ defineProps<{
   <article ref="element" class="production-document-sheet">
     <header><h1>{{ title }}</h1><p>单据编号：{{ number || '未出料' }}</p></header>
     <table><tbody><tr v-for="[label, value, slotName] in fields" :key="label"><th>{{ label }}</th><td><slot :name="slotName || 'field'">{{ value || '—' }}</slot></td></tr></tbody></table>
-    <p v-if="time" class="document-time">时间：{{ time }}</p>
+    <p v-if="time" class="document-time">时间：{{ formatBusinessDateTime(time) }}</p>
     <footer v-if="!quality"><span>交出人：____________</span><span>接收人：____________</span></footer>
     <footer v-else><span>质检签字：____________</span><span>复核签字：____________</span></footer>
   </article>

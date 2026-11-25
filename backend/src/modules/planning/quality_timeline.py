@@ -1,17 +1,31 @@
 """Read-only batch lineage and causally ordered inspection/rework events."""
 
 from domain.time import BUSINESS_TIMEZONE
-from sqlalchemy import func, literal
+from sqlalchemy import func, literal, or_, tuple_
 from sqlalchemy.orm import aliased
 
 from modules.planning.current_records import select_current
-from modules.planning.persistence import QcInspection, QcReworkEvent, QcReworkTicket
+from modules.planning.handoff_lifecycle import handoff_number
+from modules.planning.persistence import (
+    DepartmentHandoffTicket,
+    QcAssignment,
+    QcInspection,
+    QcRepairCase,
+    QcReworkEvent,
+)
 
 
 def batch_page(session, page, page_size):
-    roots = select_current(QcInspection.id).where(QcInspection.source_return_id.is_(None))
-    total = session.scalar(select_current(func.count()).select_from(roots.subquery())) or 0
-    ids = list(session.scalars(roots.order_by(QcInspection.id.desc()).offset((page - 1) * page_size).limit(page_size)))
+    roots = select_current(QcInspection.source_ticket_id, QcInspection.source_pick_id,
+        func.min(QcInspection.id).label('first_id')).where(QcInspection.source_return_id.is_(None)).group_by(
+        QcInspection.source_ticket_id, QcInspection.source_pick_id).subquery()
+    total = session.scalar(select_current(func.count()).select_from(roots)) or 0
+    selected = session.execute(select_current(roots).order_by(roots.c.first_id.desc()).offset((page-1)*page_size).limit(page_size)).all()
+    if not selected:
+        return [], total
+    keys = {(row.source_ticket_id or 0, row.source_pick_id or 0) for row in selected}
+    ids = list(session.scalars(select_current(QcInspection.id).where(QcInspection.source_return_id.is_(None),
+        tuple_(func.coalesce(QcInspection.source_ticket_id, 0), func.coalesce(QcInspection.source_pick_id, 0)).in_(keys)).order_by(QcInspection.id.desc())))
     return ids, total
 
 
@@ -20,16 +34,33 @@ def batch_history(session, root_ids):
         literal(0).label('round')).where(QcInspection.id.in_(root_ids)).cte('qc_lineage', recursive=True)
     child = aliased(QcInspection)
     descendants = select_current(lineage.c.root_id, child.id, (lineage.c.round + 1).label('round')).select_from(lineage)\
-        .join(QcReworkTicket, QcReworkTicket.inspection_id == lineage.c.inspection_id)\
-        .join(QcReworkEvent, (QcReworkEvent.ticket_id == QcReworkTicket.id) & (QcReworkEvent.action == 'return'))\
+        .join(QcRepairCase, QcRepairCase.inspection_id == lineage.c.inspection_id)\
+        .join(QcReworkEvent, (QcReworkEvent.ticket_id == QcRepairCase.id) & (QcReworkEvent.action == 'return'))\
         .join(child, child.source_return_id == QcReworkEvent.id)
     lineage = lineage.union_all(descendants)
     records = session.execute(select_current(lineage.c.root_id, lineage.c.round, QcInspection).select_from(lineage)
         .join(QcInspection, QcInspection.id == lineage.c.inspection_id)
         .order_by(lineage.c.root_id, lineage.c.round, QcInspection.id)).all()
-    reworks = session.execute(select_current(QcReworkTicket, QcReworkEvent).outerjoin(
-        QcReworkEvent, QcReworkEvent.ticket_id == QcReworkTicket.id)
-        .where(QcReworkTicket.inspection_id.in_({record.id for _, _, record in records}))).all()
+    reworks = session.execute(select_current(QcRepairCase, QcReworkEvent).outerjoin(
+        QcReworkEvent, QcReworkEvent.ticket_id == QcRepairCase.id)
+        .where(QcRepairCase.inspection_id.in_({record.id for _, _, record in records}))).all()
+    documents = list(session.scalars(select_current(DepartmentHandoffTicket).where(or_(
+        DepartmentHandoffTicket.id.in_({r.source_ticket_id for _, _, r in records}),
+        DepartmentHandoffTicket.warehouse_pick_id.in_({r.source_pick_id for _, _, r in records}),
+        DepartmentHandoffTicket.rework_event_id.in_({r.source_return_id for _, _, r in records} | {e.id for _, e in reworks if e is not None}),
+        DepartmentHandoffTicket.repair_case_id.in_({c.id for c, _ in reworks})))))
+    by_pick = {d.warehouse_pick_id: handoff_number(d.id) for d in documents}
+    by_return = {d.rework_event_id: handoff_number(d.id) for d in documents}
+    by_case = {d.repair_case_id: handoff_number(d.id) for d in documents}
+    qc_workers = dict(session.execute(select_current(QcAssignment.id, QcAssignment.worker_name).where(QcAssignment.id.in_({record.assignment_id for _, _, record in records}))).all())
+    for _, _, record in records:
+        record.qc_worker_name = qc_workers[record.assignment_id]
+        record.handoff_source_ref = handoff_number(record.source_ticket_id) if record.source_ticket_id is not None else (
+            by_pick[record.source_pick_id] if record.source_pick_id is not None else by_return[record.source_return_id])
+    for case, event in reworks:
+        case.handoff_number = by_case[case.id]
+        if event is not None:
+            event.handoff_number = by_case[case.id] if event.action == 'receive' else by_return[event.id]
     return records, reworks
 
 
@@ -38,35 +69,30 @@ def event_time(value):
 
 
 def inspection_row(record, labels, users, departments):
-    if record.source_ticket_id is not None:
-        source = f'JT-{record.source_ticket_id:08d}'
-    elif record.source_pick_id is not None:
-        source = f'WL-{record.source_pick_id:08d}'
-    else:
-        source = f'FH-{record.source_return_id:08d}'
-    return dict(id=record.id, source_ref=source, **labels[record.work_order_id],
+    source = record.handoff_source_ref
+    return dict(id=record.id, source_ref=source, qc_worker_name=record.qc_worker_name, **labels[record.work_order_id],
         repair_kind=record.repair_kind, repair_worker_name=record.repair_worker_name,
-        quantity=str(record.good_quantity + record.scrap_quantity + record.rework_quantity),
+        quantity=str(record.good_quantity + record.scrap_quantity + record.rework_quantity + record.lost_quantity),
         good_quantity=str(record.good_quantity), scrap_quantity=str(record.scrap_quantity),
-        rework_quantity=str(record.rework_quantity),
+        lost_quantity=str(record.lost_quantity), rework_quantity=str(record.rework_quantity),
         repair_department=departments[record.repair_department_code] if record.repair_department_code else '',
         actor_username=users[record.actor_user_id], created_at=event_time(record.created_at), note=record.note)
 
 
 def inspection_event(record, round_number, ticket_id, labels, users, departments):
     row = inspection_row(record, labels, users, departments)
-    return {'key': f'inspection:{record.id}', 'kind': 'inspection', 'round': round_number,
+    return {'worker_id': None, 'worker_name': '', 'key': f'inspection:{record.id}', 'kind': 'inspection', 'round': round_number,
         'created_at': row['created_at'], 'actor_username': row['actor_username'], 'note': row['note'],
         'quantity': row['quantity'], 'department': row['department'],
-        'ticket_no': f'FX-{ticket_id:08d}' if ticket_id is not None else '', 'inspection': row,
+        'ticket_no': ticket_id or '', 'inspection': row,
         'repaired_quantity': '0', 'unrepaired_quantity': '0'}
 
 
 def repair_event(event, round_number, department, users):
-    return {'key': f'rework:{event.id}', 'kind': event.action, 'round': round_number + 1,
+    return {'worker_id': event.worker_id, 'worker_name': event.worker_name, 'key': f'rework:{event.id}', 'kind': event.action, 'round': round_number + 1,
         'created_at': event_time(event.created_at), 'actor_username': users[event.actor_user_id],
         'note': event.note, 'quantity': str(event.quantity), 'department': department,
-        'ticket_no': f'FX-{event.ticket_id:08d}' if event.action == 'receive' else f'FH-{event.id:08d}',
+        'ticket_no': event.handoff_number,
         'repaired_quantity': str(event.repaired_quantity), 'unrepaired_quantity': str(event.unrepaired_quantity),
         'inspection': None}
 
@@ -83,7 +109,7 @@ def batch_status(record, events):
 def build_batches(root_ids, records, reworks, labels, users, departments):
     tickets, repair_events = {}, {}
     for ticket, event in reworks:
-        tickets[ticket.inspection_id] = ticket.id
+        tickets[ticket.inspection_id] = ticket.handoff_number
         if event is not None:
             repair_events.setdefault(ticket.inspection_id, []).append(event)
     batches = {}
@@ -99,4 +125,17 @@ def build_batches(root_ids, records, reworks, labels, users, departments):
         repairs = sorted(repair_events.get(record.id, []), key=lambda item: (item.action != 'receive', item.created_at, item.id))
         batch['events'].extend(repair_event(item, round_number, event['inspection']['repair_department'], users) for item in repairs)
         batch['status'] = batch_status(record, repairs)
-    return [batches[root_id] for root_id in root_ids]
+    grouped = {}
+    for root_id in root_ids:
+        batch = batches[root_id]
+        existing = grouped.get(batch['source_ref'])
+        if existing is None:
+            grouped[batch['source_ref']] = dict(batch)
+        else:
+            existing['quantity'] = str(int(existing['quantity']) + int(batch['quantity']))
+            existing['events'] = existing['events'] + batch['events']
+            if batch['status'] != 'finished':
+                existing['status'] = batch['status']
+    for batch in grouped.values():
+        batch['events'].sort(key=lambda event: (event['round'], event['created_at'], event['key']))
+    return list(grouped.values())

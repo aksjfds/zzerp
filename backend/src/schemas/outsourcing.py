@@ -55,3 +55,26 @@ class OutsourceReceiptRow(PlanningModel):
 class OutsourceReceiptEnvelope(PlanningModel):
     data: list[OutsourceReceiptRow]
     total: int
+
+
+class OutsourceReworkDispatchCreate(OutsourceReturnCreate):
+    process: Literal['etching', 'plating']
+    vendor: str = Field(min_length=1, max_length=100)
+
+
+class OriginalVendor(PlanningModel):
+    process: Literal['etching', 'plating']
+    vendor: str
+
+
+class OutsourceReworkInfo(PlanningModel):
+    ticket_id: int
+    quantity: str
+    dispatched_quantity: str
+    returned_quantity: str
+    vendors: list[OriginalVendor]
+    product: str
+    material: str
+    order_no: str
+    plan_status: str
+    dispatches: list[OutsourceDispatchRow]

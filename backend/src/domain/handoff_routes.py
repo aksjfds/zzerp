@@ -11,6 +11,25 @@ class HandoffRoutes:
     successors: dict[tuple[str, str], frozenset[tuple[str, str]]]
 
 
+def department_occurrences(routes: HandoffRoutes, departments: dict[str, str], ranks: dict[str, int]):
+    predecessors = {key: set() for key in routes.successors}
+    for source, targets in routes.successors.items():
+        for target in targets:
+            # Back edges retain the existing first-traversal interpretation of cycles.
+            if ranks[source[1]] < ranks[target[1]]:
+                predecessors[target].add(source)
+    counts, occurrences = {}, {}
+    for key in sorted(predecessors, key=lambda item: (ranks[item[1]], item[0])):
+        inherited = {}
+        for source in predecessors[key]:
+            for code, count in counts[source].items():
+                inherited[code] = max(inherited.get(code, 0), count)
+        code = departments[key[1]]
+        inherited[code] = inherited.get(code, 0) + 1
+        counts[key], occurrences[key] = inherited, inherited[code]
+    return occurrences
+
+
 def resolve_handoff_routes(flow) -> HandoffRoutes:
     routes = material_routes(flow)
     nodes = {node.id: node for node in flow.nodes}

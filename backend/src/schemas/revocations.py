@@ -4,7 +4,7 @@ from pydantic import Field
 
 from schemas.planning import DepartmentLedgerMovement, PlanningModel
 
-OperationKind = Literal['movement', 'inspection', 'rework', 'warehouse', 'outsource', 'outsource_return', 'purchase', 'purchase_receipt']
+OperationKind = Literal['qc_receipt', 'qc_assignment', 'assignment', 'manual_stock', 'frozen_receipt', 'movement', 'inspection', 'rework', 'warehouse', 'outsource', 'outsource_return', 'purchase', 'purchase_receipt']
 
 
 class RevokeOperation(PlanningModel):

@@ -1,6 +1,8 @@
 import { service } from '@/api/request'
 
 export type QualityRow = {
+  qc_worker_name: string
+  lost_quantity: string
   repair_kind: 'original' | 'cross' | null
   repair_worker_name: string
   id: number
@@ -21,8 +23,10 @@ export type QualityRow = {
   repair_department: string
 
 }
-export type InspectionBatch = Pick<QualityRow, 'id' | 'work_order_id' | 'order_no' | 'product' | 'material' | 'quantity'> & { source_kind: 'handoff' | 'return' | 'warehouse' }
+export type InspectionBatch = Pick<QualityRow, 'id' | 'work_order_id' | 'order_no' | 'product' | 'material' | 'quantity'> & { source_kind: 'handoff' | 'return' | 'warehouse'; assignment_id: number }
 export type InspectionInput = {
+  assignment_id: number
+  lost_quantity: number
   repair_kind: 'original' | 'cross' | null
   source_kind: 'handoff' | 'return' | 'warehouse'
   source_id: number
@@ -35,6 +39,8 @@ export type InspectionInput = {
 }
 export type RepairTarget = { code: string; label: string }
 export type QualityEvent = {
+  worker_id: number | null
+  worker_name: string
   key: string
   kind: 'inspection' | 'receive' | 'return'
   round: number
@@ -70,8 +76,8 @@ export type QualityOrigin = { department_code: string; worker_name: string }
 export async function queryQualityOrigin(batch: InspectionBatch) {
   return (await service.get<{ data: QualityOrigin }>('/production-plans/qc/source-origin', { params: { source_kind: batch.source_kind, source_id: batch.id } })).data.data
 }
-export type WorkerTicket = { id: number; ticket_no: string; piecework_process: string; quantity: string; good_quantity: string; scrap_quantity: string; unsettled_quantity: string; first_only: boolean; created_at: string; note: string; order_no: string; product: string; material: string; events: QualityEvent[] }
-export type WorkerResult = { worker_name: string; quantity: string; good_quantity: string; scrap_quantity: string; unsettled_quantity: string; tickets: WorkerTicket[] }
+export type WorkerTicket = { lost_quantity: string; defective_quantity: string; id: string; ticket_no: string; piecework_process: string; quantity: string; good_quantity: string; scrap_quantity: string; unsettled_quantity: string; first_only: boolean; created_at: string; note: string; order_no: string; product: string; material: string; events: QualityEvent[] }
+export type WorkerResult = { lost_quantity: string; defective_quantity: string; worker_id: number; worker_name: string; quantity: string; good_quantity: string; scrap_quantity: string; unsettled_quantity: string; tickets: WorkerTicket[] }
 export async function queryWorkers(page: number, workerName: string) {
   return (await service.get<{ data: WorkerResult[]; total: number }>('/production-plans/piecework/workers', { params: { page, page_size: 20, worker_name: workerName.trim() || undefined } })).data
 }
@@ -79,6 +85,7 @@ export async function saveInspection(input: InspectionInput) {
   await service.post('/production-plans/qc/inspections', input)
 }
 export type ReworkInput = {
+  worker_id?: number | null
   action: 'receive' | 'return'
   quantity?: number
   repaired_quantity?: number

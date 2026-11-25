@@ -7,7 +7,7 @@ RECEIPT_DISABLED_CODES = frozenset({"stamp", "purchase", "qc"})
 
 
 def operating_department(department_code):
-    return 'warehouse' if department_code == 'purchase' else department_code
+    return 'warehouse' if department_code in {'purchase', 'finished'} else department_code
 
 
 def allows_receipts(department_code: str) -> bool:
@@ -28,7 +28,12 @@ def department_names(session, codes: set[str] | None = None) -> dict[str, str]:
         if not codes:
             return {}
         statement = statement.where(ProductionDepartment.code.in_(codes))
-    return {row.code: row.name for row in session.scalars(statement)}
+    return {row.code: department_label(row.code, row.name) for row in session.scalars(statement)}
+
+
+
+def department_label(code, stored_name):
+    return '成品入仓' if code == 'finished' else stored_name
 
 
 def validate_departments(session, codes: set[str]) -> None:
@@ -45,7 +50,7 @@ def is_warehouse(department_code: str) -> bool:
 
 
 def allows_manual_issue(department_code: str) -> bool:
-    return not is_warehouse(department_code)
+    return department_code not in {'warehouse', 'finished'}
 
 
 def allows_pick_history(department_code: str) -> bool:

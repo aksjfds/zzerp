@@ -1,24 +1,34 @@
 import logging
 from uuid import uuid4
 
+from config import get_settings
+from database import engine
+from domain.errors import DomainViolation
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
-
-from config import get_settings
-from database import engine
-from domain.errors import DomainViolation
+from modules.errors import DomainError
 from routers import (
     auth,
     customers,
-    production_plans,
+    department_assembly,
+    department_cnc,
+    department_grinding,
+    department_laser,
+    department_outsource,
+    department_qc,
+    department_stamp,
+    department_vibration,
+    department_warehouse,
+    grinding,
     production_departments,
+    production_plans,
     products,
+    sales_shipments,
 )
-from modules.errors import DomainError
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 app = FastAPI(title="zzerp")
 settings = get_settings()
@@ -188,10 +198,25 @@ async def validate_request_origin(request: Request, call_next):
 
 
 app.include_router(auth.router)
+app.include_router(grinding.router)
 app.include_router(products.router)
 app.include_router(customers.router)
+app.include_router(department_stamp.router)
+app.include_router(department_cnc.router)
+app.include_router(department_grinding.router)
+app.include_router(department_grinding.operations)
+app.include_router(department_outsource.router)
+app.include_router(department_outsource.operations)
+app.include_router(department_vibration.router)
+app.include_router(department_laser.router)
+app.include_router(department_assembly.router)
+app.include_router(department_qc.router)
+app.include_router(department_qc.operations)
+app.include_router(department_warehouse.router)
+app.include_router(department_warehouse.operations)
 app.include_router(production_plans.router)
 app.include_router(production_departments.router)
+app.include_router(sales_shipments.router)
 
 
 @app.get("/")
