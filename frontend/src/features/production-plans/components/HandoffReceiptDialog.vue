@@ -15,7 +15,7 @@ async function save() {
   if (quantity.value !== props.ticket.quantity && !note.value.trim()) { error.value = '修改到料数量后必须填写备注'; return }
   saving.value = true
   try {
-    const url = props.qc ? `/departments/qc/handoffs/${props.ticket.id}/receive` : `/departments/warehouse/frozen-transfers/${props.ticket.source_record_id}/receipt`
+    const url = props.ticket.action === 'cleanup_receive' ? `/production-plans/handoffs/${props.ticket.id}/cleanup-receipt` : props.qc ? `/departments/qc/handoffs/${props.ticket.id}/receive` : `/departments/warehouse/frozen-transfers/${props.ticket.source_record_id}/receipt`
     await service.post(url, {
       quantity: quantity.value, note: note.value.trim(), request_id: requestId,
     })

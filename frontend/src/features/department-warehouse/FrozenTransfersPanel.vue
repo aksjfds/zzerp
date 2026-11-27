@@ -11,11 +11,10 @@ const emit = defineEmits<{ received: [] }>()
 type FrozenTransfer = {
   id: number
   ticket_no: string
-  order_no: string
+  plan_no: string
   product: string
   material: string
   source_department: string
-  completed_step: number
   processing_status: string
   quantity: number
   created_at: string
@@ -111,10 +110,9 @@ defineExpose({ refresh })
     <ElTable v-loading="loading" :data="rows" row-key="id" empty-text="暂无待收转仓单">
       <ElTableColumn prop="source_department" label="来自" min-width="100" />
       <ElTableColumn prop="product" label="产品" min-width="170" />
-      <ElTableColumn prop="material" label="配件/装配体" min-width="130" />
-      <ElTableColumn prop="order_no" label="订单号" min-width="130" />
+      <ElTableColumn prop="material" label="配件" min-width="130" />
+      <ElTableColumn prop="plan_no" label="计划号" min-width="130" />
       <ElTableColumn prop="quantity" label="数量" min-width="90" align="right" />
-      <ElTableColumn prop="completed_step" label="工序" min-width="75" />
       <ElTableColumn prop="processing_status" label="加工状态" min-width="110" />
       <ElTableColumn prop="created_at" label="时间" min-width="160"  :formatter="formatTimeCell" />
       <ElTableColumn v-if="canReceive" label="操作" width="105">

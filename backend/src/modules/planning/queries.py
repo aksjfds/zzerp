@@ -1,13 +1,16 @@
 from datetime import date
 
 from database import SessionLocal
-from domain.route_order import department_route_order
-from schemas.engineering import ProcessFlowPayload
 from sqlalchemy import case, func, select
 
 from modules.errors import DomainError
 from modules.organization.read_api import department_label
-from modules.planning.persistence import ProductionPlan, ProductionPlanItem
+from modules.planning.persistence import (
+    PlanProductRoute,
+    ProductionPlan,
+    ProductionPlanItem,
+)
+from modules.planning.preparation import execution_flow
 from modules.planning.serializers import serialize_plans
 
 
@@ -39,21 +42,44 @@ def plan_ordering(sort_by, sort_direction):
     return (column.asc() if sort_direction == 'asc' else column.desc(), *stable)
 
 
+def list_order_plan_links(customer_order_ids: list[int]) -> list[dict]:
+    if not customer_order_ids or len(customer_order_ids) > 200 or any(value < 1 for value in customer_order_ids):
+        raise DomainError('plan_order_ids_invalid', '请选择有效的客户订单')
+    with SessionLocal() as session:
+        rows = session.execute(select(ProductionPlan.customer_order_id, ProductionPlanItem.product_id,
+            ProductionPlan.id, ProductionPlan.plan_no)
+            .join(ProductionPlanItem, ProductionPlanItem.production_plan_id == ProductionPlan.id)
+            .where(ProductionPlan.kind == 'order', ProductionPlan.customer_order_id.in_(set(customer_order_ids)))
+            .order_by(ProductionPlan.id.desc(), ProductionPlanItem.product_id))
+        return [{'customer_order_id': order_id, 'product_id': product_id, 'plan_id': plan_id, 'plan_no': number}
+                for order_id, product_id, plan_id, number in rows]
+
+
 def list_plans(
-    page: int, page_size: int, *, order_no: str | None = None, product_keyword: str | None = None,
+    page: int, page_size: int, *, plan_no: str | None = None, product_keyword: str | None = None,
     order_from: date | None = None, order_to: date | None = None,
     delivery_from: date | None = None, delivery_to: date | None = None,
-    sort_by: str | None = None, sort_direction: str = 'asc',
+    sort_by: str | None = None, sort_direction: str = 'asc', kind=None, plan_id: int | None = None, is_completed: bool | None = None,
 ) -> tuple[list[dict], int]:
     conditions = []
-    if order_no and order_no.strip():
-        conditions.append(ProductionPlan.order_no.ilike(literal_contains(order_no), escape='!'))
+    if is_completed is not None:
+        conditions.append(ProductionPlan.status == 'completed' if is_completed else ProductionPlan.status != 'completed')
+    if plan_id is not None:
+        conditions.append(ProductionPlan.id == plan_id)
+    if kind is not None:
+        if kind not in {'order', 'stock'}:
+            raise DomainError('plan_kind_invalid', '无效计划类型')
+        conditions.append(ProductionPlan.kind == kind)
+    if plan_no and plan_no.strip():
+        conditions.append(ProductionPlan.plan_no.ilike(literal_contains(plan_no), escape='!'))
     if product_keyword and product_keyword.strip():
         pattern = literal_contains(product_keyword)
         item = ProductionPlanItem
         conditions.append(select(item.product_id).where(
             item.production_plan_id == ProductionPlan.id,
-            item.factory_code.ilike(pattern, escape='!') | item.product_name.ilike(pattern, escape='!'),
+            item.factory_code.ilike(pattern, escape='!') | item.product_name.ilike(pattern, escape='!') | select(PlanProductRoute.product_id).where(
+                PlanProductRoute.production_plan_id == item.production_plan_id, PlanProductRoute.product_id == item.product_id,
+                PlanProductRoute.part_no.ilike(pattern, escape='!') | PlanProductRoute.part_name.ilike(pattern, escape='!')).correlate(item).exists(),
         ).exists())
     for first, last, column, label, path in (
         (order_from, order_to, ProductionPlan.order_date, '下单日期', 'order_from'),
@@ -90,14 +116,15 @@ def get_plan_product_snapshot(plan_id: int, product_id: int, *, department_scope
         item = session.get(ProductionPlanItem, (plan_id, product_id))
         if item is None:
             raise DomainError("plan_snapshot_not_found", "计划产品快照不存在", status_code=404)
-        flow = item.process_flow_snapshot | {'nodes': [
+        stored_flow = execution_flow(item)
+        used_bom_ids = {node['bom_item_id'] for node in stored_flow['nodes'] if node['type'] == 'part'}
+        flow = stored_flow | {'nodes': [
             node | {'label': department_label(node['department_code'], node['label'])}
-            if node['type'] == 'department' else node for node in item.process_flow_snapshot['nodes']]}
+            if node['type'] == 'department' else node for node in stored_flow['nodes']]}
         return {
-            "product_id": item.product_id, "source_version": item.source_version,
-            "source_version_value": item.source_version_value,
+            "product_id": item.product_id, "version": item.version,
+            "version_value": item.version_value,
             "product_name": item.product_name, "factory_code": item.factory_code,
-            "customer_code": item.customer_code, "bom_items": item.bom_snapshot,
+            "customer_code": item.customer_code, "bom_items": [part for part in item.bom_snapshot if part['id'] in used_bom_ids] if item.preparation_parts else item.bom_snapshot,
             "process_flow": flow,
-            "department_sequences": department_route_order(ProcessFlowPayload.model_validate(flow)),
         }

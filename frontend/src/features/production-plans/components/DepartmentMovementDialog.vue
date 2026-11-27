@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { HandoffTraceDialog } from '@/features/handoff-documents'
+const traceNumber = ref<string>()
+import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import { formatTimeCell } from '@/shared/format/dateTime'
 import { createHandoff } from '../api/handoffs'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -15,7 +18,7 @@ import {
   type GrindingAssignment, type DepartmentMovement, type DepartmentLedgerMovement, type DepartmentMovementInput, type DepartmentWorkOrder, type WorkOrderComponent,
 } from '../api/plans'
 
-const props = defineProps<{ order: DepartmentWorkOrder; direction?: 'receipt' | 'issue'; ticket?: HandoffTicket; component?: WorkOrderComponent; assignment?: GrindingAssignment; initialQualityStatus?: 'good' | 'scrap' }>()
+const props = defineProps<{ order: DepartmentWorkOrder; direction?: 'receipt' | 'issue'; ticket?: HandoffTicket; component?: WorkOrderComponent; assignment?: GrindingAssignment; initialQualityStatus?: 'good' | 'scrap'; lockQualityStatus?: boolean }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const visible = ref(true)
 const quantity = ref<number | undefined>(props.direction === 'receipt' ? props.ticket?.quantity : undefined)
@@ -45,28 +48,32 @@ const scrapIssue = computed(() => qualityStatus.value === 'scrap')
 watch(qualityStatus, () => { quantity.value = undefined; saveError.value = ''; if (scrapIssue.value) target.value = undefined; else if (options.value?.targets.length === 1) target.value = options.value.targets[0]!.id })
 const selectedTarget = computed(() => scrapIssue.value ? undefined : options.value?.targets.find(item => item.id === target.value))
 const warehouseSources = computed(() => options.value?.warehouse_quality_sources ?? [])
-const freezeTransfer = computed(() => props.direction === 'issue' && !!options.value?.freeze_to_warehouse)
+const freezeTransfer = computed(() => props.direction === 'issue' && !scrapIssue.value && !!options.value?.freeze_to_warehouse)
 const requiresQualitySource = computed(() => props.direction === 'issue' && props.order.requires_inspection && !scrapIssue.value)
 const requiresProcessing = computed(() => freezeTransfer.value || !!selectedTarget.value?.is_warehouse)
 const qualitySource = computed(() => warehouseSources.value.find(item => item.code === qualitySourceCode.value)
   ?? (warehouseSources.value.length === 1 ? warehouseSources.value[0] : undefined))
+function qualitySourceName(name: string) { return freezeTransfer.value ? `${name}QC` : name }
 const transferringToWarehouse = computed(() => freezeTransfer.value || !!selectedTarget.value?.is_warehouse)
 const issueDestination = computed(() => freezeTransfer.value ? '仓库部 · 半成品仓' :
   scrapIssue.value ? '报废仓' : selectedTarget.value?.department_name || '终端出料')
 const sourceUnits = computed(() => props.direction === 'issue' ? selectedTarget.value?.source_units_per_item ?? 1 : 1)
-const issueMaterial = computed(() => selectedTarget.value?.is_finished ? `${props.order.factory_code} · 成品` : `${props.order.part_no} · ${props.order.part_name}`)
+const issueMaterial = computed(() => props.component ? `${props.component.part_no} · ${props.component.part_name}` : selectedTarget.value?.is_finished ? `${props.order.factory_code} · 成品` : `${props.order.part_no} · ${props.order.part_name}`)
 watch(target, () => { if (props.direction !== 'issue') return; quantity.value = undefined; qualitySourceCode.value = undefined; processingStatus.value = '' })
 const documentType = computed(() => props.assignment && selectedTarget.value?.can_piecework ? 'piecework' : 'normal')
 const workerName = computed(() => props.assignment?.worker_name || '')
 const pieceworkProcess = computed(() => props.assignment?.process_name || '')
-const documentTitle = computed(() => freezeTransfer.value ? '物料交接单 - 冻结转仓' :
+const documentTitle = computed(() => props.component && props.direction === 'issue' ? '物料交接单 - 配件转仓' : freezeTransfer.value ? props.order.plan_status === 'completed' ? '物料交接单 - 完成转仓' : '物料交接单 - 冻结转仓' :
   scrapIssue.value ? '物料交接单 - 报废出料' : documentType.value === 'piecework' ? '物料交接单 - 计件单' : '物料交接单 - 普通交接')
 const printMovement = ref<DepartmentLedgerMovement>()
 const saved = ref(false)
 const draftSheet = ref<InstanceType<typeof ProductionDocumentSheet>>()
 const printing = ref(false)
 const issueFields = computed<[string, string | null, string?][]>(() => [
-  ...(props.order.requires_inspection && !freezeTransfer.value ? [['出料类型', null, 'qualityStatus'] as [string, string | null, string?]] : []),
+  ...(props.order.requires_inspection && !freezeTransfer.value ? [[
+    '出料类型', props.lockQualityStatus ? (scrapIssue.value ? '报废料' : '合格料') : null,
+    props.lockQualityStatus ? undefined : 'qualityStatus',
+  ] as [string, string | null, string?]] : []),
   ...(props.assignment ? [['工人', workerName.value], ['工艺', pieceworkProcess.value]] as [string, string | null, string?][] : []),
   ['产品', `${props.order.factory_code} · ${props.order.product_name}`],
   ['物料', issueMaterial.value],
@@ -82,10 +89,10 @@ const draftFields = computed<[string, string | null][]>(() => [
   ...(props.assignment ? [['工艺', pieceworkProcess.value.trim()] as [string, string | null]] : []),
   ['产品', `${props.order.factory_code} · ${props.order.product_name}`],
   ['物料', issueMaterial.value],
-  ['交接', `${props.order.department_name} -> ${issueDestination.value}，${quantity.value ?? ''}`],
+  ['交接', `${props.order.department_name} -> ${issueDestination.value}，出料 ${quantity.value ?? ''}`],
   ...(sourceUnits.value > 1 ? [['上游用量', `${(quantity.value || 0) * sourceUnits.value}（每件 ${sourceUnits.value}）`] as [string, string | null]] : []),
   ...(transferringToWarehouse.value ? [['加工状态', processingStatus.value.trim()] as [string, string | null]] : []),
-  ...(requiresQualitySource.value ? [['来源部门', qualitySource.value?.name || ''] as [string, string | null]] : []),
+  ...(requiresQualitySource.value ? [['来源部门', qualitySource.value ? qualitySourceName(qualitySource.value.name) : ''] as [string, string | null]] : []),
   ['备注', note.value.trim()],
 ])
 function validateProcessing() {
@@ -107,7 +114,7 @@ async function printDraft() {
 }
 function openPrint(movement: DepartmentMovement) {
   if (movement.direction !== 'issue' || (!movement.ticket_no && movement.quality_status !== 'scrap')) return
-  printMovement.value = { ...movement, order_no: props.order.order_no, factory_code: props.order.factory_code,
+  printMovement.value = { ...movement, plan_no: props.order.plan_no, factory_code: props.order.factory_code,
     product_name: props.order.product_name, department_name: props.order.department_name }
 }
 function closePrint() { printMovement.value = undefined; if (props.direction) visible.value = false }
@@ -131,11 +138,10 @@ const quantityMax = computed(() => {
 async function loadOptions() {
   optionLoading.value = true; optionError.value = ''
   try {
-    const result = await queryHandoffOptions(props.order.id, props.assignment?.id)
+    const result = await queryHandoffOptions(props.order.id, props.assignment?.id, props.direction === 'issue' ? props.component?.material_node_id : undefined)
     if (!active) return
     options.value = result
     if (result.freeze_to_warehouse && props.direction === 'issue') {
-      qualityStatus.value = 'good'
       target.value = undefined
     }
     if (props.direction === 'issue' && !scrapIssue.value && result.targets.length === 1) target.value = result.targets[0]!.id
@@ -192,6 +198,7 @@ async function save() {
     ticket_id: props.direction === 'receipt' && props.ticket?.kind !== 'warehouse' ? props.ticket?.id ?? null : null,
     warehouse_pick_id: props.direction === 'receipt' && props.ticket?.kind === 'warehouse' ? props.ticket.source_record_id! : null,
     input_material_node_id: null,
+    output_material_node_id: props.direction === 'issue' ? props.component?.material_node_id ?? null : null,
     target_work_order_id: props.direction === 'issue' && !scrapIssue.value ? target.value ?? null : null,
   }
   if (!pending || JSON.stringify({ ...pending, request_id: undefined }) !== JSON.stringify(value)) {
@@ -220,9 +227,9 @@ onBeforeUnmount(() => { active = false; revision += 1 })
 
 <template>
   <ElDialog :class="{ 'handoff-document-dialog': !!direction }" v-model="visible" :title="title" :width="direction ? 'min(760px, 96vw)' : 'min(1000px, 96vw)'" align-center :before-close="beforeClose" :close-on-click-modal="!saving && !printing" :close-on-press-escape="!saving && !printing" :show-close="!saving && !printing" @closed="emit('close')">
-<div v-if="!direction" class="movement-context"><span>当前工单</span><h3>{{ order.part_name }}</h3><p><strong>{{ order.order_no }}</strong><span>{{ order.department_name }}</span></p></div>
+<div v-if="!direction" class="movement-context"><span>当前工单</span><h3>{{ order.part_name }}</h3><p><strong>{{ order.plan_no }}</strong><span>{{ order.department_name }}</span></p></div>
     <p v-if="assignment">派工单 PG-{{ String(assignment.id).padStart(8, '0') }} · 工人{{ assignment.worker_name }} · 工艺{{ assignment.process_name }}</p>
-    <p v-if="component">配件：{{ component.part_no }} · {{ component.part_name }}</p>
+    <p v-if="component && !direction">配件：{{ component.part_no }} · {{ component.part_name }}</p>
     <template v-if="direction === 'issue'">
       <ElForm :disabled="saving || printing" @submit.prevent="save()">
         <LoadErrorAlert :message="optionError" :loading="optionLoading" @retry="loadOptions" />
@@ -231,16 +238,16 @@ onBeforeUnmount(() => { active = false; revision += 1 })
           <template #handoff>
             <div class="handoff-inputs"><span>{{ order.department_name }} -&gt;</span>
               <span v-if="freezeTransfer || scrapIssue">{{ issueDestination }}</span>
-              <ElSelect v-else-if="options?.targets.length" v-model="target" aria-label="接收部门" :disabled="optionLoading" placeholder="选择接收部门"><ElOption v-for="item in options.targets" :key="item.id" :label="item.label" :value="item.id" /></ElSelect>
-              <span v-else>{{ optionLoading || !options ? '加载中' : '终端出料' }}</span><span>，</span>
-              <ElInputNumber v-model="quantity" aria-label="交接数量" :min="1" :max="Math.max(1, quantityMax)" :precision="0" :disabled="quantityMax <= 0" />
+              <ElSelect v-else-if="options?.targets.length" v-model="target" aria-label="接收部门" :disabled="optionLoading" placeholder="选择接收部门"><ElOption v-for="item in options.targets" :key="item.id" :label="item.department_name" :value="item.id"><span>{{ item.label }}</span></ElOption></ElSelect>
+              <span v-else>{{ optionLoading || !options ? '加载中' : '终端出料' }}</span><span>，出料</span>
+              <ElInputNumber v-model="quantity" aria-label="出料数量" :min="1" :max="Math.max(1, quantityMax)" :precision="0" :disabled="quantityMax <= 0" />
             </div>
           </template>
           <template #processingStatus><ElInput v-model="processingStatus" aria-label="加工状态" maxlength="100" /></template>
           <template #qualitySource>
-            <span v-if="warehouseSources.length === 1">{{ qualitySource?.name }}</span>
+            <span v-if="warehouseSources.length === 1">{{ qualitySource ? qualitySourceName(qualitySource.name) : '—' }}</span>
             <ElSelect v-else-if="warehouseSources.length" v-model="qualitySourceCode" aria-label="来源部门" placeholder="选择实际来料部门">
-              <ElOption v-for="source in warehouseSources" :key="source.code" :value="source.code" :label="`${source.name} · 可用 ${source.available_quantity}`" />
+              <ElOption v-for="source in warehouseSources" :key="source.code" :value="source.code" :label="`${qualitySourceName(source.name)} · 可用 ${source.available_quantity}`" />
             </ElSelect>
             <span v-else>暂无可追溯余量</span>
           </template>
@@ -256,7 +263,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
       <ActualReceiptSheet v-if="ticket" :ticket="ticket" v-model:quantity="quantity" v-model:note="note" :disabled="saving || saved" />
       <LoadErrorAlert :message="saveError" title="登记未完成" retry-text="重试保存" :loading="saving" @retry="save()" />
     </ElForm>
-    <template v-if="!direction">
+    <DataTableCard v-if="!direction" embedded>
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     <ElTable v-if="!error" v-loading="loading" :data="rows" empty-text="暂无到料或出料流水">
       <ElTableColumn label="类型" width="90"><template #default="{ row }">{{ row.direction === 'receipt' ? '到料' : '出料' }}</template></ElTableColumn>
@@ -266,13 +273,16 @@ onBeforeUnmount(() => { active = false; revision += 1 })
       <ElTableColumn prop="actor_username" label="操作人" min-width="110" />
       <ElTableColumn prop="created_at" label="时间" min-width="210"  :formatter="formatTimeCell" />
       <ElTableColumn prop="note" label="备注" min-width="180" />
+      <ElTableColumn prop="version_value" label="版本" min-width="100" />
+      <ElTableColumn label="关联单号" min-width="160"><template #default="{ row }"><ElButton v-if="row.ticket_no" link type="primary" @click="traceNumber = row.ticket_no">{{ row.ticket_no }}</ElButton></template></ElTableColumn>
       <ElTableColumn label="操作" width="90"><template #default="{ row }"><ElButton v-if="row.direction === 'issue' && (row.ticket_no || row.quality_status === 'scrap')" link type="primary" @click="openPrint(row)">打印</ElButton></template></ElTableColumn>
     </ElTable>
     <ElPagination v-if="!error" v-model:current-page="page" layout="prev, pager, next, total" :total="total" :page-size="50" @current-change="load" />
-    </template>
+    </DataTableCard>
     <template #footer><ElButton :disabled="saving || printing" @click="visible = false">关闭</ElButton><template v-if="direction === 'issue'"><ElButton :disabled="printing || optionLoading || !!optionError || !options || quantityMax <= 0" :loading="saving" @click="save()">创建交接票</ElButton><ElButton type="primary" :disabled="saving || optionLoading || !!optionError || !options" :loading="printing" @click="printDraft">打印</ElButton></template><ElButton v-if="direction === 'receipt'" type="primary" :disabled="saving || saved || optionLoading || !!optionError || !options || quantityMax <= 0" :loading="saving" @click="save()">登记到料</ElButton></template>
   </ElDialog>
   <ProductionDocumentPrintDialog v-if="printMovement && direction !== 'issue'" :document="{ kind: 'issue', record: printMovement }" @close="closePrint" />
+<HandoffTraceDialog v-if="traceNumber" :key="traceNumber" :number="traceNumber" @close="traceNumber = undefined" />
 </template>
 
 <style scoped>

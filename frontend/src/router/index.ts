@@ -30,12 +30,8 @@ const router = createRouter({
       component: () => import('@/features/production-plans').then(module => module.ProductionProgressView),
       meta: { requiresAuth: true, permissions: [PLAN_PERMISSIONS.view] },
     },
-    {
-      path: '/sales-shipments',
-      name: 'sales-shipments',
-      component: () => import('@/features/sales-shipments').then(module => module.SalesShipmentsView),
-      meta: { requiresAuth: true, permissions: [PLAN_PERMISSIONS.view] },
-    },
+    { path: '/sales-dispatch', name: 'sales-dispatch', component: () => import('@/features/production-plans').then(module => module.SalesDispatchView), meta: { requiresAuth: true, permissions: ['sales:view'] } },
+    { path: '/customer-orders', name: 'customer-orders', component: () => import('@/features/customer-orders').then(module => module.CustomerOrdersView), meta: { requiresAuth: true, permissions: ['order:view'] } },
     ...departmentRoutes,
     { path: '/departments/:departmentCode/work-orders', redirect: '/forbidden' },
     {

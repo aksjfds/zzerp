@@ -8,8 +8,8 @@ type ProductionReportContext = {
   delivery_to?: string
 }
 
-export type ProductionReportFilters = ProductionReportContext & { order_nos: string[] }
-export type ReportOrderSearch = ProductionReportContext & { order_no?: string }
+export type ProductionReportFilters = ProductionReportContext & { plan_nos: string[]; product?: string }
+export type ReportPlanSearch = ProductionReportContext & { plan_no?: string }
 
 export async function exportProductionReport(filters: ProductionReportFilters, signal: AbortSignal) {
   try {
@@ -32,9 +32,9 @@ export async function exportProductionReport(filters: ProductionReportFilters, s
 }
 
 
-export type ReportOrderChoice = { value: string }
-export async function queryReportOrderChoices(filters: ReportOrderSearch, signal: AbortSignal) {
-  return (await service.get<{ data: ReportOrderChoice[] }>('/production-plans/reports/order-choices', {
+export type ReportPlanChoice = { value: string }
+export async function queryReportPlanChoices(filters: ReportPlanSearch, signal: AbortSignal) {
+  return (await service.get<{ data: ReportPlanChoice[] }>('/production-plans/reports/plan-choices', {
     params: filters, signal,
   })).data.data
 }

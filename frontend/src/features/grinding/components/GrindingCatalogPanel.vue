@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import DataTableCard from '@/shared/layout/DataTableCard.vue'
+import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
@@ -19,6 +21,7 @@ async function load() {
   } catch (cause) { if (active && current === sequence) error.value = getApiErrorDetail(cause)?.message || '档案加载失败' }
   finally { if (active && current === sequence) loading.value = false }
 }
+function resetSearch() { keyword.value = ''; search() }
 function search() { page.value = 1; void load() }
 function changeKind() { rows.value = []; keyword.value = ''; search() }
 function open(row?: GrindingRecord) { recordId.value = row?.id; name.value = row?.name || ''; enabled.value = row?.enabled ?? true; saveError.value = ''; editing.value = true }
@@ -34,9 +37,17 @@ onMounted(load)
 onBeforeUnmount(() => { active = false; sequence += 1 })
 </script>
 <template>
-  <section class="catalog-panel">
+  <DataTableCard class="catalog-panel">
+<template #title>{{ kind === 'workers' ? '工人管理' : '工艺管理' }}</template>
+<template #actions><ElButton :loading="loading" @click="load">刷新</ElButton>
+<ElButton v-if="canManage" @click="open()">{{ kind === 'workers' ? '新增工人' : '新增工艺' }}</ElButton></template>
+
+<template #before-filters>
     <ElTabs v-model="kind" @tab-change="changeKind"><ElTabPane label="工人管理" name="workers" /><ElTabPane label="工艺管理" name="processes" /></ElTabs>
-    <ElForm class="catalog-toolbar" inline @submit.prevent="search"><ElFormItem><ElInput v-model="keyword" clearable maxlength="100" placeholder="搜索名称" /></ElFormItem><ElFormItem><ElButton type="primary" native-type="submit" :loading="loading">查询</ElButton><ElButton v-if="canManage" @click="open()">{{ kind === 'workers' ? '新增工人' : '新增工艺' }}</ElButton></ElFormItem></ElForm>
+
+    </template>
+<template #filters><SearchFilters @submit.prevent="search"><ElFormItem><ElInput aria-label="关键词" v-model="keyword" clearable maxlength="100" :placeholder="kind === 'workers' ? '工人' : '工艺'" /></ElFormItem><ElFormItem class="search-actions"><ElButton type="primary" native-type="submit" :loading="loading">查询</ElButton><ElButton @click="resetSearch">重置</ElButton></ElFormItem></SearchFilters></template>
+
     <ElAlert v-if="error" :title="error" type="error" :closable="false" /><ElButton v-if="error" @click="load">重新加载</ElButton>
     <ElTable v-else v-loading="loading" :data="rows" row-key="id" empty-text="暂无档案">
       <ElTableColumn prop="name" :label="kind === 'workers' ? '工人姓名' : '工艺名称'" min-width="200" />
@@ -49,10 +60,11 @@ onBeforeUnmount(() => { active = false; sequence += 1 })
       <ElForm label-position="top" :disabled="saving" @submit.prevent="save"><ElFormItem label="名称" required><ElInput v-model="name" maxlength="100" show-word-limit /></ElFormItem><ElFormItem label="状态"><ElSwitch v-model="enabled" active-text="启用" inactive-text="停用" /></ElFormItem></ElForm>
       <template #footer><ElButton :disabled="saving" @click="editing = false">取消</ElButton><ElButton type="primary" :loading="saving" @click="save">保存</ElButton></template>
     </ElDialog>
-  </section>
+
+</DataTableCard>
 </template>
 <style scoped>
-.catalog-panel { min-width: 0; padding: 24px; border: 1px solid var(--erp-border); border-radius: var(--erp-radius-lg); background: var(--erp-surface); }
-.catalog-toolbar { margin: 16px 0; }.el-pagination { margin-top: 24px; max-width: 100%; overflow-x: auto; }
-@media (max-width: 760px) { .catalog-panel { padding: 16px; } }
+
+.el-pagination { margin-top: 24px; max-width: 100%; overflow-x: auto; }
+
 </style>

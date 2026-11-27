@@ -26,8 +26,8 @@ class SnapshotBomItem:
 @dataclass(frozen=True, slots=True)
 class ProductDesignSnapshot:
     product_id: int
-    source_version: int
-    source_version_value: str
+    version: int
+    version_value: str
     product_name: str
     factory_code: str
     customer_code: str

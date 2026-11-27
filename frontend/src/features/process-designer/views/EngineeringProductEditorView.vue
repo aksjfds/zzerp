@@ -70,8 +70,8 @@ const canEditProduct = computed(() => authStore.hasPermission(PRODUCT_PERMISSION
 const editableDirty = computed(() => mode.value === 'edit' && allDirty.value)
 
 const baseRules: FormRules<ProductForm> = {
-  version_value: [{ required: true, whitespace: true, message: '请输入外观版本', trigger: 'blur' },
-    { max: 100, message: '外观版本不能超过100个字符', trigger: 'blur' }],
+  version_value: [{ required: true, whitespace: true, message: '请输入版本', trigger: 'blur' },
+    { max: 100, message: '版本不能超过100个字符', trigger: 'blur' }],
   customer_name: [{ required: true, whitespace: true, message: '请输入客户名称', trigger: 'blur' }],
   product_name: [{ required: true, whitespace: true, message: '请输入产品名称', trigger: 'blur' }],
   factory_code: [{ required: true, whitespace: true, message: '请输入本厂型号', trigger: 'blur' }],
@@ -215,7 +215,7 @@ async function initializeProduct() {
       ? requestedVersion
       : undefined)
   } catch (error) {
-    if (request === initializationRequest) initializationError.value = getApiErrorDetail(error)?.message || '产品外观版本列表加载失败'
+    if (request === initializationRequest) initializationError.value = getApiErrorDetail(error)?.message || '产品版本列表加载失败'
   } finally {
     if (request === initializationRequest) initializing.value = false
   }
@@ -238,7 +238,7 @@ onScopeDispose(() => {
       <template #actions>
       <div class="editor-actions">
         <div v-if="productId" class="version-selector">
-          <span>当前外观版本</span>
+          <span>当前版本</span>
           <ElSelect
             :model-value="requestedVersion ?? form.version"
             :disabled="store.saving || initializing || loadingProduct"
@@ -271,7 +271,7 @@ onScopeDispose(() => {
             :disabled="store.saving || !contentReady"
             :loading="activeAction === 'version-create'"
             @click="performAction('version-create', createVersion)"
-          >创建新外观版本</ElButton>
+          >创建新版本</ElButton>
         </div>
         <ElButton
           v-if="!productId"
@@ -288,7 +288,7 @@ onScopeDispose(() => {
     <LoadErrorAlert :message="productError" :loading="loadingProduct" @retry="retryProductVersion" />
     <div v-if="productId && (initializing || loadingProduct)" class="editor-loading" role="status">
       <ElSkeleton :rows="6" animated />
-      <p>正在加载产品资料与外观版本…</p>
+      <p>正在加载产品资料与版本…</p>
     </div>
     <template v-if="contentReady">
       <nav class="editor-navigation" aria-label="工程资料章节">
@@ -321,7 +321,7 @@ onScopeDispose(() => {
           <div class="form-grid">
             <ElFormItem prop="factory_code" label="厂编"><ElInput v-model="form.factory_code" /></ElFormItem>
             <ElFormItem prop="product_name" label="产品名称"><ElInput v-model="form.product_name" /></ElFormItem>
-            <ElFormItem v-if="!productId" prop="version_value" label="外观版本"><ElInput v-model="form.version_value" maxlength="100" placeholder="例如：V1、金色、亮银" /></ElFormItem>
+            <ElFormItem v-if="!productId" prop="version_value" label="版本"><ElInput v-model="form.version_value" maxlength="100" placeholder="例如：V1、金色、亮银" /></ElFormItem>
             <ElFormItem prop="customer_name" label="客户名称">
               <ElSelect
                 :model-value="customerSelection"

@@ -1,4 +1,5 @@
 export { default as ProductionPlansView } from './views/ProductionPlansView.vue'
+export { default as SalesDispatchView } from './views/SalesDispatchView.vue'
 export type { ProductionPlan, ProductionPlanInput } from './domain/types'
 export { default as ProductionDepartmentWorkspace } from './components/ProductionDepartmentWorkspace.vue'
 export { default as DepartmentLedgerPanel } from './components/DepartmentLedgerPanel.vue'
@@ -15,3 +16,8 @@ export { default as OutsourcingPanel } from './components/OutsourcingPanel.vue'
 export { default as WorkerPieceworkPanel } from './components/WorkerPieceworkPanel.vue'
 export { default as ProductionProgressView } from './views/ProductionProgressView.vue'
 export { departmentWorkOrderQuery, queryDepartmentLedger } from './api/plans'
+
+export { default as DepartmentReportsView } from './views/DepartmentReportsView.vue'
+
+export { default as DepartmentTodoPanel } from './components/DepartmentTodoPanel.vue'
+export { default as DepartmentStockPanel } from './components/DepartmentStockPanel.vue'

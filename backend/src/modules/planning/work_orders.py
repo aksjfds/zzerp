@@ -18,6 +18,7 @@ from modules.planning.material_movements import (
     ensure_plan_without_movements,
     movement_totals,
 )
+from modules.planning.material_search import filter_dates
 from modules.planning.persistence import (
     DepartmentWorkOrder,
     DepartmentWorkOrderMovement,
@@ -53,19 +54,20 @@ def rebuild_work_orders(session, plan: ProductionPlan) -> None:
     for item in items:
         if item.product_id not in routes_by_product:
             raise DomainError("plan_snapshot_routes_missing", "计划产品快照缺少路线，不能确认计划", status_code=409)
-        if item.production_quantity == 0:
-            continue
         for route in routes_by_product[item.product_id]:
-            quantity = item.production_quantity if route.department_code == 'finished' else item.production_quantity * route.unit_requirement
+            if plan.preparation_type == 'parts':
+                quantity = next((part['plan_quantity'] for part in item.preparation_parts if part['part_node_id'] == route.material_node_id), 0)
+            else:
+                quantity = item.plan_quantity if route.department_code == 'finished' else item.plan_quantity * route.unit_requirement
             if not 0 < quantity <= 2147483647:
-                raise DomainError("department_task_quantity_invalid", "部门任务数量超出允许范围")
+                raise DomainError("department_plan_quantity_invalid", "部门计划数超出允许范围")
             quantities.append((item.product_id, route.material_node_id, route.department_node_id, quantity))
     session.execute(delete(DepartmentWorkOrder).where(
         DepartmentWorkOrder.production_plan_id == plan.id))
     for product_id, material_id, department_id, quantity in quantities:
         session.add(DepartmentWorkOrder(
             production_plan_id=plan.id, product_id=product_id,
-            material_node_id=material_id, department_node_id=department_id, task_quantity=quantity,
+            material_node_id=material_id, department_node_id=department_id, plan_quantity=quantity,
         ))
     session.flush()
 
@@ -103,7 +105,7 @@ def assembly_components(session, orders, routes, contexts):
         upstream = component_upstream_names(context, (order.material_node_id, order.department_node_id))
         result[order.id] = [dict(material_node_id=part, **context["parts"][part],
             upstream_departments=upstream.get(part, []),
-            required_quantity=str(order.task_quantity * requirements[part]),
+            required_quantity=str(order.plan_quantity * requirements[part]),
             received_quantity=str(received.get((order.id, part), 0)))
             for part in sorted(requirements, key=lambda part: context["parts"][part]["part_no"])]
     return result
@@ -111,8 +113,8 @@ def assembly_components(session, orders, routes, contexts):
 
 def list_work_orders(
     page: int, page_size: int, *, department_scope: str | None, department_code: str | None = None,
-    plan_id: int | None = None, work_order_id: int | None = None, order_no: str | None = None,
-    product_keyword: str | None = None,
+    plan_id: int | None = None, work_order_id: int | None = None, plan_no: str | None = None,
+    product_keyword: str | None = None, date_from=None, date_to=None,
 ) -> tuple[list[dict], int]:
     if department_scope is not None:
         if department_code is not None and department_code != department_scope and not (department_scope == 'warehouse' and department_code == 'finished'):
@@ -131,8 +133,8 @@ def list_work_orders(
             conditions.append(order_department_filter(department_code))
         if plan_id is not None:
             conditions.append(ProductionPlan.id == plan_id)
-        if order_no:
-            conditions.append(ProductionPlan.order_no.ilike(f"%{order_no.strip()}%"))
+        if plan_no:
+            conditions.append(ProductionPlan.plan_no.ilike(f"%{plan_no.strip()}%"))
         if product_keyword:
             conditions.append(order_product_filter(product_keyword))
         statement = (
@@ -140,6 +142,7 @@ def list_work_orders(
             .join(ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
             .where(*conditions)
         )
+        statement = filter_dates(statement, DepartmentWorkOrder.scheduled_date, date_from, date_to)
         total = session.scalar(select_current(func.count()).select_from(statement.subquery())) or 0
         rows = session.execute(
             statement.order_by(DepartmentWorkOrder.id.desc())
@@ -190,18 +193,19 @@ def serialize_work_orders(session, rows, *, include_components=True, include_ass
             "assignments": assignments.get(order.id, []),
             **neighbors[item_key(order)][(order.material_node_id, order.department_node_id)],
             "id": order.id, "production_plan_id": plan.id, "material_node_id": order.material_node_id, "department_node_id": order.department_node_id,
-            "order_no": plan.order_no, "customer_name": customers[plan.customer_id],
-            "order_quantity": item.order_quantity,
+            "plan_no": plan.plan_no, "customer_name": customers.get(plan.customer_id, '跨客户备料'),
+            "preparation_type": plan.preparation_type,
+            "order_quantity": item.order_quantity if plan.kind == 'order' else None,
             "product_id": order.product_id, "factory_code": product.factory_code,
-            "product_name": product.product_name, "part_no": item.factory_code if route.department_code == 'finished' else material_number(contexts[item_key(order)], order.material_node_id),
+            "version_value": item.version_value, "product_name": product.product_name, "part_no": item.factory_code if route.department_code == 'finished' else material_number(contexts[item_key(order)], order.material_node_id),
             "part_name": '成品' if route.department_code == 'finished' else route.part_name, "department_code": route.department_code,
             "department_name": departments[route.department_code],
             "department_occurrence": contexts[item_key(order)]['department_occurrences'][(order.material_node_id, order.department_node_id)],
             "can_receive": allows_receipts(route.department_code),
-            "can_issue": order.task_quantity > 0 and allows_manual_issue(route.department_code) and route.department_code != 'purchase',
+            "can_issue": order.plan_quantity > 0 and allows_manual_issue(route.department_code) and route.department_code != 'purchase',
             "requires_inspection": requires_inspection(route.department_code),
             "lost_quantity": str(lost), "good_quantity": str(good), "scrap_quantity": str(scrap), "rework_quantity": str(rework),
-            "task_quantity": order.task_quantity, "plan_status": plan.status,
+            "plan_quantity": order.plan_quantity, "plan_status": plan.status,
             "scheduled_date": order.scheduled_date.isoformat() if order.scheduled_date else None,
             "schedule_revision": order.schedule_revision,
             "received_quantity": str(qc_received.get(order.id, 0)) if requires_inspection(route.department_code) else totals.get(order.id, ("0", "0"))[0],

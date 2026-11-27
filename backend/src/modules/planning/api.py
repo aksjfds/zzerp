@@ -1,5 +1,6 @@
 """Public API for the unified production plan."""
 
+from modules.planning.cleanup_receipts import receive_cleanup
 from modules.planning.commands import (
     change_plan_status,
     change_product_freeze,
@@ -9,6 +10,17 @@ from modules.planning.commands import (
 )
 from modules.planning.department_ledger import list_department_movements
 from modules.planning.department_materials import list_department_materials
+from modules.planning.department_reports import (
+    export_department_report,
+    preview_department_report,
+)
+from modules.planning.department_todos import department_todos
+from modules.planning.document_queries import (
+    issued_documents,
+    sales_documents,
+    sales_summary,
+    trace_document,
+)
 from modules.planning.frozen_transfers import pending_transfers, receive_frozen_transfer
 from modules.planning.grinding_assignments import create_assignment
 from modules.planning.handoff_documents import (
@@ -24,6 +36,11 @@ from modules.planning.material_movements import (
     list_movements,
     record_movement,
 )
+from modules.planning.material_requests import (
+    act_material_request,
+    create_material_request,
+    list_material_requests,
+)
 from modules.planning.material_tickets import list_handoff_tickets
 from modules.planning.outsourcing_commands import dispatch_outsource, return_outsource
 from modules.planning.outsourcing_queries import outsource_receipts
@@ -31,6 +48,7 @@ from modules.planning.outsourcing_rework import (
     dispatch_rework_outsource,
     rework_outsource_info,
 )
+from modules.planning.preparation import preparation_options
 from modules.planning.progress import list_production_progress
 from modules.planning.purchasing import (
     create_purchase,
@@ -56,23 +74,20 @@ from modules.planning.quality_queries import (
     qc_history,
     qc_repair_targets,
 )
-from modules.planning.queries import get_plan, get_plan_product_snapshot, list_plans
-from modules.planning.reports import export_production_report, report_order_choices
+from modules.planning.queries import (
+    get_plan,
+    get_plan_product_snapshot,
+    list_order_plan_links,
+    list_plans,
+)
+from modules.planning.reports import export_production_report, report_plan_choices
 from modules.planning.revocations import revoke_operation
-from modules.planning.scheduling import get_schedule_context, update_work_order_schedule
-from modules.planning.shipments import (
-    change_shipment,
-    create_shipment,
-    list_shipments,
-    shipment_order_items,
-    shipment_orders,
+from modules.planning.sales_dispatch import create_sales_dispatch, sales_stock_choices
+from modules.planning.scheduling import (
+    get_schedule_context,
+    update_product_schedule,
+    update_work_order_schedule,
 )
-from modules.planning.stock_assignments import (
-    assignment_preview,
-    auto_assignments,
-    save_assignments,
-)
-from modules.planning.stock_details import plan_stock_details
 from modules.planning.warehouse_commands import (
     manual_stock_choices,
     record_manual_stock,
@@ -84,78 +99,88 @@ from modules.planning.warehouse_queries import (
     warehouse_stocks,
 )
 from modules.planning.work_orders import list_work_orders
+from modules.planning.workbench_inventory import plan_stocks, stock_plan_choices
 from modules.planning.worker_queries import worker_piecework
 
 dispatch_warehouse = create_warehouse_handoff
 
 __all__ = [
+    'act_material_request',
     'act_on_handoff',
     'assign_qc_material',
-    "assignment_preview",
-    "auto_assignments",
-    "change_plan_status",
-    "change_product_freeze",
-    "change_shipment",
-    "create_assignment",
+    'change_plan_status',
+    'change_product_freeze',
+    'create_assignment',
+    'create_material_request',
     'create_movement_handoff',
-    "create_plan",
-    "create_purchase",
+    'create_plan',
+    'create_purchase',
     'create_rework_handoff',
-    "create_shipment",
-    "delete_plan",
-    "department_warehouse_stocks",
-    "dispatch_outsource",
-    "dispatch_plans",
-    "dispatch_rework_outsource",
-    "dispatch_targets",
-    "dispatch_warehouse",
-    "export_production_report",
-    "get_handoff_options",
-    "get_plan",
-    "get_plan_product_snapshot",
-    "get_schedule_context",
-    "inspect_material",
-    "issue_qc_scrap_batch",
+    'create_sales_dispatch',
+    'delete_plan',
+    'department_todos',
+    'department_warehouse_stocks',
+    'dispatch_outsource',
+    'dispatch_plans',
+    'dispatch_rework_outsource',
+    'dispatch_targets',
+    'dispatch_warehouse',
+    'export_department_report',
+    'export_production_report',
+    'get_handoff_options',
+    'get_plan',
+    'get_plan_product_snapshot',
+    'get_schedule_context',
+    'inspect_material',
+    'issue_qc_scrap_batch',
+    'issued_documents',
     'list_department_materials',
-    "list_department_movements",
+    'list_department_movements',
     'list_handoff_feed',
-    "list_handoff_tickets",
-    "list_movements",
+    'list_handoff_tickets',
+    'list_material_requests',
+    'list_movements',
+    'list_order_plan_links',
     'list_pending_handoffs',
-    "list_plans",
-    "list_production_progress",
-    "list_qc_materials",
-    "list_shipments",
-    "list_work_orders",
-    "manual_stock_choices",
-    "outsource_receipts",
-    "pending_transfers",
-    "plan_stock_details",
-    "purchase_work_orders",
-    "qc_history",
+    'list_plans',
+    'list_production_progress',
+    'list_qc_materials',
+    'list_work_orders',
+    'manual_stock_choices',
+    'outsource_receipts',
+    'pending_transfers',
+    'plan_stocks',
+    'preparation_options',
+    'preview_department_report',
+    'purchase_work_orders',
+    'qc_history',
     'qc_receipts',
-    "qc_repair_targets",
-    "qc_source_origin",
-    "qc_worker_assignments",
-    "qc_worker_workload",
+    'qc_repair_targets',
+    'qc_source_origin',
+    'qc_worker_assignments',
+    'qc_worker_workload',
     'qc_workers',
-    "receive_frozen_transfer",
-    "receive_purchase",
+    'receive_cleanup',
+    'receive_frozen_transfer',
+    'receive_purchase',
     'receive_qc_material',
-    "record_manual_stock",
-    "record_movement",
-    "record_rework",
-    "report_order_choices",
-    "return_outsource",
-    "revoke_operation",
-    "rework_outsource_info",
-    "save_assignments",
+    'record_manual_stock',
+    'record_movement',
+    'record_rework',
+    'report_plan_choices',
+    'return_outsource',
+    'revoke_operation',
+    'rework_outsource_info',
+    'sales_documents',
+    'sales_stock_choices',
+    'sales_summary',
     'save_qc_worker',
-    "shipment_order_items",
-    "shipment_orders",
-    "update_plan",
-    "update_work_order_schedule",
-    "warehouse_picks",
-    "warehouse_stocks",
-    "worker_piecework",
+    'stock_plan_choices',
+    'trace_document',
+    'update_plan',
+    'update_product_schedule',
+    'update_work_order_schedule',
+    'warehouse_picks',
+    'warehouse_stocks',
+    'worker_piecework',
 ]

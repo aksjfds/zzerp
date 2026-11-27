@@ -2,7 +2,7 @@
 
 from database import SessionLocal
 from domain.time import BUSINESS_TIMEZONE
-from sqlalchemy import func
+from sqlalchemy import func, or_
 
 from modules.errors import DomainError
 from modules.identity.read_api import usernames_by_ids
@@ -38,27 +38,41 @@ def outsource_receipts(page, page_size, *, department_scope, receipt_id=None):
             .offset((page-1)*page_size).limit(page_size)))
         if not receipts:
             return [], total
-        dispatches = list(session.scalars(select_current(OutsourceDispatch).where(
-            OutsourceDispatch.receipt_id.in_({row.id for row in receipts})).order_by(OutsourceDispatch.id)))
-        returns = list(session.scalars(select_current(OutsourceReturn).where(
-            OutsourceReturn.dispatch_id.in_({row.id for row in dispatches})).order_by(OutsourceReturn.id))) if dispatches else []
-        users = usernames_by_ids(session, {row.actor_user_id for row in dispatches + returns})
-        labels = order_labels(session, {row.work_order_id for row in receipts})
-        materials = {row['id']: row for row in serialize_movements(session, receipts)}
-        by_dispatch, by_receipt = {}, {}
-        for row in returns:
-            by_dispatch.setdefault(row.dispatch_id, []).append(event_row(row, users))
-        for row in dispatches:
-            events = by_dispatch.get(row.id, [])
-            by_receipt.setdefault(row.receipt_id, []).append(event_row(row, users) | {
-                'process': row.process, 'vendor': row.vendor, 'returns': events,
-                'returned_quantity': str(sum(int(event['quantity']) for event in events))})
-        result = []
-        for row in receipts:
-            label, material = labels[row.work_order_id], materials[row.id]
-            batches = by_receipt.get(row.id, [])
-            result.append({'id': row.id, 'order_no': label['order_no'], 'product': label['product'],
-                'material': f"{material['material_no']} · {material['material_name']}", 'plan_status': label['plan_status'],
-                'quantity': str(row.quantity), 'created_at': material['created_at'], 'dispatches': batches,
-                'dispatched_quantity': str(sum(int(batch['quantity']) for batch in batches))})
-        return result, total
+        return serialize_receipts(session, receipts), total
+
+
+def dispatch_details(session, *, receipt_ids=(), rework_receipt_ids=()):
+    dispatches = list(session.scalars(select_current(OutsourceDispatch).where(or_(
+        OutsourceDispatch.receipt_id.in_(receipt_ids), OutsourceDispatch.rework_receipt_id.in_(rework_receipt_ids)))
+        .order_by(OutsourceDispatch.id)))
+    returns = list(session.scalars(select_current(OutsourceReturn).where(
+        OutsourceReturn.dispatch_id.in_({row.id for row in dispatches})).order_by(OutsourceReturn.id))) if dispatches else []
+    users = usernames_by_ids(session, {row.actor_user_id for row in dispatches + returns})
+    by_dispatch = {}
+    for row in returns:
+        by_dispatch.setdefault(row.dispatch_id, []).append(event_row(row, users))
+    normal, rework = {}, {}
+    for row in dispatches:
+        events = by_dispatch.get(row.id, [])
+        result = event_row(row, users) | {'process': row.process, 'vendor': row.vendor,
+            'returns': events, 'returned_quantity': str(sum(int(event['quantity']) for event in events))}
+        target, key = (normal, row.receipt_id) if row.receipt_id is not None else (rework, row.rework_receipt_id)
+        target.setdefault(key, []).append(result)
+    return normal, rework
+
+
+def serialize_receipts(session, receipts):
+    if not receipts:
+        return []
+    by_receipt, _ = dispatch_details(session, receipt_ids={row.id for row in receipts})
+    labels = order_labels(session, {row.work_order_id for row in receipts})
+    materials = {row['id']: row for row in serialize_movements(session, receipts)}
+    result = []
+    for row in receipts:
+        label, material = labels[row.work_order_id], materials[row.id]
+        batches = by_receipt.get(row.id, [])
+        result.append({'id': row.id, 'plan_no': label['plan_no'], 'product': label['product'],
+            'material': f"{material['material_no']} · {material['material_name']}", 'plan_status': label['plan_status'],
+            'quantity': str(row.quantity), 'created_at': material['created_at'], 'dispatches': batches,
+            'dispatched_quantity': str(sum(int(batch['quantity']) for batch in batches))})
+    return result

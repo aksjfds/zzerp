@@ -6,17 +6,6 @@ from pydantic import Field, model_validator
 from schemas.planning import DepartmentWorkOrderResponse, PlanningModel
 
 
-class QcMaterialRow(PlanningModel):
-    order: DepartmentWorkOrderResponse
-    available_good: str
-    available_scrap: str
-
-
-class QcMaterialsEnvelope(PlanningModel):
-    data: list[QcMaterialRow]
-    total: int
-
-
 class QcScrapIssue(PlanningModel):
     order_id: int = Field(gt=0)
     quantity: int = Field(strict=True, gt=0, le=9007199254740991)
@@ -121,7 +110,7 @@ class QcReceiptRow(PlanningModel):
     material_no: str
     material_name: str
     handoff_no: str
-    order_no: str
+    plan_no: str
     plan_status: Literal['draft', 'confirmed', 'cancelled', 'completed']
     quantity: int
     available_quantity: int
@@ -133,6 +122,18 @@ class QcReceiptRow(PlanningModel):
 
 class QcReceiptsEnvelope(PlanningModel):
     data: list[QcReceiptRow]
+    total: int
+
+
+class QcMaterialRow(PlanningModel):
+    receipts: list[QcReceiptRow] = Field(default_factory=list)
+    order: DepartmentWorkOrderResponse
+    available_good: str
+    available_scrap: str
+
+
+class QcMaterialsEnvelope(PlanningModel):
+    data: list[QcMaterialRow]
     total: int
 
 
@@ -148,7 +149,7 @@ class QcRow(PlanningModel):
     id: int
     work_order_id: int
     source_ref: str = ''
-    order_no: str
+    plan_no: str
     product: str
     material: str
     department: str
@@ -182,13 +183,14 @@ class QcTimelineEvent(PlanningModel):
 
 
 class QcBatch(PlanningModel):
+    version_value: str
     id: int
     source_ref: str
-    order_no: str
+    plan_no: str
     product: str
     material: str
     quantity: str
-    status: Literal['finished', 'awaiting_repair_receipt', 'repairing', 'awaiting_reinspection']
+    status: Literal['stocked', 'awaiting_stock', 'finished', 'awaiting_repair_receipt', 'repairing', 'awaiting_reinspection']
     events: list[QcTimelineEvent]
 
 
@@ -228,7 +230,7 @@ class WorkerTicket(PlanningModel):
     first_only: bool
     created_at: str
     note: str
-    order_no: str
+    plan_no: str
     product: str
     material: str
     events: list[QcTimelineEvent]
@@ -272,7 +274,7 @@ class QcWorkerWorkloadEnvelope(PlanningModel):
 class QcWorkerAssignmentRow(PlanningModel):
     id: int
     worker_name: str
-    order_no: str
+    plan_no: str
     product: str
     material: str
     quantity: str

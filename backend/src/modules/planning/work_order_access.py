@@ -10,9 +10,16 @@ from modules.planning.persistence import (
 from modules.planning.snapshots import item_key, route_key, route_references
 
 
+def requires_warehouse_cleanup(session, order):
+    return (session.get(ProductionPlan, order.production_plan_id).status == 'completed'
+            or session.get(ProductionPlanItem, item_key(order)).freeze_note is not None)
+
+
 def require_product_unfrozen(session, order):
+    if session.get(ProductionPlan, order.production_plan_id).status == 'completed':
+        return
     if session.get(ProductionPlanItem, item_key(order)).freeze_note is not None:
-        raise DomainError('plan_product_frozen', '该订单产品已冻结，请先解冻再执行此操作', status_code=409)
+        raise DomainError('plan_product_frozen', '该计划产品已冻结，请先解冻再执行此操作', status_code=409)
 
 
 def load_scoped_order(session, order_id: int, department_scope: str | None):

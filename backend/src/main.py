@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from modules.errors import DomainError
 from routers import (
     auth,
+    customer_orders,
     customers,
     department_assembly,
     department_cnc,
@@ -18,6 +19,7 @@ from routers import (
     department_laser,
     department_outsource,
     department_qc,
+    department_reports,
     department_stamp,
     department_vibration,
     department_warehouse,
@@ -25,7 +27,6 @@ from routers import (
     production_departments,
     production_plans,
     products,
-    sales_shipments,
 )
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -210,13 +211,14 @@ app.include_router(department_outsource.operations)
 app.include_router(department_vibration.router)
 app.include_router(department_laser.router)
 app.include_router(department_assembly.router)
+app.include_router(department_reports.router)
 app.include_router(department_qc.router)
 app.include_router(department_qc.operations)
 app.include_router(department_warehouse.router)
 app.include_router(department_warehouse.operations)
 app.include_router(production_plans.router)
 app.include_router(production_departments.router)
-app.include_router(sales_shipments.router)
+app.include_router(customer_orders.router)
 
 
 @app.get("/")

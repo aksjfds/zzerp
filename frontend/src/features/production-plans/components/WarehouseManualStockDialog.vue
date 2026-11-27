@@ -2,90 +2,101 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
-import { queryManualStockChoices, recordManualStock, stockLocationNames, type StockLocation } from '../api/warehouse'
+import { queryManualStockChoices, recordManualStock, stockLocationNames, type StockLocation, type WarehouseCatalog, type WarehouseCheckpoint } from '../api/warehouse'
+
 const emit = defineEmits<{ close: []; saved: [] }>()
-const products = ref<{ id?: number; label: string }[]>([]), materials = ref<{ key?: string; label: string }[]>([])
-const productId = ref<number>(), materialKey = ref<string>(), quantity = ref<number>(1), note = ref('')
-const stockLocation = ref<StockLocation>('transit'), version = ref<number | null>(null), versionValue = ref('')
-const finishedKey = ref('')
-const departments = ref<{ code: string; name: string }[]>([])
-const sourceDepartment = ref<string>(), processingStatus = ref('')
-const checkpoints = ref<{ material_key: string; material_node_id: string; department_node_id: string; sequence: number; department_code: string }[]>([])
-const checkpointId = ref<string>()
+const products = ref<WarehouseCatalog['data']>([]), materials = ref<WarehouseCatalog['data']>([])
+const versions = ref<WarehouseCatalog['versions']>([]), departments = ref<WarehouseCatalog['departments']>([])
+const productId = ref<number>(), version = ref<number>(), materialKey = ref<string>(), checkpointId = ref<string>()
+const checkpoints = ref<WarehouseCheckpoint[]>([]), finishedKey = ref('')
+const stockLocation = ref<StockLocation>('transit'), processingStatus = ref(''), quantity = ref(1), note = ref('')
+const isFinished = computed(() => !!finishedKey.value && materialKey.value === finishedKey.value)
+const materialChoices = computed(() => finishedKey.value ? [...materials.value, { key: finishedKey.value, label: '成品' }] : materials.value)
 const checkpointChoices = computed(() => checkpoints.value.filter(row => row.material_key === materialKey.value))
-const selectedKey = computed(() => stockLocation.value === 'finished' ? finishedKey.value : materialKey.value)
-const loading = ref(false), saving = ref(false), error = ref('')
-let active = true, sequence = 0
+const catalogLoading = ref(false), productLoading = ref(false), saving = ref(false), error = ref('')
+let active = true, productRevision = 0, catalogRevision = 0
+let productRequest: AbortController | undefined, catalogRequest: AbortController | undefined
 let pending: Parameters<typeof recordManualStock>[0] | undefined
+
 async function loadProducts(keyword = '') {
-  const current = ++sequence; loading.value = true; error.value = ''
-  try { const data = await queryManualStockChoices(keyword); if (active && current === sequence) { products.value = data.data; departments.value = data.departments } }
-  catch (cause) { if (active && current === sequence) error.value = getApiErrorDetail(cause)?.message || '产品加载失败' }
-  finally { if (active && current === sequence) loading.value = false }
+  productRequest?.abort(); const request = new AbortController(); productRequest = request
+  const current = ++productRevision; productLoading.value = true
+  try {
+    const data = await queryManualStockChoices(keyword, undefined, undefined, request.signal)
+    if (active && current === productRevision) products.value = data.data
+  } catch (cause) {
+    if (active && current === productRevision && !request.signal.aborted) error.value = getApiErrorDetail(cause)?.message || '产品加载失败'
+  } finally { if (active && current === productRevision) productLoading.value = false }
 }
-async function changeProduct() {
-  const current = ++sequence; materials.value = []; materialKey.value = undefined; checkpointId.value = undefined; checkpoints.value = []; version.value = null; versionValue.value = ''; finishedKey.value = ''; error.value = ''
+function changeMaterial() {
+  checkpointId.value = undefined; processingStatus.value = ''
+  if (isFinished.value) stockLocation.value = 'finished'
+  else if (stockLocation.value === 'finished') stockLocation.value = 'transit'
+}
+async function loadCatalog(selectedVersion?: number) {
+  catalogRequest?.abort(); const request = new AbortController(); catalogRequest = request
+  const current = ++catalogRevision
+  materials.value = []; materialKey.value = undefined; checkpoints.value = []; finishedKey.value = ''
+  changeMaterial(); catalogLoading.value = false; error.value = ''
   if (!productId.value) return
-  loading.value = true
-  try { const data = await queryManualStockChoices('', productId.value); if (active && current === sequence) { materials.value = data.data; checkpoints.value = data.checkpoints; finishedKey.value = data.finished_material_key; version.value = data.source_version; versionValue.value = data.source_version_value } }
-  catch (cause) { if (active && current === sequence) error.value = getApiErrorDetail(cause)?.message || '物料加载失败' }
-  finally { if (active && current === sequence) loading.value = false }
+  catalogLoading.value = true
+  try {
+    const data = await queryManualStockChoices('', productId.value, selectedVersion, request.signal)
+    if (!active || current !== catalogRevision) return
+    materials.value = data.data; checkpoints.value = data.checkpoints; finishedKey.value = data.finished_material_key
+    versions.value = data.versions; version.value = data.version ?? undefined; departments.value = data.departments
+  } catch (cause) {
+    if (active && current === catalogRevision && !request.signal.aborted) error.value = getApiErrorDetail(cause)?.message || '版本物料加载失败'
+  } finally { if (active && current === catalogRevision) catalogLoading.value = false }
 }
+function changeProduct() { versions.value = []; version.value = undefined; void loadCatalog() }
 async function save() {
-  if (saving.value || loading.value) return
-  if (!productId.value || !selectedKey.value || !Number.isSafeInteger(quantity.value) || !quantity.value || quantity.value < 1 || !note.value.trim()) {
-    error.value = '请选择产品和物料，填写正整数数量及备注'; return
+  if (saving.value || catalogLoading.value) return
+  if (!productId.value || !version.value || !materialKey.value || !Number.isSafeInteger(quantity.value) || quantity.value < 1 || !note.value.trim()) {
+    error.value = '请选择产品、版本和物料，填写正整数数量及备注'; return
   }
-  if (!sourceDepartment.value || !processingStatus.value.trim()) { error.value = '请选择入库部门并填写加工状态'; return }
   const checkpoint = checkpointChoices.value.find(row => row.department_node_id === checkpointId.value)
-  if (!version.value || (stockLocation.value === 'transit' && !checkpoint)) { error.value = '请选择已完成工序并核对工程版本'; return }
-  if (stockLocation.value === 'finished' && version.value === null) { error.value = '请刷新物料并核对成品外观版本'; return }
-  const value = { source_department_code: sourceDepartment.value, processing_status: processingStatus.value.trim(),
-    source_version: version.value, completed_material_node_id: checkpoint?.material_node_id ?? null,
-    completed_department_node_id: checkpoint?.department_node_id ?? null,
-    finished_version: stockLocation.value === 'finished' ? version.value : null, stock_location: stockLocation.value, product_id: productId.value, material_key: selectedKey.value, quantity: quantity.value, note: note.value.trim() }
+  if (!isFinished.value && (!checkpoint || !processingStatus.value.trim())) { error.value = '请选择来源部门并填写加工状态'; return }
+  const value = {
+    version: version.value, completed_material_node_id: isFinished.value ? null : checkpoint!.material_node_id,
+    completed_department_node_id: isFinished.value ? null : checkpoint!.department_node_id,
+    processing_status: isFinished.value ? null : processingStatus.value.trim(),
+    finished_version: isFinished.value ? version.value : null,
+    stock_location: isFinished.value ? 'finished' as const : stockLocation.value,
+    product_id: productId.value, material_key: materialKey.value, quantity: quantity.value, note: note.value.trim(),
+  }
   if (!pending || JSON.stringify({ ...pending, request_id: undefined }) !== JSON.stringify(value)) pending = { ...value, request_id: crypto.randomUUID() }
   saving.value = true; error.value = ''
   try { await recordManualStock(pending); if (active) { ElMessage.success('库存已录入'); emit('saved') } }
   catch (cause) { if (active) error.value = getApiErrorDetail(cause)?.message || '入库失败，请重试' }
-  finally { if (active) saving.value = false }
+  finally { saving.value = false }
 }
 onMounted(loadProducts)
-onBeforeUnmount(() => { active = false; sequence += 1 })
+onBeforeUnmount(() => { active = false; productRevision += 1; catalogRevision += 1; productRequest?.abort(); catalogRequest?.abort() })
 </script>
+
 <template>
   <ElDialog :model-value="true" title="无来源录入库存" width="min(560px, 94vw)" align-center :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @close="emit('close')">
     <ElAlert v-if="error" :title="error" type="error" :closable="false" />
     <ElForm label-position="top" :disabled="saving" @submit.prevent="save">
-      <ElFormItem label="产品" required><ElSelect v-model="productId" filterable remote :remote-method="loadProducts" :loading="loading" @change="changeProduct"><ElOption v-for="item in products" :key="item.id" :value="item.id!" :label="item.label" /></ElSelect></ElFormItem>
-      <ElFormItem v-if="stockLocation !== 'finished'" label="配件/装配体" required><ElSelect v-model="materialKey" filterable :loading="loading" :disabled="!productId || loading" @visible-change="(value: boolean) => value && productId && !materials.length && changeProduct()"><ElOption v-for="item in materials" :key="item.key" :value="item.key!" :label="item.label" /></ElSelect></ElFormItem>
-<ElFormItem label="仓位" required><ElSelect v-model="stockLocation"><ElOption v-for="(label, code) in stockLocationNames" :key="code" :value="code" :label="label" /></ElSelect></ElFormItem>
-<ElFormItem v-if="stockLocation === 'finished'" label="物料"><span>成品（按产品件数录入）</span></ElFormItem>
-<ElFormItem v-if="stockLocation === 'finished'" label="外观版本" required><span>{{ versionValue || '—' }}</span><ElButton text :disabled="!productId || loading" @click="changeProduct">刷新物料</ElButton></ElFormItem>
-      <ElFormItem v-else label="工程版本"><span>{{ versionValue || '—' }}</span></ElFormItem>
-      <ElFormItem v-if="stockLocation === 'transit'" label="已完成工序" required>
-        <ElSelect v-model="checkpointId" placeholder="选择已完成的部门工序" :disabled="loading || !materialKey">
-          <ElOption v-for="row in checkpointChoices" :key="row.department_node_id" :value="row.department_node_id"
-            :label="`${row.sequence} · ${departments.find(item => item.code === row.department_code)?.name || row.department_code}`" />
-        </ElSelect>
+      <ElFormItem label="产品" required><ElSelect v-model="productId" filterable remote clearable :remote-method="loadProducts" :loading="productLoading" @change="changeProduct"><ElOption v-for="item in products" :key="item.id" :value="item.id!" :label="item.label" /></ElSelect></ElFormItem>
+      <ElFormItem label="版本" required>
+        <div class="version-field"><ElSelect v-model="version" filterable :disabled="!productId || catalogLoading" :loading="catalogLoading" placeholder="选择版本" @change="loadCatalog"><ElOption v-for="item in versions" :key="item.version" :value="item.version" :label="item.value" /></ElSelect><ElButton text :disabled="!productId || catalogLoading" @click="loadCatalog(version)">刷新</ElButton></div>
       </ElFormItem>
-      <div class="processing-fields">
-        <ElFormItem label="入库部门" required>
-          <ElSelect v-model="sourceDepartment" filterable placeholder="选择部门">
-            <ElOption v-for="item in departments" :key="item.code" :value="item.code" :label="item.name" />
-          </ElSelect>
-        </ElFormItem>
+      <ElFormItem label="配件/成品" required><ElSelect v-model="materialKey" filterable clearable :loading="catalogLoading" :disabled="!version || catalogLoading" placeholder="选择配件或成品" @change="changeMaterial"><ElOption v-for="item in materialChoices" :key="item.key" :value="item.key!" :label="item.label" /></ElSelect></ElFormItem>
+      <ElFormItem label="仓位" required><ElSelect v-model="stockLocation"><ElOption v-for="(label, code) in stockLocationNames" :key="code" :value="code" :label="label" :disabled="isFinished ? code !== 'finished' : code === 'finished'" /></ElSelect></ElFormItem>
+      <template v-if="!isFinished">
+        <ElFormItem label="来源部门" required><ElSelect v-model="checkpointId" :disabled="catalogLoading || !materialKey" placeholder="选择来源部门"><ElOption v-for="row in checkpointChoices" :key="row.department_node_id" :value="row.department_node_id" :label="departments.find(item => item.code === row.department_code)?.name || row.department_code" /></ElSelect></ElFormItem>
         <ElFormItem label="加工状态" required><ElInput v-model="processingStatus" placeholder="填写已完成的加工" maxlength="100" /></ElFormItem>
-      </div>
-      <ElFormItem label="数量" required><ElInputNumber v-model="quantity" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" /></ElFormItem>
+      </template>
+      <ElFormItem :label="isFinished ? '数量（件）' : '数量'" required><ElInputNumber v-model="quantity" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" /></ElFormItem>
       <ElFormItem label="备注" required><ElInput v-model="note" type="textarea" :rows="3" maxlength="1000" show-word-limit /></ElFormItem>
     </ElForm>
-    <template #footer><ElButton :disabled="saving" @click="emit('close')">取消</ElButton><ElButton type="primary" :loading="saving" :disabled="loading" @click="save">录入库存</ElButton></template>
+    <template #footer><ElButton :disabled="saving" @click="emit('close')">取消</ElButton><ElButton type="primary" :loading="saving" :disabled="catalogLoading" @click="save">录入库存</ElButton></template>
   </ElDialog>
 </template>
 
-
 <style scoped>
-.processing-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-@media (max-width: 520px) { .processing-fields { grid-template-columns: 1fr; gap: 0; } }
+.version-field { display: flex; align-items: center; gap: 8px; width: 100%; }.version-field .el-select { flex: 1; min-width: 0; }
+.el-alert { margin-bottom: 16px; }
 </style>

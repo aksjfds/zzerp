@@ -28,9 +28,9 @@ def locked_purchase_order(session, work_order_id):
     return order, plan
 
 
-def require_open_purchase(plan):
-    if plan.status != 'confirmed':
-        raise DomainError('purchase_plan_closed', '仅已确认计划可采购及登记到料', status_code=409)
+def require_open_purchase(plan, *, receiving=False):
+    if plan.status != 'confirmed' and not (receiving and plan.status == 'completed'):
+        raise DomainError('purchase_plan_closed', '仅已确认计划可新增采购；已完成计划只可登记已有采购到料', status_code=409)
 
 
 def check_purchase_retry(previous, values):
@@ -50,8 +50,8 @@ def create_purchase(work_order_id, payload, *, department_scope, actor_user_id):
             if previous is not None:
                 return check_purchase_retry(previous, values)
             require_open_purchase(plan)
-            if order.task_quantity == 0:
-                raise DomainError('purchase_stock_covered', '此工序需求已由库存覆盖，无需再采购', status_code=409)
+            if order.plan_quantity == 0:
+                raise DomainError('purchase_quantity_invalid', '此工单没有有效采购需求', status_code=409)
             row = PurchaseOrder(**values)
             session.add(row)
             session.flush()
@@ -77,7 +77,7 @@ def receive_purchase(purchase_id, payload, *, department_scope, actor_user_id):
             previous = session.scalar(select(PurchaseReceipt).where(PurchaseReceipt.request_id == payload.request_id))
             if previous is not None:
                 return check_purchase_retry(previous, values)
-            require_open_purchase(plan)
+            require_open_purchase(plan, receiving=True)
             if session.scalar(select_current(PurchaseReceipt.id).where(PurchaseReceipt.purchase_order_id == purchase_id)) is not None:
                 raise DomainError('purchase_already_received', '此采购记录已登记到料，不能重复登记', status_code=409)
             if payload.quantity > purchase.quantity:

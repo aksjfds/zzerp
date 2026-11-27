@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { service } from '@/api/request'
+import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import { formatTimeCell } from '@/shared/format/dateTime'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
-import { queryHandoffTickets, type HandoffTicket } from '../api/plans'
+import { type HandoffTicket } from '../api/plans'
 import ProductionDocumentPrintDialog from './ProductionDocumentPrintDialog.vue'
 
 const props = defineProps<{ departmentCode?: string }>()
@@ -16,7 +18,7 @@ async function load() {
   const current = ++revision
   loading.value = true; error.value = ''; rows.value = []
   try {
-    const result = await queryHandoffTickets({ page: page.value, direction: 'outgoing', unreceived: false, department_code: props.departmentCode })
+    const result = (await service.get<{ data: HandoffTicket[]; total: number }>('/production-plans/handoffs/issued', { params: { page: page.value, department_code: props.departmentCode } })).data
     if (!active || current !== revision) return
     if (!result.data.length && page.value > 1 && result.total <= (page.value - 1) * 50) {
       page.value = Math.max(1, Math.ceil(result.total / 50)); await load(); return
@@ -31,15 +33,19 @@ onBeforeUnmount(() => { active = false; revision += 1 })
 <template>
   <ElDialog :model-value="true" title="交接单据" width="min(1000px, 96vw)" @close="emit('close')">
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
-    <ElTable v-if="!error" v-loading="loading" :data="rows" :row-key="rowKey" empty-text="暂无已出料交接单据">
+    <DataTableCard embedded>
+<ElTable v-if="!error" v-loading="loading" :data="rows" :row-key="rowKey" empty-text="暂无已出料交接单据">
       <ElTableColumn prop="ticket_no" label="单据编号" min-width="150" />
       <ElTableColumn class-name="data-primary" label="产品" min-width="180"><template #default="{ row }">{{ row.factory_code }} · {{ row.product_name }}</template></ElTableColumn>
-      <ElTableColumn class-name="data-primary" label="配件/装配体" min-width="200"><template #default="{ row }">{{ row.material_name }}</template></ElTableColumn>
+      <ElTableColumn class-name="data-primary" label="配件" min-width="200"><template #default="{ row }">{{ row.material_name }}</template></ElTableColumn>
+      <ElTableColumn label="订单号 / 计划号" min-width="150"><template #default="{ row }">{{ row.order_no || row.plan_no }}</template></ElTableColumn>
+      <ElTableColumn label="类型 / 状态" min-width="170"><template #default="{ row }">{{ row.kind === 'sales' ? '销售出库' : row.is_finished ? '成品入仓' : row.document_type === 'piecework' ? '计件单' : ({ normal: '普通交接', rework: '返修交接', return: '返修回交', warehouse: '仓库出料', frozen: '冻结转仓', component: '配件转仓', scrap: '报废出料', terminal: '终端出料' } as Record<string, string>)[row.kind] }} / {{ row.status === 'received' ? row.kind === 'sales' ? '已出库' : row.kind === 'terminal' ? '已出料' : '已接收' : '待接收' }}</template></ElTableColumn>
       <ElTableColumn label="交接" min-width="220"><template #default="{ row }">{{ row.source_department }} -&gt; {{ row.target_department }}，{{ row.quantity }}</template></ElTableColumn>
       <ElTableColumn class-name="data-secondary" prop="created_at" label="时间" min-width="180"  :formatter="formatTimeCell" />
       <ElTableColumn label="操作" width="80"><template #default="{ row }"><ElButton link type="primary" @click="selected = row">打印</ElButton></template></ElTableColumn>
     </ElTable>
     <ElPagination v-model:current-page="page" :total="total" :page-size="50" layout="prev, pager, next, total" @current-change="load" />
+</DataTableCard>
   </ElDialog>
   <ProductionDocumentPrintDialog v-if="selected" :document="{ kind: 'handoff', record: selected }" @close="selected = undefined" />
 </template>

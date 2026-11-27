@@ -42,7 +42,7 @@ class OutsourceDispatchRow(OutsourceReturnRow):
 
 class OutsourceReceiptRow(PlanningModel):
     id: int
-    order_no: str
+    plan_no: str
     product: str
     material: str
     plan_status: str
@@ -75,6 +75,6 @@ class OutsourceReworkInfo(PlanningModel):
     vendors: list[OriginalVendor]
     product: str
     material: str
-    order_no: str
+    plan_no: str
     plan_status: str
     dispatches: list[OutsourceDispatchRow]

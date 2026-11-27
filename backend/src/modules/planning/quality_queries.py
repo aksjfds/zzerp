@@ -36,8 +36,8 @@ def order_labels(session, order_ids):
     for order, plan in rows:
         item = items[item_key(order)]
         ref = refs[route_key(order)]
-        result[order.id] = {'work_order_id': order.id, 'order_no': plan.order_no,
-            'product': f'{item.factory_code} · {item.product_name}',
+        result[order.id] = {'work_order_id': order.id, 'plan_no': plan.plan_no,
+            'version_value': item.version_value, 'product': f'{item.factory_code} · {item.product_name}',
             'material': f'{material_number(contexts[item_key(order)], order.material_node_id)} · {ref.part_name}',
             'department': names[ref.department_code], 'plan_status': plan.status}
     return result

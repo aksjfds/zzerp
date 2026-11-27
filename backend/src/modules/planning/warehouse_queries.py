@@ -1,7 +1,7 @@
 from database import SessionLocal
-from domain.time import BUSINESS_TIMEZONE, business_iso
+from domain.time import business_iso
 from domain.warehouse import material_stock_key
-from sqlalchemy import func, tuple_
+from sqlalchemy import func, or_, tuple_
 
 from modules.errors import DomainError
 from modules.identity.read_api import usernames_by_ids
@@ -12,10 +12,13 @@ from modules.organization.read_api import (
 )
 from modules.planning.current_records import select_current
 from modules.planning.handoff_lifecycle import handoff_number
+from modules.planning.material_search import filter_dates
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrder,
+    PlanProductRoute,
     ProductionPlan,
+    ProductionPlanItem,
     WarehouseAllocation,
     WarehouseLot,
     WarehousePick,
@@ -28,6 +31,7 @@ from modules.planning.snapshots import (
     route_key,
     route_references,
 )
+from modules.planning.stock_metadata import stock_source_labels
 from modules.planning.warehouse_stock import (
     lot_balances,
     warehouse_source_keys,
@@ -61,13 +65,38 @@ def department_warehouse_stocks(page, page_size, *, department_scope, department
         return stock_page(session, statement, balances, page, page_size)
 
 
-def warehouse_stocks(page, page_size, *, department_scope):
+def warehouse_stocks(page, page_size, *, department_scope, keyword="", stock_location=None, date_from=None, date_to=None):
     if department_scope is not None and not is_warehouse(department_scope):
         raise DomainError('warehouse_stock_scope', '请从本人部门的仓库库存页签查看库存', status_code=403)
     with SessionLocal() as session:
         balances = lot_balances()
         statement = select_current(balances).where(balances.c.available + balances.c.reserved_quantity > 0)
+        statement = filter_dates(statement, balances.c.arrived_at, date_from, date_to, timestamp=True)
+        if stock_location is not None:
+            if stock_location not in {'transit', 'finished', 'scrap'}:
+                raise DomainError('warehouse_location_invalid', '请选择有效仓位')
+            statement = statement.where(balances.c.stock_location == stock_location)
+        statement = filter_stock_keyword(session, statement, balances, keyword)
         return stock_page(session, statement, balances, page, page_size)
+
+
+def filter_stock_keyword(session, statement, balances, keyword):
+    if keyword.strip():
+        lot, order, item, route = WarehouseLot, DepartmentWorkOrder, ProductionPlanItem, PlanProductRoute
+        statement = statement.join(lot, lot.id == balances.c.lot_id).outerjoin(
+            order, order.id == balances.c.order_id).outerjoin(item,
+            (item.production_plan_id == order.production_plan_id) & (item.product_id == order.product_id)
+        ).outerjoin(route, (route.production_plan_id == order.production_plan_id)
+            & (route.product_id == order.product_id) & (route.material_node_id == order.material_node_id)
+            & (route.department_node_id == order.department_node_id))
+        term = keyword.strip()
+        codes = [code for code, name in department_names(session).items() if term.casefold() in name.casefold()]
+        statement = statement.where(or_(lot.source_department_code.in_(codes),
+            balances.c.stock_location == 'finished' if term in '成品' else False, *[
+            field.icontains(term, autoescape=True) for field in (
+                lot.product_label, lot.material_label, lot.version_value, lot.processing_status,
+                item.factory_code, item.product_name, route.part_no, route.part_name)]))
+    return statement
 
 
 def stock_page(session, statement, balances, page, page_size):
@@ -77,16 +106,17 @@ def stock_page(session, statement, balances, page, page_size):
     labels = material_labels(session, {row.order_id for row in rows if row.order_id is not None})
     lots = {lot.id: lot for lot in session.scalars(select_current(WarehouseLot).where(WarehouseLot.id.in_({row.lot_id for row in rows})))}
     names = department_names(session)
+    sources = stock_source_labels(session, lots.values(), names)
     return [{'finished_version_value': row.finished_version_value, 'stock_location': row.stock_location, 'id': row.lot_id, 'product_id': row.product_id, 'material_key': row.material_key,
         'frozen_transfer': row.frozen_issue_id is not None,
-        'completed_step': {'sequence': lots[row.lot_id].completed_step, 'department': names.get(lots[row.lot_id].completed_department_code, '—')} if lots[row.lot_id].completed_step is not None else None,
-        'source_version_value': lots[row.lot_id].source_version_value,
-        'source_department': names.get(lots[row.lot_id].source_department_code),
+        'completed_department': names.get(lots[row.lot_id].completed_department_code),
+        'version_value': lots[row.lot_id].version_value,
+        'source_department': sources[row.lot_id],
         'processing_status': lots[row.lot_id].processing_status,
         'product': lots[row.lot_id].product_label if row.order_id is None else f"{labels[row.order_id]['factory_code']} · {labels[row.order_id]['product_name']}",
-        'material': '成品' if row.stock_location == 'finished' else lots[row.lot_id].material_label if row.order_id is None else f"{labels[row.order_id]['material_no']} · {labels[row.order_id]['material_name']}",
+        'material': '成品' if row.stock_location == 'finished' else lots[row.lot_id].material_label if lots[row.lot_id].material_label else f"{labels[row.order_id]['material_no']} · {labels[row.order_id]['material_name']}",
         'available_quantity': str(int(row.available)), 'reserved_quantity': str(int(row.reserved_quantity)),
-        'arrival_date': row.arrived_at.astimezone(BUSINESS_TIMEZONE).date().isoformat()} for row in rows], total
+        'arrival_date': business_iso(row.arrived_at)} for row in rows], total
 
 
 
@@ -111,7 +141,7 @@ def warehouse_picks(page, page_size, *, department_scope, pick_id=None):
         sources = pick_sources(session, {pick.id for pick, order, plan in rows})
         numbers = dict(session.execute(select_current(DepartmentHandoffTicket.warehouse_pick_id, DepartmentHandoffTicket.id)
             .where(DepartmentHandoffTicket.warehouse_pick_id.in_({pick.id for pick, _, _ in rows}))).all())
-        return [{'id': pick.id, 'ticket_no': handoff_number(numbers[pick.id]), 'order_no': plan.order_no,
+        return [{'id': pick.id, 'ticket_no': handoff_number(numbers[pick.id]), 'plan_no': plan.plan_no,
             'product': f"{labels[pick.route_warehouse_order_id]['factory_code']} · {labels[pick.route_warehouse_order_id]['product_name']}",
             'material': '成品' if refs[route_key(order)].department_code == 'finished' else f"{labels[pick.route_warehouse_order_id]['material_no']} · {labels[pick.route_warehouse_order_id]['material_name']}",
             'quantity': str(pick.handoff_quantity), 'department': names[refs[route_key(order)].department_code],
@@ -120,12 +150,12 @@ def warehouse_picks(page, page_size, *, department_scope, pick_id=None):
 
 
 def pick_sources(session, pick_ids):
-    rows = session.execute(select_current(WarehouseAllocation.pick_id, ProductionPlan.order_no, WarehouseAllocation.quantity)
+    rows = session.execute(select_current(WarehouseAllocation.pick_id, ProductionPlan.plan_no, WarehouseAllocation.quantity)
         .select_from(WarehouseAllocation).join(WarehouseLot, WarehouseLot.id == WarehouseAllocation.lot_id)
         .outerjoin(DepartmentWorkOrder, DepartmentWorkOrder.id == WarehouseLot.warehouse_order_id)
         .outerjoin(ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
         .where(WarehouseAllocation.pick_id.in_(pick_ids)).order_by(WarehouseAllocation.lot_id))
     result = {}
-    for pick_id, order_no, quantity in rows:
-        result.setdefault(pick_id, []).append(f'{order_no or "无来源库存"} · {quantity}')
+    for pick_id, plan_no, quantity in rows:
+        result.setdefault(pick_id, []).append(f'{plan_no or "无来源库存"} · {quantity}')
     return result

@@ -64,8 +64,8 @@ def source_values(document):
 
 def lock_qc_order(session, order_id):
     order = load_scoped_order(session, order_id, 'qc')
-    if load_plan(session, order.production_plan_id, for_update=True).status != 'confirmed':
-        raise DomainError('qc_plan_closed', '仅已确认订单允许QC到料及派工', status_code=409)
+    if load_plan(session, order.production_plan_id, for_update=True).status not in {'confirmed', 'completed'}:
+        raise DomainError('qc_plan_closed', '仅已确认或已完成计划允许QC到料及派工收尾', status_code=409)
     return load_scoped_order(session, order_id, 'qc')
 
 
@@ -141,16 +141,20 @@ def receipt_rows(page, page_size, *, department_scope):
             ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
         total = session.scalar(select_current(func.count()).select_from(query.subquery())) or 0
         rows = session.execute(query.order_by(QcReceipt.id.desc()).offset((page-1)*page_size).limit(page_size)).all()
-        labels = material_labels(session, {r.work_order_id for r, _, _ in rows})
-        assignments = list(session.scalars(select_current(QcAssignment).where(QcAssignment.receipt_id.in_({r.id for r, _, _ in rows})).order_by(QcAssignment.id)))
-        inspected = set(session.scalars(select_current(QcInspection.assignment_id).where(QcInspection.assignment_id.in_({a.id for a in assignments}))))
-        result = []
-        for receipt, document, plan in rows:
-            source_kind, source_id = source_values(document)
-            children = [{'id': a.id, 'worker_name': a.worker_name, 'quantity': a.quantity, 'inspected': a.id in inspected,
-                         'created_at': business_iso(a.created_at), 'note': a.note} for a in assignments if a.receipt_id == receipt.id]
-            result.append(labels[receipt.work_order_id] | {'id': receipt.id, 'work_order_id': receipt.work_order_id,
-                'handoff_no': handoff_number(document.id), 'order_no': plan.order_no, 'plan_status': plan.status,
-                'quantity': receipt.quantity, 'available_quantity': receipt.quantity-sum(a['quantity'] for a in children),
-                'source_kind': source_kind, 'source_id': source_id, 'assignments': children, 'created_at': business_iso(receipt.created_at)})
-        return result, total
+        return serialize_receipts(session, rows), total
+
+
+def serialize_receipts(session, rows):
+    labels = material_labels(session, {r.work_order_id for r, _, _ in rows})
+    assignments = list(session.scalars(select_current(QcAssignment).where(QcAssignment.receipt_id.in_({r.id for r, _, _ in rows})).order_by(QcAssignment.id)))
+    inspected = set(session.scalars(select_current(QcInspection.assignment_id).where(QcInspection.assignment_id.in_({a.id for a in assignments}))))
+    result = []
+    for receipt, document, plan in rows:
+        source_kind, source_id = source_values(document)
+        children = [{'id': a.id, 'worker_name': a.worker_name, 'quantity': a.quantity, 'inspected': a.id in inspected,
+                     'created_at': business_iso(a.created_at), 'note': a.note} for a in assignments if a.receipt_id == receipt.id]
+        result.append(labels[receipt.work_order_id] | {'id': receipt.id, 'work_order_id': receipt.work_order_id,
+            'handoff_no': handoff_number(document.id), 'plan_no': plan.plan_no, 'plan_status': plan.status,
+            'quantity': receipt.quantity, 'available_quantity': receipt.quantity-sum(a['quantity'] for a in children),
+            'source_kind': source_kind, 'source_id': source_id, 'assignments': children, 'created_at': business_iso(receipt.created_at)})
+    return result

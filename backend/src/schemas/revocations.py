@@ -4,7 +4,7 @@ from pydantic import Field
 
 from schemas.planning import DepartmentLedgerMovement, PlanningModel
 
-OperationKind = Literal['qc_receipt', 'qc_assignment', 'assignment', 'manual_stock', 'frozen_receipt', 'movement', 'inspection', 'rework', 'warehouse', 'outsource', 'outsource_return', 'purchase', 'purchase_receipt']
+OperationKind = Literal['cleanup_receipt', 'qc_receipt', 'qc_assignment', 'assignment', 'manual_stock', 'frozen_receipt', 'movement', 'inspection', 'rework', 'warehouse', 'outsource', 'outsource_return', 'purchase', 'purchase_receipt']
 
 
 class RevokeOperation(PlanningModel):
@@ -12,10 +12,11 @@ class RevokeOperation(PlanningModel):
 
 
 class OperationRow(PlanningModel):
-    kind: OperationKind
+    kind: OperationKind | Literal['sales']
     id: int
     label: str
-    order_no: str
+    plan_no: str
+    order_no: str | None = None
     product: str
     material: str
     quantity: str
@@ -28,6 +29,8 @@ class OperationRow(PlanningModel):
 
 
 class DepartmentLedgerRecord(OperationRow):
+    version_value: str = ""
+    ticket_nos: list[str] = Field(default_factory=list)
     counterpart: str
     can_revoke: bool
     revoke_blocker: str | None

@@ -1,15 +1,12 @@
 """Authoritative table ownership for the modular monolith."""
 
 TABLE_OWNERS = {
+    'material_request': 'planning',
+    'customer_order': 'customer_orders', 'customer_order_item': 'customer_orders',
     'qc_worker': 'planning',
     'qc_receipt': 'planning',
     'qc_assignment': 'planning',
-    "sales_shipment": "planning",
-    "sales_shipment_item": "planning",
-    "sales_shipment_allocation": "planning",
     "grinding_assignment": "planning",
-    "plan_finished_stock_allocation": "planning",
-    "plan_material_stock_allocation": "planning",
     'grinding_worker': 'grinding',
     'grinding_process': 'grinding',
     'purchase_order': 'planning',

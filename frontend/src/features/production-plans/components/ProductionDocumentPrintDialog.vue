@@ -15,10 +15,11 @@ const printing = ref(false)
 const title = computed(() => {
   const doc = props.document
   if (doc.kind === 'quality') return 'QC质检单'
+  if (doc.kind === 'issue' && doc.record.output_material_node_id) return '物料交接单 - 配件转仓'
   if (doc.kind === 'issue' && doc.record.freeze_to_warehouse) return '物料交接单 - 冻结转仓'
   if (doc.kind === 'issue' && doc.record.quality_status === 'scrap') return '物料交接单 - 报废出料'
   const type = doc.kind === 'handoff'
-    ? doc.record.document_type === 'piecework' ? '计件单' : { normal: '普通交接', rework: '返修交接', return: '返修回交', warehouse: '仓库出料', frozen: '冻结转仓', scrap: '报废出料', terminal: '终端出料' }[doc.record.kind]
+    ? doc.record.document_type === 'piecework' ? '计件单' : { normal: '普通交接', rework: '返修交接', return: '返修回交', warehouse: '仓库出料', frozen: '冻结转仓', component: '配件转仓', scrap: '报废出料', terminal: '终端出料', sales: '销售出库' }[doc.record.kind]
     : doc.kind === 'warehouse' ? '仓库出料' : doc.record.document_type === 'piecework' ? '计件单' : '普通交接'
   return `物料交接单 - ${type}`
 })
@@ -36,29 +37,29 @@ const fields = computed<[string, string | null][]>(() => {
       ...(row.assignment_id && row.document_type !== 'piecework' ? [['工人', row.assignment_worker_name], ['工艺', row.assignment_process_name]] as [string, string][] : []),
       ...(row.worker_name ? [['磨房工人', row.worker_name] as [string, string]] : []),
       ...(row.document_type === 'piecework' ? [['工艺', row.piecework_process] as [string, string]] : []),
-      [row.is_finished ? '成品' : '配件/装配体', `${row.material_no} · ${row.material_name}`],
-      ['交接', `${row.source_department || '—'} -> ${row.target_department || '—'}，${row.display_quantity}`],
+      [row.is_finished ? '成品' : '配件', `${row.material_no} · ${row.material_name}`],
+      ['交接', `${row.source_department || '—'} -> ${row.target_department || '—'}，出料 ${row.display_quantity}`],
       ...(row.processing_status ? [['加工状态', row.processing_status] as [string, string]] : []),
       ...(row.quantity !== row.display_quantity ? [['上游用量', String(row.quantity)] as [string, string]] : []),
       ['出料人', row.actor_username], ['备注', row.note]]
   }
   if (doc.kind === 'warehouse') {
     const row = doc.record
-    return [['产品', row.product], ['配件/装配体', row.material],
-      ['交接', `仓库部 -> ${row.department}，${row.quantity}`], ['出料人', row.actor_username], ['备注', row.note]]
+    return [['产品', row.product], ['配件', row.material],
+      ['交接', `仓库部 -> ${row.department}，出料 ${row.quantity}`], ['出料人', row.actor_username], ['备注', row.note]]
   }
   if (doc.kind === 'handoff') {
     const row = doc.record
     return [
       ...(row.worker_name ? [['工人', row.worker_name] as [string, string]] : []),
       ...(row.document_type === 'piecework' ? [['工艺', row.piecework_process] as [string, string]] : []),
-      ['产品', `${row.factory_code} · ${row.product_name}`], [row.is_finished ? '成品' : '配件/装配体', `${row.material_no} · ${row.material_name}`],
-      ['交接', `${row.source_department} -> ${row.target_department}，${row.quantity}`], ['备注', row.note],
+      ['产品', `${row.factory_code} · ${row.product_name}`], [row.is_finished ? '成品' : '配件', `${row.material_no} · ${row.material_name}`],
+      ['交接', `${row.source_department} -> ${row.target_department}，出料 ${row.quantity}`], ['备注', row.note],
     ]
   }
   const row = doc.record
   return [
-    ['来源单据', row.source_ref], ['产品', row.product], ['配件/装配体', row.material], ['订单号', row.order_no],
+    ['来源单据', row.source_ref], ['产品', row.product], ['配件', row.material], ['计划号', row.plan_no],
     ['质检部门', row.department], ['质检数量', row.quantity], ['合格数量', row.good_quantity],
     ['报废数量', row.scrap_quantity], ['返修数量', row.rework_quantity], ['遗失数量', row.lost_quantity], ['返修部门', row.repair_department],
     ...(row.repair_kind ? [['返修类型', row.repair_kind === 'original' ? '原部门原工人' : '跨部门返修'], ['返修工人', row.repair_worker_name]] as [string, string][] : []),

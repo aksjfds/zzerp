@@ -9,23 +9,39 @@ from domain.route_order import department_route_order
 from schemas.engineering import ProcessFlowPayload
 from sqlalchemy import select, tuple_
 
-from modules.engineering.product_reference_api import capture_product_snapshot
+from modules.customer_orders.order_api import require_plan_source
+from modules.engineering.product_reference_api import (
+    capture_product_snapshot,
+    get_product_reference,
+)
 from modules.errors import DomainError
-from modules.organization.read_api import department_label
+from modules.organization.read_api import department_label, validate_departments
+from modules.planning.material_search import matching_material_orders
 from modules.planning.persistence import (
     DepartmentWorkOrder,
     PlanProductRoute,
     ProductionPlanItem,
 )
-from modules.sales.customer_api import resolve_customer
+from modules.planning.preparation import (
+    execution_flow,
+    normalize_preparation_parts,
+    preparation_flow,
+)
 
 SNAPSHOT_FIELDS = (
-    "source_version", "source_version_value", "product_name", "factory_code", "customer_code", "bom_snapshot", "process_flow_snapshot",
+    "customer_id", "version", "version_value", "product_name", "factory_code", "customer_code", "bom_snapshot", "process_flow_snapshot",
 )
 
 
 def prepare_snapshots(session, payload, plan=None):
-    resolve_customer(session, payload.customer_id, None, allow_create=False)
+    if payload.preparation_type == 'parts':
+        validate_departments(session, {'qc', 'warehouse'})
+    order_versions = {}
+    if payload.kind == 'order':
+        customer_id, order_versions = require_plan_source(session, payload.customer_order_id, {item.product_id for item in payload.items}, allow_closed=plan is not None)
+        if payload.customer_id not in {None, customer_id}:
+            raise DomainError('plan_customer_mismatch', '计划客户必须与客户订单一致')
+        payload.customer_id = customer_id
     existing = {}
     if plan is not None and plan.customer_id == payload.customer_id:
         existing = {item.product_id: item for item in session.scalars(select(ProductionPlanItem).where(
@@ -33,23 +49,33 @@ def prepare_snapshots(session, payload, plan=None):
     result = {}
     for item in sorted(payload.items, key=lambda item: item.product_id):
         previous = existing.get(item.product_id)
-        if previous is not None and (item.source_version is None or item.source_version == previous.source_version):
+        if previous is not None and (item.version is None or item.version == previous.version):
             result[item.product_id] = {key: getattr(previous, key) for key in SNAPSHOT_FIELDS}
         else:
-            snapshot = capture_product_snapshot(session, item.product_id, payload.customer_id, item.source_version)
+            reference = get_product_reference(session, item.product_id)
+            if reference is None:
+                raise DomainError('product_missing', '产品不存在', status_code=404)
+            version = item.version if item.version is not None else order_versions.get(item.product_id)
+            snapshot = capture_product_snapshot(session, item.product_id, reference.customer_id, version)
             result[item.product_id] = asdict(snapshot)
             result[item.product_id].pop("product_id")
+            result[item.product_id]["customer_id"] = reference.customer_id
             result[item.product_id]["bom_snapshot"] = [asdict(part) for part in snapshot.bom_snapshot]
+        selected = [part.model_dump() for part in item.preparation_parts]
+        values = result[item.product_id]
+        values['preparation_parts'] = normalize_preparation_parts(values['process_flow_snapshot'], values['bom_snapshot'], selected)
+        if selected:
+            preparation_flow(values['process_flow_snapshot'], values['bom_snapshot'], selected)
     return result
 
 
 def create_snapshot_routes(session, item):
-    flow = ProcessFlowPayload.model_validate(item.process_flow_snapshot)
+    flow = ProcessFlowPayload.model_validate(execution_flow(item))
     parts = {part["id"]: part for part in item.bom_snapshot}
     nodes = {node.id: node for node in flow.nodes}
     routes = material_routes(flow)
     if not routes:
-        raise DomainError("plan_snapshot_routes_missing", "产品外观版本缺少完整正式路线，不能创建计划")
+        raise DomainError("plan_snapshot_routes_missing", "产品版本缺少完整正式路线，不能创建计划")
     for route in routes:
         members = sorted((parts[nodes[key].bom_item_id] for key in route.part_node_ids), key=lambda part: part["part_no"])
         assembly = len(members) > 1
@@ -103,16 +129,11 @@ def order_department_filter(code):
 
 
 def order_product_filter(keyword):
-    pattern = f"%{keyword.strip()}%"
-    return select(ProductionPlanItem.product_id).where(
-        ProductionPlanItem.production_plan_id == DepartmentWorkOrder.production_plan_id,
-        ProductionPlanItem.product_id == DepartmentWorkOrder.product_id,
-        ProductionPlanItem.factory_code.ilike(pattern) | ProductionPlanItem.product_name.ilike(pattern),
-    ).exists()
+    return DepartmentWorkOrder.id.in_(matching_material_orders(keyword))
 
 
 def snapshot_context(item):
-    return material_context(item.process_flow_snapshot, item.bom_snapshot)
+    return material_context(execution_flow(item), item.bom_snapshot)
 
 
 def material_context(flow_json, bom_items):
@@ -137,7 +158,6 @@ def material_context(flow_json, bom_items):
         "departments": departments,
         "department_labels": {node.id: department_label(node.department_code, node.label) for node in flow.nodes if node.type == "department"},
         "department_occurrences": occurrences,
-        "department_sequences": ranks,
         "routes": routes, "materials": materials,
         "receipt_materials": receipt_materials, "requirements": requirements,
         "product_requirements": {key: part["pcs"] for key, part in parts.items()},
@@ -156,7 +176,7 @@ def handoff_contexts(session, keys):
 
 
 def snapshot_department_orders(session, keys):
-    return {key: department_route_order(ProcessFlowPayload.model_validate(item.process_flow_snapshot))
+    return {key: department_route_order(ProcessFlowPayload.model_validate(execution_flow(item)))
             for key, item in snapshot_items(session, keys).items()}
 
 
@@ -167,7 +187,7 @@ def material_labels(session, order_ids):
     items = snapshot_items(session, {item_key(order) for order in orders})
     refs = route_references(session, route_keys={route_key(order) for order in orders})
     contexts = {key: snapshot_context(item) for key, item in items.items()}
-    return {order.id: {'factory_code': items[item_key(order)].factory_code,
+    return {order.id: {'version_value': items[item_key(order)].version_value, 'factory_code': items[item_key(order)].factory_code,
         'product_name': items[item_key(order)].product_name,
         'material_no': material_number(contexts[item_key(order)], order.material_node_id),
         'material_name': refs[route_key(order)].part_name} for order in orders}

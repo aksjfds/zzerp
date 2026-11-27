@@ -82,7 +82,7 @@ def rework_outsource_info(ticket_id, *, department_scope):
         return {'ticket_id': ticket_id, 'quantity': str(receipt.quantity), 'dispatched_quantity': str(sent),
             'returned_quantity': str(returned), 'vendors': original_vendors(session, inspection),
             'plan_status': plan.status, 'product': label['product'], 'material': label['material'],
-            'order_no': label['order_no'], 'dispatches': [event_row(row, users) | {'vendor': row.vendor,
+            'plan_no': label['plan_no'], 'dispatches': [event_row(row, users) | {'vendor': row.vendor,
                 'process': row.process, 'returns': by_dispatch.get(row.id, []),
                 'returned_quantity': str(sum(int(event['quantity']) for event in by_dispatch.get(row.id, [])))} for row in dispatches]}
 
@@ -99,6 +99,8 @@ def dispatch_rework_outsource(ticket_id, payload, *, department_scope, actor_use
                 require_effective(previous)
                 return check_retry(previous, values)
             require_open_plan(plan)
+            if plan.status == 'completed':
+                raise DomainError('completed_plan_warehouse_only', '计划已完成，不能再外发，只能转入仓库', status_code=409)
             ticket = session.get(QcRepairCase, ticket_id)
             inspection = session.get(QcInspection, ticket.inspection_id)
             require_product_unfrozen(session, session.get(DepartmentWorkOrder, inspection.work_order_id))

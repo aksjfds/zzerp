@@ -27,9 +27,7 @@ from modules.planning.persistence import (
 from modules.planning.queries import load_plan
 from modules.planning.snapshots import route_key, route_references
 from modules.planning.warehouse_stock import (
-    has_finished_reservations,
-    has_material_reservations,
-    has_shipped_stock,
+    has_stock_commitments,
 )
 from modules.planning.work_order_access import load_scoped_order
 
@@ -37,8 +35,8 @@ from modules.planning.work_order_access import load_scoped_order
 def operation_source(session, kind, row):
     if kind in {'qc_receipt', 'qc_assignment'}:
         return row.work_order_id, 'qc'
-    if kind == 'frozen_receipt':
-        if row.frozen_issue_id is None:
+    if kind in {'frozen_receipt', 'cleanup_receipt'}:
+        if (row.cleanup_handoff_id if kind == 'cleanup_receipt' else row.frozen_issue_id) is None:
             raise DomainError('operation_missing', '冻结转仓到料不存在', status_code=404)
         return row.warehouse_order_id, 'warehouse'
     if kind == 'assignment':
@@ -86,6 +84,12 @@ def check_order_issues(session, order_id):
 
 
 def check_dependencies(session, kind, row, order, *, lock_lots=True):
+    if kind in {'cleanup_receipt', 'frozen_receipt'}:
+        if lock_lots:
+            session.scalar(select(WarehouseLot.id).where(WarehouseLot.id == row.id).with_for_update())
+        reject_dependency(has_stock_commitments(session, {row.id}), '库存已存在待出交接或销售，请先处理后续操作')
+        reject_dependency(exists(session, WarehouseAllocation, WarehouseAllocation.lot_id == row.id), '库存已出料，请先撤回后续出料')
+        return
     if kind == 'qc_receipt':
         reject_dependency(exists(session, QcAssignment, QcAssignment.receipt_id == row.id), '已有QC派工，请先撤回派工与质检')
         return
@@ -95,6 +99,7 @@ def check_dependencies(session, kind, row, order, *, lock_lots=True):
     if kind in {'movement', 'warehouse', 'rework'} and (kind != 'movement' or row.direction == 'issue'):
         field = DepartmentHandoffTicket.issue_movement_id if kind == 'movement' else DepartmentHandoffTicket.warehouse_pick_id if kind == 'warehouse' else DepartmentHandoffTicket.rework_event_id
         documents = select(DepartmentHandoffTicket.id).where(field == row.id)
+        reject_dependency(exists(session, WarehouseLot, WarehouseLot.cleanup_handoff_id.in_(documents)), '仓库已接收，请先撤回仓库入库')
         reject_dependency(exists(session, QcReceipt, QcReceipt.handoff_id.in_(documents)), 'QC已到料，请先撤回QC派工及到料')
     if kind == 'assignment':
         reject_dependency(exists(session, DepartmentWorkOrderMovement, DepartmentWorkOrderMovement.assignment_id == row.id), '派工已有出料，请先撤回派工的后续出料')
@@ -105,10 +110,9 @@ def check_dependencies(session, kind, row, order, *, lock_lots=True):
         if lock_lots:
             statement = statement.with_for_update()
         lots = list(session.scalars(statement))
-        reject_dependency(has_material_reservations(session, {lot.id for lot in lots}), '半成品库存已被订单锁定')
         reject_dependency(session.scalar(select_current(WarehouseAllocation.id).where(WarehouseAllocation.lot_id.in_({lot.id for lot in lots})).limit(1)) is not None, '采购到料已出料，请先撤回相关出料')
     elif kind == 'movement' and row.direction == 'issue':
-        if row.frozen_step is not None:
+        if row.freeze_to_warehouse:
             reject_dependency(exists(session, WarehouseLot, WarehouseLot.frozen_issue_id == row.id),
                               '仓库已登记转仓到料，请先由仓库撤回')
         tickets = select(DepartmentHandoffTicket.id).where(DepartmentHandoffTicket.issue_movement_id == row.id)
@@ -123,13 +127,15 @@ def check_dependencies(session, kind, row, order, *, lock_lots=True):
         if lock_lots:
             statement = statement.with_for_update()
         lots = list(session.scalars(statement))
-        reject_dependency(has_material_reservations(session, {lot.id for lot in lots}), '半成品库存已被订单锁定')
-        reject_dependency(has_shipped_stock(session, {lot.id for lot in lots}), '此批成品已有销售出库，不可撤回来源')
-        reject_dependency(has_finished_reservations(session, {lot.id for lot in lots}), '成品库存已被订单占用，请先撤回相关订单确认或取消订单')
+
+        reject_dependency(has_stock_commitments(session, {lot.id for lot in lots}), '库存已存在待出交接票或销售出库，不能撤回入库')
         reject_dependency(session.scalar(select_current(WarehouseAllocation.id).where(
             WarehouseAllocation.lot_id.in_({lot.id for lot in lots})).limit(1)) is not None,
             '此批仓库物料已出料，请先撤回仓库出料')
     elif kind == 'inspection':
+        documents = select(DepartmentHandoffTicket.id).where(DepartmentHandoffTicket.repair_case_id.in_(
+            select(QcRepairCase.id).where(QcRepairCase.inspection_id == row.id)))
+        reject_dependency(exists(session, WarehouseLot, WarehouseLot.cleanup_handoff_id.in_(documents)), '返修料已入仓，请先撤回入库')
         check_order_issues(session, order.id)
         tickets = select(QcRepairCase.id).where(QcRepairCase.inspection_id == row.id)
         reject_dependency(exists(session, QcReworkEvent, QcReworkEvent.ticket_id.in_(tickets)), '返修已接收，请先撤回后续返修操作')
@@ -143,8 +149,7 @@ def check_dependencies(session, kind, row, order, *, lock_lots=True):
     elif kind == 'warehouse':
         reject_dependency(exists(session, DepartmentWorkOrderMovement, DepartmentWorkOrderMovement.warehouse_pick_id == row.id)
             or exists(session, QcInspection, QcInspection.source_pick_id == row.id), '下游已接收或质检，请先由下游撤回')
-    elif kind == 'frozen_receipt':
-        reject_dependency(has_material_reservations(session, {row.id}), '半成品库存已被订单锁定')
+    elif kind in {'frozen_receipt', 'cleanup_receipt'}:
         reject_dependency(exists(session, WarehouseAllocation, WarehouseAllocation.lot_id == row.id),
                           '此批库存已出料，请先撤回仓库出料')
     elif kind == 'outsource':
@@ -172,12 +177,12 @@ def revocation_blocker(session, kind, row, order, *, department_scope, plan_stat
         return '操作已撤回'
     if kind in {'purchase', 'purchase_receipt'} and department_scope != 'warehouse':
         return '采购业务仅仓库可撤回'
-    if kind == 'frozen_receipt' and department_scope != 'warehouse':
+    if kind in {'frozen_receipt', 'cleanup_receipt'} and department_scope != 'warehouse':
         return '冻结转仓到料仅仓库可撤回'
     if kind in {'movement', 'rework'} and department_scope in {'purchase', 'finished'}:
         return '外购及成品入仓由仓库负责'
-    if plan_status != 'confirmed':
-        return '仅已确认计划允许撤回操作'
+    if plan_status not in {'confirmed', 'completed'}:
+        return '仅已确认或已完成计划允许撤回操作'
     try:
         check_dependencies(session, kind, row, order, lock_lots=False)
     except DomainError as error:
@@ -208,8 +213,8 @@ def revoke_operation(kind, operation_id, payload, *, department_scope, actor_use
             .execution_options(populate_existing=True))
         if row.revoked_at is not None:
             return {'id': row.id}
-        if plan.status != 'confirmed':
-            raise DomainError('revoke_plan_closed', '仅已确认计划允许撤回操作', status_code=409)
+        if plan.status not in {'confirmed', 'completed'}:
+            raise DomainError('revoke_plan_closed', '仅已确认或已完成计划允许撤回操作', status_code=409)
         check_dependencies(session, kind, row, order)
         revoke_handoff_operation(session, kind, row)
         row.revoked_at, row.revoked_by, row.revoke_reason = utc_now(), actor_user_id, payload.reason
@@ -224,12 +229,9 @@ def manual_stock_blocker(session, row, department_scope):
         return '有来源库存请撤回对应到料或报废出料'
     if row.revoked_at is not None:
         return '操作已撤回'
-    if has_shipped_stock(session, {row.id}):
-        return '此批成品已有销售出库，不可撤回来源'
-    if has_material_reservations(session, {row.id}):
-        return '半成品库存已被订单锁定'
-    if has_finished_reservations(session, {row.id}):
-        return '成品库存已被订单占用，请先撤回相关订单确认或取消订单'
+        return '半成品库存已被计划锁定'
+    if has_stock_commitments(session, {row.id}):
+        return '库存已存在待出交接票或销售出库，不能撤回入库'
     if session.scalar(select_current(WarehouseAllocation.id).where(WarehouseAllocation.lot_id == row.id).limit(1)) is not None:
         return '此批库存已出料，请先撤回仓库出料'
     return None

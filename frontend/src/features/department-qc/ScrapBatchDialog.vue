@@ -46,12 +46,12 @@ async function save() {
     <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <ElTable :data="materials" max-height="420">
       <ElTableColumn label="产品" min-width="150"><template #default="{ row }">{{ row.order.factory_code }} · {{ row.order.product_name }}</template></ElTableColumn>
-      <ElTableColumn label="配件/装配体" prop="order.part_name" min-width="120" />
-      <ElTableColumn label="订单号" prop="order.order_no" min-width="120" />
+      <ElTableColumn label="配件" prop="order.part_name" min-width="120" />
+      <ElTableColumn label="计划号" prop="order.plan_no" min-width="120" />
       <ElTableColumn label="可出报废" prop="available_scrap" min-width="100" align="right" />
       <ElTableColumn label="出料数量" min-width="150">
         <template #default="{ row }"><ElInputNumber v-model="amounts[row.order.id]" :disabled="saving"
-          :min="1" :max="limit(row)" :precision="0" :aria-label="`${row.order.order_no} ${row.order.part_name}出料数量`" /></template>
+          :min="1" :max="limit(row)" :precision="0" :aria-label="`${row.order.plan_no} ${row.order.part_name}出料数量`" /></template>
       </ElTableColumn>
     </ElTable>
     <ElForm label-position="top" class="batch-note" :disabled="saving">

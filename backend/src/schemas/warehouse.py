@@ -7,7 +7,6 @@ from schemas.planning import PlanningModel
 
 
 class WarehouseDispatchCreate(PlanningModel):
-    material_assignment_id: int = Field(gt=0)
     frozen_lot_id: int | None = Field(default=None, gt=0)
     product_id: int = Field(gt=0)
     material_key: str = Field(pattern=r'^[0-9a-f]{64}$')
@@ -21,17 +20,12 @@ class WarehouseDispatchEnvelope(PlanningModel):
     id: int
 
 
-class CompletedStockStep(PlanningModel):
-    sequence: int
-    department: str
-
-
 class WarehouseStock(PlanningModel):
-    source_version_value: str
+    version_value: str
     frozen_transfer: bool
     source_department: str | None
     processing_status: str | None
-    completed_step: CompletedStockStep | None
+    completed_department: str | None
     finished_version_value: str
     reserved_quantity: str
     stock_location: Literal['transit', 'finished', 'scrap']
@@ -52,7 +46,7 @@ class WarehouseStocksEnvelope(PlanningModel):
 class WarehousePickRow(PlanningModel):
     ticket_no: str
     id: int
-    order_no: str
+    plan_no: str
     product: str
     material: str
     quantity: str
@@ -70,7 +64,7 @@ class WarehousePicksEnvelope(PlanningModel):
 
 class WarehouseDispatchPlan(PlanningModel):
     id: int
-    order_no: str
+    plan_no: str
 
 
 class WarehouseDispatchPlansEnvelope(PlanningModel):
@@ -78,8 +72,6 @@ class WarehouseDispatchPlansEnvelope(PlanningModel):
 
 
 class WarehouseDispatchTarget(PlanningModel):
-    material_assignment_id: int
-    department_sequence: int
     is_finished: bool
     source_units_per_item: int
     source_department: str
@@ -95,11 +87,10 @@ class WarehouseDispatchTargetsEnvelope(PlanningModel):
 
 
 class WarehouseManualCreate(PlanningModel):
-    source_version: int = Field(gt=0)
+    version: int = Field(gt=0)
     completed_material_node_id: str | None = Field(default=None, min_length=1)
     completed_department_node_id: str | None = Field(default=None, min_length=1)
-    source_department_code: str = Field(min_length=1, max_length=50)
-    processing_status: str = Field(min_length=1, max_length=100)
+    processing_status: str | None = Field(default=None, min_length=1, max_length=100)
     finished_version: int | None = Field(default=None, gt=0)
     stock_location: Literal['transit', 'finished', 'scrap'] = 'transit'
     product_id: int = Field(gt=0)
@@ -110,9 +101,14 @@ class WarehouseManualCreate(PlanningModel):
 
 
     @model_validator(mode='after')
-    def finished_version_required(self):
-        if (self.stock_location == 'finished') != (self.finished_version is not None):
-            raise ValueError('成品入库须指定当前外观版本，其他仓位不填写成品版本')
+    def validate_material_origin(self):
+        if self.stock_location == 'finished':
+            if self.finished_version != self.version:
+                raise ValueError('成品版本必须与所选版本一致')
+            if self.completed_material_node_id is not None or self.completed_department_node_id is not None or self.processing_status is not None:
+                raise ValueError('无来源成品入库不填写来源部门和加工状态')
+        elif self.finished_version is not None or not self.completed_material_node_id or not self.completed_department_node_id or not self.processing_status:
+            raise ValueError('配件须选择来源部门并填写加工状态，不填写成品版本')
         return self
 
 
@@ -121,12 +117,18 @@ class WarehouseDepartmentChoice(PlanningModel):
     name: str
 
 
+class WarehouseVersionChoice(PlanningModel):
+    version: int
+    value: str
+
+
 class WarehouseCatalogEnvelope(PlanningModel):
+    versions: list[WarehouseVersionChoice] = Field(default_factory=list)
     checkpoints: list[dict] = Field(default_factory=list)
     departments: list[WarehouseDepartmentChoice] = Field(default_factory=list)
     finished_material_key: str = ''
-    source_version: int | None = None
-    source_version_value: str = ''
+    version: int | None = None
+    version_value: str = ''
     data: list[dict]
 class FrozenTransferReceipt(PlanningModel):
     quantity: int = Field(strict=True, gt=0, le=9007199254740991)
@@ -137,11 +139,10 @@ class FrozenTransferReceipt(PlanningModel):
 class FrozenTransferRow(PlanningModel):
     id: int
     ticket_no: str
-    order_no: str
+    plan_no: str
     product: str
     material: str
     source_department: str
-    completed_step: int
     processing_status: str
     quantity: int
     created_at: str

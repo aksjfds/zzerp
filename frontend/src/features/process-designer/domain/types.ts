@@ -45,7 +45,6 @@ export type EngineeringProduct = ProductFields & {
   bom_items: BomItem[]
   process_flow: ProcessFlow
   process_flow_is_draft: boolean
-  department_sequences: Record<string, number>
   created_at: string
   updated_at: string
 }

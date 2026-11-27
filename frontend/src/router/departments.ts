@@ -13,9 +13,21 @@ const views = {
   warehouse: () => import('@/features/department-warehouse').then(module => module.DepartmentView),
 }
 
-export const departmentRoutes: RouteRecordRaw[] = Object.entries(views).map(([code, component]) => ({
+const workOrderRoutes: RouteRecordRaw[] = Object.entries(views).map(([code, component]) => ({
   path: `/departments/${code}/work-orders`,
   name: `department-${code}`,
   component,
   meta: { departmentCode: code, requiresAuth: true, permissions: [PLAN_PERMISSIONS.view, DEPARTMENT_WORK_ORDER_VIEW] },
 }))
+
+
+export const departmentRoutes: RouteRecordRaw[] = [
+  ...workOrderRoutes,
+  ...Object.keys(views).filter(code => code !== 'warehouse').map(code => ({
+    path: `/departments/${code}/reports`,
+    name: `department-${code}-reports`,
+    component: () => import('@/features/production-plans').then(module => module.DepartmentReportsView),
+    props: { departmentCode: code },
+    meta: { departmentCode: code, requiresAuth: true, permissions: [PLAN_PERMISSIONS.view, DEPARTMENT_WORK_ORDER_VIEW] },
+  })),
+]

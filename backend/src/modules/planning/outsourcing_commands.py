@@ -46,8 +46,8 @@ def check_retry(previous, expected):
 
 
 def require_open_plan(plan):
-    if plan.status != 'confirmed':
-        raise DomainError('outsource_plan_closed', '仅已确认计划可登记外发和回料', status_code=409)
+    if plan.status not in {'confirmed', 'completed'}:
+        raise DomainError('outsource_plan_closed', '仅已确认或已完成计划允许委外收尾；新外发仅限已确认计划', status_code=409)
 
 
 def dispatch_outsource(payload, *, department_scope, actor_user_id):
@@ -63,6 +63,8 @@ def dispatch_outsource(payload, *, department_scope, actor_user_id):
                 require_effective(previous)
                 return check_retry(previous, values)
             require_open_plan(plan)
+            if plan.status == 'completed':
+                raise DomainError('completed_plan_warehouse_only', '计划已完成，不能再外发，只能转入仓库', status_code=409)
             require_product_unfrozen(session, load_scoped_order(session, receipt.work_order_id, 'outsource'))
             dispatched = session.scalar(select_current(func.coalesce(func.sum(OutsourceDispatch.quantity), 0)).where(
                 OutsourceDispatch.receipt_id == receipt.id))
@@ -131,7 +133,8 @@ def rework_processing_totals(session, receipt_id):
     return int(sent), int(returned)
 
 
-def require_rework_vendor_return(session, ticket_id, quantity):
+def require_rework_vendor_return(session, ticket_id, quantity, *, cleanup=False):
     receipt = session.scalar(select_current(QcReworkEvent).where(QcReworkEvent.ticket_id == ticket_id, QcReworkEvent.action == 'receive'))
-    if receipt is None or rework_processing_totals(session, receipt.id) != (quantity, quantity):
-        raise DomainError('outsource_rework_pending', '请先将全部返修数量退回原厂商并登记返修回料，再回交QC', status_code=409)
+    sent, returned = rework_processing_totals(session, receipt.id) if receipt is not None else (None, None)
+    if receipt is None or (sent != returned if cleanup else (sent, returned) != (quantity, quantity)):
+        raise DomainError('outsource_rework_pending', '请先完成返修退货和厂商回料登记', status_code=409)

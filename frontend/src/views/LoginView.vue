@@ -25,7 +25,8 @@ let active = true
 let requestRevision = 0
 const accounts = computed(() => [
   { key: 'engineering', username: 'engineering', name: '工程部', description: '产品、BOM 与生产流程', path: '' },
-  { key: 'business', username: 'business', name: '业务部', description: '生产计划管理', path: '' },
+  { key: 'business', username: 'business', name: '业务部', description: '客户订单录入', path: '' },
+  { key: 'pmc', username: 'pmc', name: 'PMC', description: '生产计划与备料计划', path: '' },
   ...departments.value.filter(department => !['purchase', 'finished'].includes(department.code)).map(department => ({
     key: `department:${department.code}`, username: department.code, name: department.name,
     description: '本部门工单、到料与出料',
@@ -37,8 +38,8 @@ const accountSearch = ref('')
 const accountGroups = computed(() => {
   const keyword = accountSearch.value.trim().toLowerCase()
   return [
-    { key: 'management', title: '业务与工程', description: '维护生产依据，安排客户订单', items: accounts.value.slice(0, 2) },
-    { key: 'production', title: '生产部门', description: '进入所属部门，处理工单与物料交接', items: accounts.value.slice(2) },
+    { key: 'management', title: '业务、PMC与工程', description: '维护生产依据，安排客户订单', items: accounts.value.slice(0, 3) },
+    { key: 'production', title: '生产部门', description: '进入所属部门，处理工单与物料交接', items: accounts.value.slice(3) },
   ].map(group => ({ ...group, items: group.items.filter(account => `${account.name} ${account.username}`.toLowerCase().includes(keyword)) }))
 })
 
@@ -125,7 +126,7 @@ async function loginAs(key: string) {
         <p>将工程、订单与部门生产连接起来，<br class="desktop-break">让信息有依据，让流转可追溯。</p>
         <ol class="workflow-preview" aria-label="业务协作流程">
           <li><span>01</span><div><strong>建立产品工程</strong><small>产品资料、BOM 与工艺路线</small></div></li>
-          <li><span>02</span><div><strong>安排生产计划</strong><small>客户订单与产品生产数量</small></div></li>
+          <li><span>02</span><div><strong>安排生产计划</strong><small>客户订单与产品计划数</small></div></li>
           <li><span>03</span><div><strong>协同部门生产</strong><small>工单、物料交接与生产流水</small></div></li>
         </ol>
         <span class="intro-rule" data-login-motion="scan" aria-hidden="true" />

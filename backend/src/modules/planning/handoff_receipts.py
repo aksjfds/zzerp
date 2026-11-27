@@ -26,7 +26,7 @@ def receipt_records():
     repair = select_current(*columns(QcReworkEvent)).select_from(QcReworkEvent).join(
         document, document.repair_case_id == QcReworkEvent.ticket_id).where(QcReworkEvent.action == 'receive')
     warehouse = select_current(*columns(WarehouseLot)).select_from(WarehouseLot).join(document,
-        or_(document.issue_movement_id == WarehouseLot.frozen_issue_id,
+        or_(document.id == WarehouseLot.cleanup_handoff_id, document.issue_movement_id == WarehouseLot.frozen_issue_id,
             document.issue_movement_id == WarehouseLot.scrap_issue_id))
     return union_all(movement, qc, repair, warehouse).subquery()
 
@@ -49,7 +49,7 @@ def enrich_receipts(session, documents):
     result = []
     for row in documents:
         document, receipt = tickets[row['id']], receipts.get(row['id'])
-        result.append(row | receipt_summary(row['quantity'], receipt, applicable=row['kind'] != 'terminal') | {
+        result.append(row | receipt_summary(row['quantity'], receipt, applicable=row['kind'] not in {'terminal', 'sales'}) | {
             'issued_actor': users[document.confirmed_by or document.actor_user_id],
             'issued_at': business_iso(document.confirmed_at), 'issue_note': row['note'],
             'receipt_actor': users[receipt.actor_id] if receipt else None,

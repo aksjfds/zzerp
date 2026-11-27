@@ -19,11 +19,11 @@ def create_product_version(
     product_id: int,
     expected_revision: int,
     version_value: str,
-    source_version: int | None = None,
+    version: int | None = None,
 ) -> dict:
     value = version_value.strip()
     if not value or len(value) > 100:
-        raise DomainError("appearance_version_value_invalid", "外观版本值须为1–100个字符", path="version_value")
+        raise DomainError("version_value_invalid", "版本须为1–100个字符", path="version_value")
     try:
         with SessionLocal.begin() as session:
             repository = EngineeringProductRepository(session)
@@ -34,7 +34,7 @@ def create_product_version(
             validate_expected_revision(product.revision, expected_revision)
 
             available_versions = product_versions(product)
-            copy_from_version = source_version or product.version
+            copy_from_version = version or product.version
             if copy_from_version not in available_versions:
                 raise product_not_found()
             next_version = max(item.version for item in product.versions) + 1

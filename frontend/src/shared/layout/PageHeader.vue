@@ -1,11 +1,10 @@
 <script setup lang="ts">
-defineProps<{ sectionName: string; pageTitle?: string; loading?: boolean }>()
-defineEmits<{ refresh: [] }>()
+defineProps<{ sectionName: string; pageTitle?: string }>()
 </script>
 <template>
   <header class="page-heading">
     <div class="page-heading-copy"><span class="eyebrow">{{ sectionName }}</span><h1>{{ pageTitle || `${sectionName}工作台` }}</h1></div>
-    <div class="page-heading-actions"><slot name="actions"><ElButton :loading="loading" @click="$emit('refresh')">刷新数据</ElButton></slot></div>
+    <div v-if="$slots.actions" class="page-heading-actions"><slot name="actions" /></div>
   </header>
 </template>
 <style scoped>

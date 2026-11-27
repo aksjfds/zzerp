@@ -10,6 +10,7 @@ from modules.identity.read_api import usernames_by_ids
 from modules.organization.read_api import department_names
 from modules.planning.current_records import OPERATION_MODELS
 from modules.planning.material_movements import serialize_movements
+from modules.planning.material_search import filter_dates, matching_material_orders
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrder,
@@ -77,6 +78,14 @@ def history_queries(scope):
             if scope == 'warehouse' else QcInspection.repair_department_code == scope)
     queries.append(repair)
     if scope in {None, 'warehouse'}:
+        queries.append(select(*operation_columns('cleanup_receipt', WarehouseLot, WarehouseLot.warehouse_order_id,
+            literal('完成转仓到料'), WarehouseLot.quantity)).where(WarehouseLot.cleanup_handoff_id.is_not(None)))
+        document = DepartmentHandoffTicket
+        queries.append(select(literal('sales').label('kind'), document.id, literal(None).label('order_id'),
+            literal('销售出库').label('label'), document.quantity, document.confirmed_by.label('actor_id'),
+            document.confirmed_at.label('created_at'), document.payload['note'].as_string().label('note'),
+            literal(None).label('revoked_at'), literal(None).label('revoked_by'), literal(None).label('revoke_reason'),
+            literal(None).label('input_material')).where(document.kind == 'sales', document.status == 'received'))
         queries.append(select(*operation_columns('manual_stock', WarehouseLot, literal(None),
             literal('无来源入库'), WarehouseLot.quantity)).where(WarehouseLot.warehouse_order_id.is_(None)))
         queries.append(select(*operation_columns('frozen_receipt', WarehouseLot, WarehouseLot.warehouse_order_id,
@@ -122,9 +131,19 @@ def ledger_context(session, rows):
     movements, inspections = records['movement'], records['inspection']
     ticket_ids = ({row.ticket_id for row in movements.values() if row.ticket_id is not None}
                   | {row.source_ticket_id for row in inspections.values() if row.source_ticket_id is not None}
-                  | {row.handoff_id for row in records['qc_receipt'].values()})
+                  | {row.handoff_id for row in records['qc_receipt'].values()} | {row.cleanup_handoff_id for row in records['cleanup_receipt'].values()})
+    assignment_receipts = load_records(session, QcReceipt, {row.receipt_id for row in records['qc_assignment'].values()})
+    ticket_ids.update(row.handoff_id for row in assignment_receipts.values())
+    pick_ids = ({row.id for row in records['warehouse'].values()} | {row.warehouse_pick_id for row in movements.values() if row.warehouse_pick_id}
+                | {row.source_pick_id for row in inspections.values() if row.source_pick_id})
+    return_ids = {row.source_return_id for row in inspections.values() if row.source_return_id}
+    rework_ids = {row.id for row in records['rework'].values() if row.action == 'return'} | return_ids
+    case_ids = {row.ticket_id for row in records['rework'].values() if row.action == 'receive'}
     tickets = list(session.scalars(select(DepartmentHandoffTicket).where(or_(
         DepartmentHandoffTicket.id.in_(ticket_ids),
+        DepartmentHandoffTicket.warehouse_pick_id.in_(pick_ids),
+        DepartmentHandoffTicket.rework_event_id.in_(rework_ids),
+        DepartmentHandoffTicket.repair_case_id.in_(case_ids),
         DepartmentHandoffTicket.issue_movement_id.in_({row.id for row in movements.values() if row.direction == 'issue'})))))
     issues = load_records(session, DepartmentWorkOrderMovement, {row.issue_movement_id for row in tickets})
     dispatches = dict(records['outsource'])
@@ -143,7 +162,7 @@ def ledger_context(session, rows):
         .join(QcRepairCase, QcRepairCase.id == QcReworkEvent.ticket_id)
         .join(QcInspection, QcInspection.id == QcRepairCase.inspection_id)
         .where(QcReworkEvent.id.in_(return_ids))).all()) if return_ids else {}
-    return {'records': records, 'tickets': {row.id: row for row in tickets},
+    return {'assignment_receipts': assignment_receipts, 'records': records, 'tickets': {row.id: row for row in tickets},
         'by_issue': {row.issue_movement_id: row for row in tickets}, 'issues': issues,
         'dispatches': dispatches, 'orders': orders, 'departments': order_departments,
         'names': names, 'return_sources': return_sources,
@@ -158,6 +177,8 @@ def ticket_sender(context, ticket_id):
 def event_details(row, context):
     event = context['records'][row.kind][row.id]
     note = event.note
+    if row.kind == 'cleanup_receipt':
+        return context['names'].get(event.source_department_code, ''), (event.processing_status or '') + (f' · {note}' if note else '')
     counterpart = ''
     if row.kind == 'qc_assignment':
         counterpart = f'QC工人{event.worker_name}'
@@ -176,9 +197,9 @@ def event_details(row, context):
                 context['names']['warehouse'] if event.warehouse_pick_id is not None else '无来源到料')
         else:
             ticket = context['by_issue'].get(event.id)
-            if event.frozen_step is not None:
+            if event.freeze_to_warehouse:
                 counterpart = '半成品仓'
-                note = f'{event.processing_status} · 工序 {event.frozen_step}' + (f' · {note}' if note else '')
+                note = event.processing_status + (f' · {note}' if note else '')
             else:
                 counterpart = '报废仓' if event.quality_status == 'scrap' else context['departments'][ticket.target_work_order_id] if ticket else '终端出料'
     elif row.kind == 'inspection':
@@ -192,7 +213,7 @@ def event_details(row, context):
     elif row.kind == 'rework':
         if event.worker_name:
             note = f'返修工人：{event.worker_name}' + (f' · {note}' if note else '')
-        counterpart = context['names']['qc']
+        counterpart = context['names']['warehouse'] if any(ticket.rework_event_id == event.id and ticket.target_department_code == 'warehouse' for ticket in context['tickets'].values()) else context['names']['qc']
     elif row.kind == 'warehouse':
         counterpart = context['departments'][event.target_order_id]
     elif row.kind == 'frozen_receipt':
@@ -214,7 +235,7 @@ def timestamp(value):
 
 def operation_label(row, context):
     if row.kind == 'movement':
-        if context['records']['movement'][row.id].frozen_step is not None:
+        if context['records']['movement'][row.id].freeze_to_warehouse:
             return '冻结转仓出料'
         if context['records']['movement'][row.id].quality_status == 'scrap':
             return '报废出料'
@@ -226,7 +247,7 @@ def operation_label(row, context):
     return row.label
 
 
-def list_department_movements(page, page_size, *, department_scope, department_code=None, work_order_id=None):
+def list_department_movements(page, page_size, *, department_scope, department_code=None, work_order_id=None, plan_no="", product="", date_from=None, date_to=None):
     if department_scope is not None and department_code not in {None, department_scope}:
         raise DomainError('department_access_denied', '只能查看本部门流水', status_code=403)
     scope = department_scope or department_code
@@ -237,6 +258,21 @@ def list_department_movements(page, page_size, *, department_scope, department_c
         if work_order_id is not None:
             load_scoped_order(session, work_order_id, scope)
             operations = select(operations).where(operations.c.order_id == work_order_id).subquery()
+        query = select(operations)
+        if plan_no.strip() or product.strip():
+            from modules.customer_orders.order_api import matching_shipment_orders
+
+            condition = operations.c.order_id.in_(matching_material_orders(product, plan_no))
+            sales_ids = select(DepartmentHandoffTicket.id).where(DepartmentHandoffTicket.kind == 'sales',
+                DepartmentHandoffTicket.customer_order_id.in_(matching_shipment_orders(plan_no, product)))
+            condition = condition | ((operations.c.kind == 'sales') & operations.c.id.in_(sales_ids))
+            if not plan_no.strip():
+                manual_ids = select(WarehouseLot.id).where(or_(
+                    WarehouseLot.product_label.icontains(product.strip(), autoescape=True),
+                    WarehouseLot.material_label.icontains(product.strip(), autoescape=True)))
+                condition = condition | ((operations.c.kind == 'manual_stock') & operations.c.id.in_(manual_ids))
+            query = query.where(condition)
+        operations = filter_dates(query, operations.c.created_at, date_from, date_to, timestamp=True).subquery()
         total = session.scalar(select(func.count()).select_from(operations)) or 0
         rows = session.execute(select(operations).order_by(func.date_trunc('second', operations.c.created_at),
             operations.c.id, operations.c.kind).offset((page-1)*page_size).limit(page_size)).all()
@@ -251,12 +287,23 @@ def list_department_movements(page, page_size, *, department_scope, department_c
         printable = [record for record in context['records']['movement'].values() if record.revoked_at is None]
         prints = {record['id']: record for record in serialize_movements(session, printable)}
         result = []
+        from modules.planning.sales_dispatch import serialize_sales_tickets
+
+        sales = {record['id']: record for record in serialize_sales_tickets(session, {row.id for row in rows if row.kind == 'sales'})}
         for row in rows:
+            if row.kind == 'sales':
+                record = sales[row.id]
+                result.append({'kind': 'sales', 'id': row.id, 'label': '销售出库', 'version_value': record.get('version_value', ''), 'ticket_nos': [record['ticket_no']], 'plan_no': '', 'order_no': record['order_no'],
+                    'product': f"{record['factory_code']} · {record['product_name']}", 'material': '成品',
+                    'quantity': str(row.quantity), 'created_at': timestamp(row.created_at), 'actor_username': users[row.actor_id],
+                    'note': row.note, 'counterpart': '客户', 'revoked_at': None, 'revoked_by': None, 'revoke_reason': None,
+                    'movement': None, 'can_revoke': False, 'revoke_blocker': '销售出库已完成'})
+                continue
             if row.kind == 'manual_stock':
                 lot = context['records']['manual_stock'][row.id]
                 blocker = manual_stock_blocker(session, lot, department_scope)
                 result.append({'kind': row.kind, 'id': row.id, 'label': '无来源入库',
-                    'order_no': '—', 'product': lot.product_label, 'material': lot.material_label,
+                    'version_value': lot.version_value, 'ticket_nos': [], 'plan_no': '—', 'product': lot.product_label, 'material': lot.material_label,
                     'quantity': str(row.quantity), 'created_at': timestamp(row.created_at),
                     'actor_username': users[row.actor_id], 'note': f'仓位：{STOCK_LOCATIONS[lot.stock_location]}' + (f' · {row.note}' if row.note else ''), 'counterpart': '无来源',
                     'revoked_at': timestamp(row.revoked_at), 'revoked_by': users.get(row.revoked_by),
@@ -268,6 +315,11 @@ def list_department_movements(page, page_size, *, department_scope, department_c
             if row.input_material is not None:
                 route = contexts[item_key(order)]
                 material = f"{material_number(route, row.input_material)} · {route['materials'][row.input_material]}"
+            if row.kind == 'movement':
+                output = context['records']['movement'][row.id].output_material_node_id
+                if output is not None:
+                    route = contexts[item_key(order)]
+                    material = f"{material_number(route, output)} · {route['materials'][output]}"
             display_quantity = row.quantity
             ticket = context['by_issue'].get(row.id) if row.kind == 'movement' else None
             finished = order.id in context['finished_orders']
@@ -290,14 +342,38 @@ def list_department_movements(page, page_size, *, department_scope, department_c
             movement = None
             if row.kind == 'movement' and row.id in prints:
                 item = items[item_key(order)]
-                movement = prints[row.id] | {'kind': 'movement', 'order_no': label['order_no'],
+                movement = prints[row.id] | {'kind': 'movement', 'plan_no': label['plan_no'],
                     'factory_code': item.factory_code, 'product_name': item.product_name,
                     'department_name': context['departments'][row.order_id]}
             result.append({'kind': row.kind, 'id': row.id, 'label': operation_label(row, context),
-                'order_no': label['order_no'], 'product': label['product'], 'material': material,
+                'version_value': items[item_key(order)].version_value, 'ticket_nos': ledger_ticket_numbers(row, context), 'plan_no': label['plan_no'], 'product': label['product'], 'material': material,
                 'quantity': str(display_quantity), 'created_at': timestamp(row.created_at),
                 'actor_username': users[row.actor_id], 'note': note, 'counterpart': counterpart,
                 'revoked_at': timestamp(row.revoked_at), 'revoked_by': users.get(row.revoked_by),
                 'revoke_reason': row.revoke_reason, 'movement': movement,
                 'can_revoke': blocker is None, 'revoke_blocker': blocker})
         return result, total
+
+
+def ledger_ticket_numbers(row, context):
+    record = context['records'][row.kind][row.id]
+    references = []
+    if row.kind == 'cleanup_receipt':
+        references = [('id', record.cleanup_handoff_id)]
+    elif row.kind == 'movement':
+        references = [('id', record.ticket_id), ('warehouse_pick_id', record.warehouse_pick_id)]
+        if record.direction == 'issue':
+            references.append(('issue_movement_id', record.id))
+    elif row.kind == 'qc_receipt':
+        references = [('id', record.handoff_id)]
+    elif row.kind == 'qc_assignment':
+        references = [('id', context['assignment_receipts'][record.receipt_id].handoff_id)]
+    elif row.kind == 'inspection':
+        references = [('id', record.source_ticket_id), ('warehouse_pick_id', record.source_pick_id),
+                      ('rework_event_id', record.source_return_id)]
+    elif row.kind == 'warehouse':
+        references = [('warehouse_pick_id', record.id)]
+    elif row.kind == 'rework':
+        references = [('repair_case_id', record.ticket_id)] if record.action == 'receive' else [('rework_event_id', record.id)]
+    return [f'JT-{ticket.id:08d}' for ticket in sorted(context['tickets'].values(), key=lambda ticket: ticket.id)
+            if any(value is not None and getattr(ticket, field) == value for field, value in references)]

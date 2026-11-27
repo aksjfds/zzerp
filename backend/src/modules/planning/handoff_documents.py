@@ -1,7 +1,5 @@
 """Create and confirm the same handoff document throughout its lifecycle."""
 
-from uuid import uuid4
-
 from database import SessionLocal
 from domain.time import business_iso, utc_now
 from domain.warehouse import finished_source_units, handoff_quantity
@@ -20,6 +18,7 @@ from modules.planning.current_records import select_current
 from modules.planning.grinding_assignments import prepare_assignment_issue
 from modules.planning.handoff_lifecycle import handoff_kind, handoff_number
 from modules.planning.handoffs import order_context
+from modules.planning.issue_limits import plan_output_remaining
 from modules.planning.material_movements import (
     record_movement_in_session,
     validate_issue_request,
@@ -28,11 +27,9 @@ from modules.planning.material_movements import (
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrder,
-    PlanMaterialStockAllocation,
     ProductionPlan,
     QcInspection,
     QcRepairCase,
-    WarehouseLot,
 )
 from modules.planning.quality_commands import (
     ensure_rework_sequence,
@@ -41,16 +38,22 @@ from modules.planning.quality_commands import (
     validate_rework_quantity,
 )
 from modules.planning.queries import load_plan
-from modules.planning.snapshots import material_labels
+from modules.planning.snapshots import (
+    handoff_contexts,
+    item_key,
+    material_labels,
+    material_number,
+)
 from modules.planning.warehouse_commands import (
     dispatch_warehouse_in_session,
     validate_dispatch_source,
 )
-from modules.planning.warehouse_dispatch_queries import assigned_quantity
+from modules.planning.warehouse_stock import lock_available_lots
 from modules.planning.work_order_access import (
     load_material_order,
     load_scoped_order,
     require_product_unfrozen,
+    requires_warehouse_cleanup,
 )
 
 
@@ -66,7 +69,9 @@ def configure_handoff(session, document):
     target = session.get(DepartmentWorkOrder, target_id) if target_id else None
     target_code = context['departments'][target.department_node_id] if target else None
     if document.kind == 'rework':
-        target_id, target_code = order.id, 'qc'
+        cleanup = requires_warehouse_cleanup(session, order)
+        target_id, target_code = (None, 'warehouse') if cleanup else (order.id, 'qc')
+        document.payload = document.payload | {'completion_transfer': cleanup}
     elif command.get('freeze_to_warehouse') or command.get('quality_status') == 'scrap':
         target_id, target_code = None, 'warehouse'
     quantity = (command.get('repaired_quantity', 0) + command.get('unrepaired_quantity', 0)
@@ -89,8 +94,8 @@ def previous_handoff(session, request_id, kind, order_id, payload, actor_id):
 
 
 def require_open(plan):
-    if plan.status != 'confirmed':
-        raise DomainError('issue_document_plan_closed', '仅已确认订单可以创建或确认出料票', status_code=409)
+    if plan.status not in {'confirmed', 'completed'}:
+        raise DomainError('issue_document_plan_closed', '仅已确认或已完成计划可以办理出料，已完成计划只允许转仓', status_code=409)
 
 
 def create_movement_handoff_in_session(session, order_id, payload, *, department_scope, actor_user_id):
@@ -107,7 +112,7 @@ def create_movement_handoff_in_session(session, order_id, payload, *, department
     require_open(plan)
     context, key = order_context(session, order)
     code = context['departments'][order.department_node_id]
-    if not allows_manual_issue(code) or code == 'purchase' or order.task_quantity == 0:
+    if not allows_manual_issue(code) or code == 'purchase' or (order.plan_quantity == 0 and payload.output_material_node_id is None):
         raise DomainError('issue_document_order', '此工单不提供生产出料，请使用对应库存操作', status_code=409)
     assignment, checked = prepare_assignment_issue(session, order, payload, context)
     resolved_source = validate_issue_request(session, order, checked, context, key, code, assignment)
@@ -131,71 +136,31 @@ def create_warehouse_handoff(order_id, payload, *, department_scope, actor_user_
     if department_scope != 'warehouse':
         raise DomainError('issue_document_warehouse', '仅仓库可以创建库存出料票', status_code=403)
     with SessionLocal.begin() as session:
-        target = load_scoped_order(session, order_id, None)
-        plan = load_plan(session, target.production_plan_id, for_update=True)
-        target = load_scoped_order(session, order_id, None)
-        data = {'target_order_id': target.id, 'command': payload.model_dump(mode='json')}
-        previous = previous_handoff(session, payload.request_id, 'warehouse', payload.warehouse_order_id, data, actor_user_id)
-        if previous is not None:
-            return handoff_summary(previous)
-        require_open(plan)
-        require_product_unfrozen(session, target)
-        source, _ = validate_dispatch_source(session, target, payload)
-        allocation = session.get(PlanMaterialStockAllocation, payload.material_assignment_id)
-        if payload.quantity > assigned_quantity(session, allocation):
-            raise DomainError('stock_assignment_exceeded', '票面数量超过剩余划拨数量', status_code=409)
-        row = session.scalar(select(DepartmentHandoffTicket).where(DepartmentHandoffTicket.material_assignment_id == allocation.id,
-            DepartmentHandoffTicket.status == 'pending').with_for_update())
-        if row is None:
-            row = DepartmentHandoffTicket(kind='warehouse', work_order_id=source.id, department_code='warehouse',
-                material_assignment_id=allocation.id, payload=data, request_id=payload.request_id, actor_user_id=actor_user_id)
-        else:
-            data['command']['request_id'] = str(row.request_id)
-            if row.payload != data:
-                row.payload = data
-                row.revision += 1
-        configure_handoff(session, row)
-        if row.id is None:
-            session.add(row)
-        session.flush()
-        return handoff_summary(row)
+        return create_warehouse_handoff_in_session(session, order_id, payload, actor_user_id=actor_user_id)
 
 
-def sync_warehouse_handoffs(session, plan_id, *, actor_user_id):
-    allocations = list(session.scalars(select(PlanMaterialStockAllocation).where(
-        PlanMaterialStockAllocation.production_plan_id == plan_id).order_by(PlanMaterialStockAllocation.id)))
-    for allocation in allocations:
-        row = session.scalar(select(DepartmentHandoffTicket).where(DepartmentHandoffTicket.material_assignment_id == allocation.id,
-            DepartmentHandoffTicket.status == 'pending').with_for_update())
-        remaining = assigned_quantity(session, allocation)
-        if remaining <= 0:
-            if row is not None:
-                row.status = 'cancelled'
-                row.revision += 1
-            continue
-        lot = session.get(WarehouseLot, allocation.lot_id)
-        request_id = row.request_id if row is not None else uuid4()
-        command = WarehouseDispatchCreate(material_assignment_id=allocation.id, product_id=allocation.product_id,
-            material_key=lot.material_key, warehouse_order_id=allocation.source_work_order_id,
-            frozen_lot_id=lot.id, quantity=remaining, note='', request_id=request_id)
-        data = {'target_order_id': allocation.target_work_order_id, 'command': command.model_dump(mode='json')}
-        if row is None:
-            document = DepartmentHandoffTicket(kind='warehouse', work_order_id=allocation.source_work_order_id,
-                department_code='warehouse', material_assignment_id=allocation.id, payload=data,
-                request_id=request_id, actor_user_id=actor_user_id)
-            configure_handoff(session, document)
-            session.add(document)
-        elif row.payload['target_order_id'] != allocation.target_work_order_id or row.work_order_id != allocation.source_work_order_id:
-            row.work_order_id = allocation.source_work_order_id
-            row.payload = data
-            row.revision += 1
-        elif row.payload['command']['quantity'] != remaining:
-            row.payload = {'target_order_id': row.payload['target_order_id'],
-                'command': row.payload['command'] | {'quantity': remaining}}
-            row.revision += 1
-        if row is not None:
-            configure_handoff(session, row)
+def create_warehouse_handoff_in_session(session, order_id, payload, *, actor_user_id):
+    target = load_scoped_order(session, order_id, None)
+    plan = load_plan(session, target.production_plan_id, for_update=True)
+    target = load_scoped_order(session, order_id, None)
+    data = {'target_order_id': target.id, 'command': payload.model_dump(mode='json')}
+    previous = previous_handoff(session, payload.request_id, 'warehouse', payload.warehouse_order_id, data, actor_user_id)
+    if previous is not None:
+        return handoff_summary(previous)
+    require_open(plan)
+    require_product_unfrozen(session, target)
+    source, context = validate_dispatch_source(session, target, payload)
+    if context['departments'][source.department_node_id] == 'purchase' and payload.quantity > plan_output_remaining(session, source, 'purchase'):
+        raise DomainError('plan_output_exceeded', '外购工单累计出料不能超过计划数', status_code=409)
+    lots = lock_available_lots(session, source.product_id, payload.material_key, frozen_lot_id=payload.frozen_lot_id)
+    if payload.quantity > sum(quantity for _, quantity in lots):
+        raise DomainError('warehouse_stock_insufficient', '可用库存不足，待确认交接票已占用库存', status_code=409)
+    row = DepartmentHandoffTicket(kind='warehouse', work_order_id=source.id, department_code='warehouse',
+        payload=data, request_id=payload.request_id, actor_user_id=actor_user_id)
+    configure_handoff(session, row)
+    session.add(row)
     session.flush()
+    return handoff_summary(row)
 
 
 def create_rework_handoff(ticket_id, payload, *, department_scope, actor_user_id):
@@ -216,7 +181,6 @@ def create_rework_handoff(ticket_id, payload, *, department_scope, actor_user_id
         previous = previous_handoff(session, payload.request_id, 'rework', order.id, data, actor_user_id)
         if previous is not None:
             return handoff_summary(previous)
-        require_product_unfrozen(session, order)
         ensure_rework_sequence(session, ticket_id, 'return')
         values = rework_values(payload)
         validate_rework_quantity(session, ticket_id, inspection.rework_quantity, payload, values['quantity'])
@@ -234,6 +198,12 @@ def create_rework_handoff(ticket_id, payload, *, department_scope, actor_user_id
 
 
 def act_on_handoff(draft_id, payload, *, confirm, department_scope, actor_user_id):
+    from modules.planning.sales_dispatch import act_on_sales_dispatch
+
+    with SessionLocal() as session:
+        kind = session.scalar(select(DepartmentHandoffTicket.kind).where(DepartmentHandoffTicket.id == draft_id))
+    if kind == 'sales':
+        return act_on_sales_dispatch(draft_id, payload, confirm=confirm, department_scope=department_scope, actor_user_id=actor_user_id)
     with SessionLocal.begin() as session:
         seed = session.execute(select(DepartmentHandoffTicket, DepartmentWorkOrder.production_plan_id)
             .join(DepartmentWorkOrder, DepartmentWorkOrder.id == DepartmentHandoffTicket.work_order_id)
@@ -245,7 +215,7 @@ def act_on_handoff(draft_id, payload, *, confirm, department_scope, actor_user_i
         row = session.scalar(select(DepartmentHandoffTicket).where(DepartmentHandoffTicket.id == draft_id).with_for_update()
             .execution_options(populate_existing=True))
         if row is None:
-            raise DomainError('issue_document_missing', '出料票已随订单变更失效，请刷新', status_code=404)
+            raise DomainError('issue_document_missing', '出料票已随计划变更失效，请刷新', status_code=404)
         if department_scope is None or row.department_code != department_scope:
             raise DomainError('issue_document_scope', '只能操作本部门出料票', status_code=403)
         if (confirm and row.status in {'confirmed', 'received'}) or (not confirm and row.status == 'cancelled'):
@@ -256,6 +226,8 @@ def act_on_handoff(draft_id, payload, *, confirm, department_scope, actor_user_i
             row.status = 'cancelled'
         else:
             require_open(plan)
+            if row.kind == 'rework':
+                configure_handoff(session, row)
             command = row.payload['command']
             if row.kind == 'movement':
                 result = record_movement_in_session(session, row.work_order_id, DepartmentMovementCreate.model_validate(command),
@@ -296,11 +268,12 @@ def list_pending_handoffs(page, page_size, *, department_scope, department_code=
 def serialize_pending_handoffs(session, rows):
     labels = material_labels(session, {order.id for _, order, _ in rows})
     names = department_names(session)
+    contexts = handoff_contexts(session, {item_key(order) for _, order, _ in rows})
     data = []
     for document, order, plan in rows:
         command = document.payload['command']
         kind = handoff_kind(document)
-        target_label = {'frozen': '半成品仓', 'scrap': '报废仓', 'terminal': '终端出料'}.get(
+        target_label = {'component': '半成品仓', 'frozen': '半成品仓', 'scrap': '报废仓', 'terminal': '终端出料'}.get(
             kind, names.get(document.target_department_code, '终端出料'))
         if document.target_work_order_id is not None:
             context, _ = order_context(session, order)
@@ -309,6 +282,10 @@ def serialize_pending_handoffs(session, rows):
             if occurrence > 1:
                 target_label += f' · 第{occurrence}次'
         material = labels[order.id]
+        if command.get('output_material_node_id'):
+            context = contexts[item_key(order)]
+            material = material | {'material_no': material_number(context, command['output_material_node_id']),
+                                   'material_name': context['materials'][command['output_material_node_id']]}
         finished = document.target_department_code == 'finished'
         if finished:
             material = material | {'material_no': material['factory_code'], 'material_name': '成品'}
@@ -318,7 +295,7 @@ def serialize_pending_handoffs(session, rows):
             'can_receive': False, 'is_finished': finished, 'received_quantity': '0',
             'document_type': command.get('document_type', 'normal'),
             'worker_name': '', 'piecework_process': '',
-            'order_no': plan.order_no, 'plan_status': plan.status,
+            'plan_no': plan.plan_no, 'plan_status': plan.status,
             'department_code': document.department_code,
             'source_department': names[document.department_code], 'target_department': target_label,
             'target_work_order_id': document.target_work_order_id,

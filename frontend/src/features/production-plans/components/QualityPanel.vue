@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { HandoffTraceDialog } from '@/features/handoff-documents'
+const traceNumber = ref<string>()
+import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import { formatBusinessDateTime } from '@/shared/format/dateTime'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { getApiErrorDetail } from '@/api/request'
@@ -9,7 +12,7 @@ import ProductionDocumentPrintDialog from './ProductionDocumentPrintDialog.vue'
 const rows = ref<QualityBatch[]>([]), total = ref(0), page = ref(1)
 const expanded = ref<number[]>([])
 const statusLabels: Record<QualityBatch['status'], string> = {
-  finished: '质检结束', awaiting_repair_receipt: '待接收返修', repairing: '返修中', awaiting_reinspection: '待复检',
+  stocked: '已转仓', awaiting_stock: '待仓库接收', finished: '质检结束', awaiting_repair_receipt: '待接收返修', repairing: '返修中', awaiting_reinspection: '待复检',
 }
 type TimelineEntry = { key: string; title: string; kind: 'inspection' | 'repair'; events: QualityEvent[] }
 function timelineEntries(events: QualityEvent[]) {
@@ -60,16 +63,18 @@ onMounted(load)
 onBeforeUnmount(() => { active = false; revision += 1 })
 </script>
 <template>
-  <section class="quality-card">
-    <div class="quality-toolbar"><h2>质检记录</h2><ElButton :loading="loading" @click="load">刷新</ElButton></div>
+  <DataTableCard class="quality-card">
+<template #title>质检记录</template>
+<template #actions><ElButton :loading="loading" @click="load">刷新</ElButton></template>
+
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     <div v-if="!error" v-loading="loading">
       <ElEmpty v-if="!loading && !rows.length" description="暂无质检记录" />
       <ElCollapse v-model="expanded" class="quality-batches">
         <ElCollapseItem v-for="batch in batches" :key="batch.id" :name="batch.id">
           <template #title><div class="batch-heading">
-            <strong>{{ batch.product }}</strong><span>{{ batch.material }}</span>
-            <span>订单 {{ batch.order_no }} · {{ batch.source_ref }} · 来料 {{ batch.quantity }}</span>
+            <strong>{{ batch.product }} · {{ batch.version_value }}</strong><span>{{ batch.material }}</span>
+            <span>计划 {{ batch.plan_no }} · <ElButton link type="primary" @click.stop="traceNumber = batch.source_ref">{{ batch.source_ref }}</ElButton> · 来料 {{ batch.quantity }}</span>
             <span class="batch-summary">总质检情况：<span class="quality-good">合格 <strong>{{ batch.summary.good }}</strong></span> / <span class="quality-scrap">报废 <strong>{{ batch.summary.scrap }}</strong></span> / <span class="quality-scrap">遗失 <strong>{{ batch.summary.lost }}</strong></span> / <span class="quality-unsettled">未结 <strong>{{ batch.summary.unsettled }}</strong></span></span>
             <ElTag :type="batch.status === 'finished' ? 'success' : 'warning'">{{ statusLabels[batch.status] }}</ElTag>
           </div></template>
@@ -97,10 +102,12 @@ onBeforeUnmount(() => { active = false; revision += 1 })
     </div>
     <ElPagination v-model:current-page="page" :total="total" :page-size="20" layout="prev, pager, next, total" @current-change="load" />
     <ProductionDocumentPrintDialog v-if="printRecord" :document="{ kind: 'quality', record: printRecord }" @close="printRecord = undefined" />
-  </section>
+
+</DataTableCard>
+<HandoffTraceDialog v-if="traceNumber" :key="traceNumber" :number="traceNumber" @close="traceNumber = undefined" />
 </template>
 <style scoped>
-.quality-card { min-width: 0; padding: 24px; border: 1px solid var(--erp-border); border-radius: var(--erp-radius-lg); background: var(--erp-surface); }
+
 .quality-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 h2 { margin: 0; font-size: 20px; font-weight: 700; }
 .batch-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 0; text-align: left; line-height: 1.6; }
@@ -120,5 +127,5 @@ h2 { margin: 0; font-size: 20px; font-weight: 700; }
 .event-quantities { margin-top: 8px; font-variant-numeric: tabular-nums; }
 .event-note { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; color: var(--erp-text-secondary); }
 .el-pagination { margin-top: 16px; }
-@media (max-width: 760px) { .quality-card { padding: 16px; } }
+
 </style>

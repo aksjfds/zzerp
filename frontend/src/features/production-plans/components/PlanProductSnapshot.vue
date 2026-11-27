@@ -30,7 +30,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
   <section v-loading="loading" class="snapshot-view">
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     <template v-if="snapshot && !error">
-      <header><div><h2>{{ snapshot.factory_code }} · {{ snapshot.product_name }}</h2><span class="snapshot-version">{{ snapshot.source_version_value }}</span></div><ElTag type="info">只读</ElTag></header>
+      <header><div><h2>{{ snapshot.factory_code }} · {{ snapshot.product_name }}</h2><span class="snapshot-version">{{ snapshot.version_value }}</span></div><ElTag type="info">只读</ElTag></header>
       <BomEditor :model-value="snapshot.bom_items" :factory-code="snapshot.factory_code" readonly />
       <h3>快照工艺路线</h3><ProcessFlowCanvas :model-value="snapshot.process_flow" readonly />
     </template>

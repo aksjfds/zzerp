@@ -1,7 +1,7 @@
 """Business-owned target dates for published department work orders."""
 
 from database import SessionLocal
-from schemas.planning import WorkOrderScheduleUpdate
+from schemas.planning import ProductScheduleUpdate, WorkOrderScheduleUpdate
 from sqlalchemy import select
 
 from modules.errors import DomainError
@@ -13,6 +13,30 @@ from modules.planning.snapshots import (
     snapshot_department_orders,
 )
 from modules.planning.work_order_access import load_scoped_order
+
+
+def update_product_schedule(plan_id: int, product_id: int, payload: ProductScheduleUpdate, *, department_scope: str | None) -> list[dict]:
+    if department_scope is not None:
+        raise DomainError('schedule_access_denied', '生产账号不能修改排产', status_code=403)
+    with SessionLocal.begin() as session:
+        plan = load_plan(session, plan_id, for_update=True)
+        if plan.status != 'confirmed':
+            raise DomainError('schedule_plan_not_confirmed', '仅已确认的计划可以调整排产', status_code=409)
+        orders = list(session.scalars(select(DepartmentWorkOrder).where(
+            DepartmentWorkOrder.production_plan_id == plan_id, DepartmentWorkOrder.product_id == product_id,
+            ~order_department_filter('warehouse'))))
+        changes = {item.id: item for item in payload.items}
+        if not orders or len(changes) != len(payload.items) or changes.keys() != {order.id for order in orders}:
+            raise DomainError('schedule_orders_changed', '排产工单不完整或已变化，请刷新后重试', status_code=409)
+        if any(order.schedule_revision != changes[order.id].expected_revision for order in orders):
+            raise DomainError('schedule_revision_conflict', '排产已被修改，请刷新后重新安排', status_code=409)
+        for order in orders:
+            if order.scheduled_date != changes[order.id].scheduled_date:
+                order.scheduled_date = changes[order.id].scheduled_date
+                order.schedule_revision += 1
+        session.flush()
+        return [{'id': order.id, 'scheduled_date': order.scheduled_date,
+                 'schedule_revision': order.schedule_revision} for order in orders]
 
 
 def update_work_order_schedule(order_id: int, payload: WorkOrderScheduleUpdate, *, department_scope: str | None) -> list[dict]:

@@ -32,12 +32,12 @@ export async function createProductVersion(
   productId: number,
   expectedRevision: number,
   versionValue: string,
-  sourceVersion?: number,
+  version?: number,
 ) {
   const response = await service.post<{ data: EngineeringProduct }>(
     `/products/${productId}/versions`,
     undefined,
-    { params: { expected_revision: expectedRevision, version_value: versionValue, source_version: sourceVersion } },
+    { params: { expected_revision: expectedRevision, version_value: versionValue, version: version } },
   )
   return response.data.data
 }

@@ -38,7 +38,7 @@ from modules.planning.quality_origin import batch_origin
 from modules.planning.queries import load_plan
 from modules.planning.work_order_access import (
     load_scoped_order,
-    require_product_unfrozen,
+    requires_warehouse_cleanup,
 )
 
 
@@ -59,8 +59,8 @@ def qc_source_origin(kind, source_id, *, department_scope):
 
 
 def require_confirmed(plan):
-    if plan.status != 'confirmed':
-        raise DomainError('qc_plan_closed', '仅已确认计划允许质检和返修操作', status_code=409)
+    if plan.status not in {'confirmed', 'completed'}:
+        raise DomainError('qc_plan_closed', '仅已确认或已完成计划允许质检和返修收尾', status_code=409)
 
 
 def inspection_source(session, kind, source_id):
@@ -164,13 +164,14 @@ def inspect_material(payload: QcInspectionCreate, *, department_scope, actor_use
             session.add(record)
             session.flush()
             if payload.rework_quantity:
+                cleanup = requires_warehouse_cleanup(session, order)
                 case = QcRepairCase(inspection_id=record.id)
                 session.add(case)
                 session.flush()
                 session.add(DepartmentHandoffTicket(kind='repair', work_order_id=order.id,
-                    department_code='qc', target_department_code=payload.repair_department_code,
+                    department_code='qc', target_department_code='warehouse' if cleanup else payload.repair_department_code,
                     quantity=payload.rework_quantity, source_units_per_item=1, repair_case_id=case.id,
-                    payload={'inspection_id': record.id}, request_id=uuid4(), actor_user_id=actor_user_id,
+                    payload={'inspection_id': record.id, 'completion_transfer': cleanup}, request_id=uuid4(), actor_user_id=actor_user_id,
                     status='confirmed', confirmed_at=utc_now(), confirmed_by=actor_user_id))
             session.flush()
             return {'id': record.id}
@@ -218,14 +219,12 @@ def record_rework_in_session(session, ticket_id, payload, *, department_scope, a
             raise DomainError('qc_rework_request_conflict', '此提交标识已用于其他返修登记', status_code=409)
         return {'id': previous.id}
     require_confirmed(plan)
-    if payload.action == 'return':
-        require_product_unfrozen(session, session.get(DepartmentWorkOrder, inspection.work_order_id))
     ensure_rework_sequence(session, ticket_id, payload.action)
     if payload.action == 'receive':
         require_receivable(find_handoff(session, 'repair_case_id', ticket_id))
     validate_rework_quantity(session, ticket_id, inspection.rework_quantity, payload, values['quantity'])
     if payload.action == 'return' and department_scope == 'outsource':
-        require_rework_vendor_return(session, ticket_id, values['quantity'])
+        require_rework_vendor_return(session, ticket_id, values['quantity'], cleanup=requires_warehouse_cleanup(session, session.get(DepartmentWorkOrder, inspection.work_order_id)))
     if payload.worker_id is not None:
         values['worker_name'] = active_name(session, 'worker', payload.worker_id)
     event = QcReworkEvent(ticket_id=ticket_id, actor_user_id=actor_user_id, request_id=payload.request_id, **values)

@@ -49,6 +49,14 @@ def batch_history(session, root_ids):
         DepartmentHandoffTicket.warehouse_pick_id.in_({r.source_pick_id for _, _, r in records}),
         DepartmentHandoffTicket.rework_event_id.in_({r.source_return_id for _, _, r in records} | {e.id for _, e in reworks if e is not None}),
         DepartmentHandoffTicket.repair_case_id.in_({c.id for c, _ in reworks})))))
+    stock_cases = {d.repair_case_id: d for d in documents if d.payload.get('completion_transfer') and d.repair_case_id is not None}
+    return_docs = {d.rework_event_id: d for d in documents if d.payload.get('completion_transfer') and d.rework_event_id is not None}
+    for case, event in reworks:
+        if event is not None and event.id in return_docs:
+            stock_cases[case.id] = return_docs[event.id]
+    stock_inspections = {case.inspection_id: stock_cases[case.id].status for case, _ in reworks if case.id in stock_cases}
+    for _, _, record in records:
+        record.stock_transfer_status = stock_inspections.get(record.id)
     by_pick = {d.warehouse_pick_id: handoff_number(d.id) for d in documents}
     by_return = {d.rework_event_id: handoff_number(d.id) for d in documents}
     by_case = {d.repair_case_id: handoff_number(d.id) for d in documents}
@@ -98,6 +106,9 @@ def repair_event(event, round_number, department, users):
 
 
 def batch_status(record, events):
+    stock_status = getattr(record, 'stock_transfer_status', None)
+    if stock_status:
+        return 'stocked' if stock_status == 'received' else 'awaiting_stock'
     if not record.rework_quantity:
         return 'finished'
     actions = {event.action for event in events}
@@ -118,7 +129,7 @@ def build_batches(root_ids, records, reworks, labels, users, departments):
         if root_id not in batches:
             row = event['inspection']
             batches[root_id] = {'id': root_id, 'source_ref': row['source_ref'],
-                'order_no': row['order_no'], 'product': row['product'], 'material': row['material'],
+                'version_value': row['version_value'], 'plan_no': row['plan_no'], 'product': row['product'], 'material': row['material'],
                 'quantity': row['quantity'], 'events': []}
         batch = batches[root_id]
         batch['events'].append(event)

@@ -7,43 +7,68 @@ from sqlalchemy import case, func, or_, select
 from modules.errors import DomainError
 from modules.planning.current_records import select_current
 from modules.planning.handoff_documents import create_movement_handoff_in_session
+from modules.planning.material_search import matching_material_orders
 from modules.planning.persistence import (
+    DepartmentHandoffTicket,
     DepartmentWorkOrder,
     DepartmentWorkOrderMovement,
     ProductionPlan,
     QcInspection,
+    QcReceipt,
 )
+from modules.planning.qc_workflow import serialize_receipts
 from modules.planning.snapshots import order_department_filter
 from modules.planning.work_orders import serialize_work_orders
 
 
-def list_qc_materials(page, page_size, *, department_scope):
+def list_qc_materials(page, page_size, *, department_scope, quality_status=None, keyword="", plan_no=""):
     if department_scope not in {None, 'qc'}:
         raise DomainError('qc_material_access_denied', '只能查看所属部门物料', status_code=403)
     order = DepartmentWorkOrder
     movement = DepartmentWorkOrderMovement
     inspected = select_current(QcInspection.work_order_id, func.sum(QcInspection.good_quantity).label('good'),
-        func.sum(QcInspection.scrap_quantity).label('scrap')).group_by(QcInspection.work_order_id).subquery()
+        func.sum(QcInspection.scrap_quantity).label('scrap'),
+        func.sum(QcInspection.good_quantity + QcInspection.scrap_quantity + QcInspection.rework_quantity
+                 + QcInspection.lost_quantity).label('total')).group_by(QcInspection.work_order_id).subquery()
+    received = select_current(QcReceipt.work_order_id, func.sum(QcReceipt.quantity).label('total')).group_by(
+        QcReceipt.work_order_id).subquery()
     issued = select_current(movement.work_order_id,
         func.sum(case((movement.quality_status == 'good', movement.quantity), else_=0)).label('good'),
         func.sum(case((movement.quality_status == 'scrap', movement.quantity), else_=0)).label('scrap')
         ).where(movement.direction == 'issue').group_by(movement.work_order_id).subquery()
-    good = inspected.c.good - func.coalesce(issued.c.good, 0)
-    scrap = inspected.c.scrap - func.coalesce(issued.c.scrap, 0)
+    good = func.coalesce(inspected.c.good, 0) - func.coalesce(issued.c.good, 0)
+    scrap = func.coalesce(inspected.c.scrap, 0) - func.coalesce(issued.c.scrap, 0)
+    pending = func.coalesce(received.c.total, 0) > func.coalesce(inspected.c.total, 0)
+    if quality_status not in {None, 'good', 'scrap'}:
+        raise DomainError('qc_material_quality', '无效的物料类型')
     statement = select(order, ProductionPlan, good, scrap).select_from(order).join(
         ProductionPlan, ProductionPlan.id == order.production_plan_id
-    ).join(inspected, inspected.c.work_order_id == order.id).outerjoin(
+    ).outerjoin(inspected, inspected.c.work_order_id == order.id).outerjoin(
+        received, received.c.work_order_id == order.id).outerjoin(
         issued, issued.c.work_order_id == order.id
     ).where(ProductionPlan.confirmed_at.is_not(None), ProductionPlan.status != 'draft',
-            order_department_filter('qc'), or_(good > 0, scrap > 0))
+            order_department_filter('qc'), or_(good > 0, scrap > 0, pending))
+    if keyword.strip() or plan_no.strip():
+        statement = statement.where(order.id.in_(matching_material_orders(keyword, plan_no)))
+    if quality_status is not None:
+        statement = statement.where(or_(good > 0, pending) if quality_status == 'good' else scrap > 0)
     with SessionLocal() as session:
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
         rows = session.execute(statement.order_by(order.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
         work_orders = serialize_work_orders(session, [(row[0], row[1]) for row in rows],
                                             include_components=False, include_assignments=False)
+        receipts_by_order = {}
+        if quality_status != 'scrap':
+            receipts = session.execute(select_current(QcReceipt, DepartmentHandoffTicket, ProductionPlan).join(
+                DepartmentHandoffTicket, DepartmentHandoffTicket.id == QcReceipt.handoff_id).join(
+                DepartmentWorkOrder, DepartmentWorkOrder.id == QcReceipt.work_order_id).join(
+                ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(
+                QcReceipt.work_order_id.in_([row[0].id for row in rows])).order_by(QcReceipt.id)).all()
+            for receipt in serialize_receipts(session, receipts):
+                receipts_by_order.setdefault(receipt['work_order_id'], []).append(receipt)
         return [{'order': work_order, 'available_good': str(max(int(row[2]), 0)),
-                 'available_scrap': str(max(int(row[3]), 0))}
+                 'available_scrap': str(max(int(row[3]), 0)), 'receipts': receipts_by_order.get(row[0].id, [])}
                 for row, work_order in zip(rows, work_orders, strict=True)], total
 
 

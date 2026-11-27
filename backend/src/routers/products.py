@@ -9,7 +9,7 @@ from application.engineering import (
     update_product_process_flow,
 )
 from authorization import require_any_permission
-from domain.permissions import PRODUCT_ADD, PRODUCT_EDIT, PRODUCT_VIEW
+from domain.permissions import PLAN_VIEW, PRODUCT_ADD, PRODUCT_EDIT, PRODUCT_VIEW
 from fastapi import APIRouter, Depends, Query, status
 from modules.engineering.api import create_product, list_product_versions, list_products
 from schemas.engineering import (
@@ -22,10 +22,12 @@ from schemas.engineering import (
     UpdateProductPayload,
 )
 
-ProductViewer = Annotated[dict, Depends(require_any_permission(PRODUCT_VIEW))]
+ProductViewer = Annotated[dict, Depends(require_any_permission(PRODUCT_VIEW, PLAN_VIEW))]
 ProductCreator = Annotated[dict, Depends(require_any_permission(PRODUCT_ADD, csrf=True))]
 ProductEditor = Annotated[dict, Depends(require_any_permission(PRODUCT_EDIT, csrf=True))]
 
+
+OrderProductReader = Annotated[dict, Depends(require_any_permission(PRODUCT_VIEW, PLAN_VIEW, 'order:view'))]
 
 router = APIRouter(prefix="/products", tags=["engineering-products"])
 
@@ -36,7 +38,7 @@ def product_list(
     page_size: int = Query(default=50, gt=0, le=200),
     keyword: str | None = Query(default=None, max_length=200),
     customer_id: int | None = Query(default=None, gt=0),
-    *, _user: ProductViewer,
+    *, _user: OrderProductReader,
 ):
     data, total = list_products(page, page_size, keyword, customer_id)
     return {"data": data, "total": total}
@@ -54,7 +56,7 @@ def product_detail(
 @router.get("/{product_id}/versions", response_model=ProductVersionsEnvelope)
 def product_versions(
     product_id: int,
-    *, _user: ProductViewer,
+    *, _user: OrderProductReader,
 ):
     return {"data": list_product_versions(product_id)}
 
@@ -64,10 +66,10 @@ def product_version_create(
     product_id: int,
     expected_revision: int = Query(gt=0),
     version_value: str = Query(min_length=1, max_length=100),
-    source_version: int | None = Query(default=None, gt=0),
+    version: int | None = Query(default=None, gt=0),
     *, _user: ProductEditor,
 ):
-    return {"data": create_product_version(product_id, expected_revision, version_value, source_version)}
+    return {"data": create_product_version(product_id, expected_revision, version_value, version)}
 
 
 @router.post(

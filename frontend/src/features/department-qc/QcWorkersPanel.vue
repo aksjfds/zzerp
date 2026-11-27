@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { service, getApiErrorDetail } from '@/api/request'
 import { useAuthStore } from '@/stores/auth'
@@ -31,17 +32,21 @@ onMounted(refresh)
 onBeforeUnmount(() => { active = false })
 </script>
 <template>
-  <section class="qc-workers">
-    <header><h2>QC工人管理</h2><div><ElButton :loading="loading" @click="refresh">刷新</ElButton><ElButton v-if="writable" type="primary" @click="edit()">新增工人</ElButton></div></header>
+  <DataTableCard class="qc-workers">
+<template #title>QC工人管理</template>
+<template #actions><ElButton :loading="loading" @click="refresh">刷新</ElButton>
+<ElButton v-if="writable" type="primary" @click="edit()">新增工人</ElButton></template>
+
     <ElAlert v-if="error" :title="error" type="error" :closable="false" />
     <ElTable :data="rows" v-loading="loading" row-key="id"><ElTableColumn prop="name" label="工人" /><ElTableColumn label="状态"><template #default="{ row }"><ElTag :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</ElTag></template></ElTableColumn><ElTableColumn v-if="writable" label="操作"><template #default="{ row }"><ElButton link type="primary" @click="edit(row)">编辑</ElButton></template></ElTableColumn></ElTable>
     <ElDialog :model-value="!!editing" title="工人资料" width="min(420px, 94vw)" align-center :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @close="editing = undefined">
       <ElAlert v-if="error" :title="error" type="error" :closable="false" />
       <ElForm label-position="top" :disabled="saving" @submit.prevent="save"><ElFormItem label="姓名" required><ElInput v-model="name" maxlength="100" /></ElFormItem><ElFormItem label="状态"><ElSwitch v-model="enabled" active-text="启用" inactive-text="停用" /></ElFormItem><ElButton type="primary" native-type="submit" :loading="saving">保存</ElButton></ElForm>
     </ElDialog>
-  </section>
+
+</DataTableCard>
 </template>
 <style scoped>
-.qc-workers { padding: 24px; border: 1px solid var(--erp-border); border-radius: 12px; background: var(--erp-surface); }
-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; } h2 { margin: 0; font-size: 20px; }
+
+ h2 { margin: 0; font-size: 20px; }
 </style>

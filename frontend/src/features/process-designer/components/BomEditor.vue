@@ -91,7 +91,7 @@ function fieldError(index: number, field: 'part_name' | 'part_no' | 'pcs') {
         >保存 BOM</ElButton>
       </div>
     </div>
-    <ElTable v-table-column-widths="'engineering.bom-editor'" :data="modelValue" table-layout="auto" :empty-text="readonly ? '当前外观版本暂无 BOM 明细' : '请新增至少一条 BOM 明细'">
+    <ElTable v-table-column-widths="'engineering.bom-editor'" :data="modelValue" table-layout="auto" :empty-text="readonly ? '当前版本暂无 BOM 明细' : '请新增至少一条 BOM 明细'">
       <ElTableColumn type="index" label="#" width="54" />
       <ElTableColumn label="配件名称" min-width="170">
         <template #default="{ row, $index }">

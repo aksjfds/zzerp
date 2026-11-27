@@ -11,39 +11,83 @@ class PlanningModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class PlanStockSelection(PlanningModel):
-    lot_id: int = Field(strict=True, gt=0, le=9007199254740991)
-    quantity: int = Field(strict=True, gt=0, le=9007199254740991)
+
+
+class PreparationPartCreate(PlanningModel):
+    part_node_id: str = Field(min_length=1, max_length=100)
+    first_department_node_id: str = Field(min_length=1, max_length=100)
+    plan_quantity: int = Field(strict=True, gt=0, le=2147483647)
+
+
+class PreparationPartResponse(PreparationPartCreate):
+    completed_quantity: int = 0
+    part_no: str
+    part_name: str
+    first_department_name: str
+    first_department_code: str
+
+
+class PreparationFirstDepartment(PlanningModel):
+    id: str
+    name: str
+    code: str
+
+
+class PreparationPartChoice(PlanningModel):
+    part_node_id: str
+    part_no: str
+    part_name: str
+    first_departments: list[PreparationFirstDepartment]
+
+
+class PreparationPartsEnvelope(PlanningModel):
+    data: list[PreparationPartChoice]
 
 
 class ProductionPlanItemCreate(PlanningModel):
-    stock_lots: list[PlanStockSelection] = Field(default_factory=list, max_length=100)
-    finished_stock_quantity: int = Field(default=0, strict=True, ge=0, le=2147483647)
-    source_version: int | None = Field(default=None, gt=0)
+    preparation_parts: list[PreparationPartCreate] = Field(default_factory=list)
+    version: int | None = Field(default=None, gt=0)
     order_quantity: int = Field(strict=True, gt=0, le=2147483647)
     product_id: int = Field(gt=0)
-    production_quantity: int = Field(strict=True, ge=0, le=2147483647)
+    plan_quantity: int = Field(strict=True, gt=0, le=2147483647)
 
 
-    @model_validator(mode='after')
-    def stock_and_production(self):
-        if self.finished_stock_quantity > self.order_quantity:
-            raise ValueError('库存抵扣数量不能超过订单数量')
-        if self.production_quantity == 0 and self.finished_stock_quantity != self.order_quantity:
-            raise ValueError('仅成品库存足额抵扣订单时，生产数量可以为零')
-        return self
 
 
 class ProductionPlanCreate(PlanningModel):
-    customer_id: int = Field(gt=0)
-    order_no: str = Field(min_length=1, max_length=200)
-    order_date: date
-    delivery_date: date
+    preparation_type: Literal['finished', 'parts'] | None = None
+    kind: Literal['order', 'stock']
+    customer_order_id: int | None = Field(default=None, gt=0)
+    customer_id: int | None = Field(default=None, gt=0)
+    plan_no: str = Field(default='', max_length=200)
+    order_date: date | None = None
+    delivery_date: date | None = None
     items: list[ProductionPlanItemCreate] = Field(min_length=1)
 
     @model_validator(mode="after")
     def unique_products(self):
-        if self.delivery_date < self.order_date:
+        if self.kind == 'stock' and self.preparation_type is None:
+            raise ValueError('请选择生产成品或配件备料')
+        if self.kind == 'order' and self.preparation_type is not None:
+            raise ValueError('客户订单生产计划不设置备料类型')
+        for item in self.items:
+            if self.preparation_type == 'parts':
+                if not item.preparation_parts or len({part.part_node_id for part in item.preparation_parts}) != len(item.preparation_parts):
+                    raise ValueError('请选择不重复的备料配件')
+                if sum(part.plan_quantity for part in item.preparation_parts) != item.plan_quantity:
+                    raise ValueError('配件备料的计划数应等于所选配件件数合计')
+            elif item.preparation_parts:
+                raise ValueError('仅配件备料可以选择配件及首步')
+        if (self.kind == 'order') != (self.customer_order_id is not None):
+            raise ValueError('生产计划必须选择客户订单，备料计划不关联客户订单')
+        if self.kind == 'stock' and self.customer_id is not None:
+            raise ValueError('跨客户备料计划不指定客户')
+        if self.kind == 'stock':
+            if self.order_date is not None or self.delivery_date is not None:
+                raise ValueError('备料计划不设置计划日期和交货日期')
+        elif self.order_date is None or self.delivery_date is None:
+            raise ValueError('生产计划必须填写下单日期和交货日期')
+        elif self.delivery_date < self.order_date:
             raise ValueError("交货日期不能早于下单日期")
         if len({item.product_id for item in self.items}) != len(self.items):
             raise ValueError("同一计划不能重复选择产品")
@@ -51,20 +95,27 @@ class ProductionPlanCreate(PlanningModel):
 
 
 class ProductionPlanUpdate(ProductionPlanCreate):
+    plan_no: str = Field(min_length=1, max_length=200)
     expected_revision: int = Field(gt=0)
 
 
 class ProductionPlanItemResponse(ProductionPlanItemCreate):
+    preparation_parts: list[PreparationPartResponse]
     freeze_note: str | None
     completed_quantity: str
-    source_version: int
-    source_version_value: str
+    version: int
+    version_value: str
     customer_code: str
     product_name: str
     factory_code: str
 
 
 class ProductionPlanResponse(ProductionPlanCreate):
+    can_edit: bool
+    can_delete: bool
+    plan_no: str = Field(min_length=1, max_length=200)
+    order_no: str | None
+    can_unconfirm: bool
     items: list[ProductionPlanItemResponse]
     id: int
     customer_name: str
@@ -92,6 +143,17 @@ class ProductionPlanListEnvelope(PlanningModel):
     total: int
 
 
+class OrderPlanLink(PlanningModel):
+    customer_order_id: int
+    product_id: int
+    plan_id: int
+    plan_no: str
+
+
+class OrderPlanLinksEnvelope(PlanningModel):
+    data: list[OrderPlanLink]
+
+
 class WorkOrderComponent(PlanningModel):
     upstream_departments: list[str]
     material_node_id: str
@@ -111,6 +173,16 @@ class WorkOrderScheduleResponse(PlanningModel):
     id: int
     scheduled_date: date | None
     schedule_revision: int
+
+
+class ProductScheduleItem(PlanningModel):
+    id: int = Field(strict=True, gt=0)
+    scheduled_date: date | None
+    expected_revision: int = Field(strict=True, gt=0)
+
+
+class ProductScheduleUpdate(PlanningModel):
+    items: list[ProductScheduleItem] = Field(min_length=1)
 
 
 class WorkOrderScheduleEnvelope(PlanningModel):
@@ -143,6 +215,8 @@ class GrindingAssignmentEnvelope(PlanningModel):
 
 
 class DepartmentWorkOrderResponse(PlanningModel):
+    version_value: str
+    preparation_type: Literal['finished', 'parts'] | None = None
     downstream_work_order_ids: list[int] = Field(default_factory=list)
     lost_quantity: str
     assignments: list[GrindingAssignmentResponse]
@@ -160,8 +234,8 @@ class DepartmentWorkOrderResponse(PlanningModel):
     production_plan_id: int
     material_node_id: str
     department_node_id: str
-    order_no: str
-    order_quantity: int
+    plan_no: str
+    order_quantity: int | None
     customer_name: str
     product_id: int
     factory_code: str
@@ -171,7 +245,7 @@ class DepartmentWorkOrderResponse(PlanningModel):
     department_code: str
     department_name: str
     can_receive: bool
-    task_quantity: int
+    plan_quantity: int
     received_quantity: str
     issued_quantity: str
     plan_status: Literal["draft", "confirmed", "cancelled", "completed"]
@@ -183,19 +257,24 @@ class DepartmentWorkOrderListEnvelope(PlanningModel):
     total: int
 
 
+class ProgressWorkOrder(DepartmentWorkOrderResponse):
+    schedule_following_ids: list[int] = Field(default_factory=list)
+
+
 class ProgressMaterial(PlanningModel):
-    order_quantity: int
-    task_quantity: int
+    order_quantity: int | None
+    plan_quantity: int
     material_node_id: str
     part_no: str
     part_name: str
-    work_orders: list[DepartmentWorkOrderResponse]
+    work_orders: list[ProgressWorkOrder]
 
 
 class ProgressProduct(PlanningModel):
+    preparation_type: Literal['finished', 'parts'] | None = None
     completed_quantity: str
-    order_quantity: int
-    task_quantity: int
+    order_quantity: int | None
+    plan_quantity: int
     product_id: int
     factory_code: str
     product_name: str
@@ -204,7 +283,7 @@ class ProgressProduct(PlanningModel):
 
 class ProgressPlan(PlanningModel):
     production_plan_id: int
-    order_no: str
+    plan_no: str
     customer_name: str
     products: list[ProgressProduct]
 
@@ -230,11 +309,13 @@ class DepartmentMovementCreate(PlanningModel):
     receipt_source: Literal["ticket", "warehouse"] | None = None
     ticket_id: int | None = Field(default=None, gt=0)
     warehouse_pick_id: int | None = Field(default=None, gt=0)
+    output_material_node_id: str | None = Field(default=None, min_length=1, max_length=100)
     input_material_node_id: str | None = Field(default=None, min_length=1, max_length=100)
     target_work_order_id: int | None = Field(default=None, gt=0)
 
 
 class DepartmentMovementResponse(DepartmentMovementCreate):
+    version_value: str
     assignment_worker_name: str
     assignment_process_name: str
     is_finished: bool
@@ -280,6 +361,8 @@ class HandoffOptionsResponse(PlanningModel):
 
 
 class HandoffTicketResponse(PlanningModel):
+    frozen_product: bool = False
+    version_value: str = ""
     source_record_id: int | None
     revision: int
     status: Literal['pending', 'confirmed', 'received', 'cancelled', 'revoked']
@@ -290,13 +373,14 @@ class HandoffTicketResponse(PlanningModel):
     outsource_pending_return: bool
     document_type: Literal['normal', 'piecework']
     worker_name: str
-    kind: Literal["normal", "rework", "return", "warehouse", "frozen", "scrap", "terminal"]
-    action: Literal["none", "receive", "inspect", "rework_receive", "rework_return", "outsource", "confirm", "frozen_receive", "qc_receive"]
+    kind: Literal["normal", "rework", "return", "warehouse", "frozen", "component", "scrap", "terminal", "sales"]
+    action: Literal["none", "receive", "inspect", "rework_receive", "rework_return", "outsource", "confirm", "frozen_receive", "qc_receive", "cleanup_receive"]
     receipt_id: int | None
     can_receive: bool
     id: int
     ticket_no: str
-    order_no: str
+    order_no: str | None = None
+    plan_no: str
     factory_code: str
     product_name: str
     material_no: str
@@ -327,7 +411,7 @@ class DepartmentMovementListEnvelope(PlanningModel):
 
 class DepartmentLedgerMovement(DepartmentMovementResponse):
     kind: Literal['movement'] = 'movement'
-    order_no: str
+    plan_no: str
     factory_code: str
     product_name: str
     department_name: str
@@ -344,23 +428,22 @@ class SnapshotBomItemResponse(PlanningModel):
 
 class PlanProductSnapshotResponse(PlanningModel):
     product_id: int
-    source_version: int
-    source_version_value: str
+    version: int
+    version_value: str
     product_name: str
     factory_code: str
     customer_code: str
     bom_items: list[SnapshotBomItemResponse]
     process_flow: ProcessFlowPayload
-    department_sequences: dict[str, int]
 
 
 class PlanProductSnapshotEnvelope(PlanningModel):
     data: PlanProductSnapshotResponse
 
 
-class ReportOrderChoice(PlanningModel):
+class ReportPlanChoice(PlanningModel):
     value: str
 
 
-class ReportOrderChoicesEnvelope(PlanningModel):
-    data: list[ReportOrderChoice]
+class ReportPlanChoicesEnvelope(PlanningModel):
+    data: list[ReportPlanChoice]

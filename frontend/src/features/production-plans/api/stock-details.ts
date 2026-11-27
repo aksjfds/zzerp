@@ -10,7 +10,6 @@ export type PlanStockDetails = {
       lot_id: number
       arrival_date: string
       reserved_quantity: number
-      shipped_quantity: number
       locked_quantity: number
       released_quantity: number
     }[]

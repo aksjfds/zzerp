@@ -5,7 +5,7 @@ export type OutsourceDispatch = OutsourceReturn & {
   process: 'etching' | 'plating'; vendor: string; returned_quantity: string; returns: OutsourceReturn[]
 }
 export type OutsourceReceipt = {
-  id: number; order_no: string; product: string; material: string; plan_status: string
+  id: number; plan_no: string; product: string; material: string; plan_status: string
   quantity: string; dispatched_quantity: string; created_at: string; dispatches: OutsourceDispatch[]
 }
 export type OutsourceInput = { quantity: number; note: string; request_id: string }
@@ -24,7 +24,7 @@ export async function returnOutsource(id: number, input: OutsourceInput) {
 export type OriginalVendor = { process: 'etching' | 'plating'; vendor: string }
 export type OutsourceRework = {
   ticket_id: number; quantity: string; dispatched_quantity: string; returned_quantity: string
-  vendors: OriginalVendor[]; product: string; material: string; order_no: string; plan_status: string
+  vendors: OriginalVendor[]; product: string; material: string; plan_no: string; plan_status: string
   dispatches: OutsourceDispatch[]
 }
 export async function queryOutsourceRework(ticketId: number) {

@@ -1,5 +1,5 @@
 import { service } from '@/api/request'
-import type { DepartmentMovementInput, HandoffTicket } from './plans'
+import type { DepartmentMovementInput, HandoffTicket, MaterialHistoryFilters } from './plans'
 
 export async function createHandoff(orderId: number, payload: DepartmentMovementInput) {
   return (await service.post<{ data: { id: number; ticket_no: string } }>(
@@ -11,9 +11,9 @@ export type HandoffFeedEntry = HandoffTicket & {
   issued_actor: string; issued_at: string | null; issue_note: string
   receipt_actor: string | null; receipt_at: string | null; receipt_note: string | null
 }
-export async function queryHandoffFeed(page: number, history: boolean, departmentCode?: string) {
+export async function queryHandoffFeed(page: number, history: boolean, departmentCode?: string, filters: MaterialHistoryFilters = {}) {
   return (await service.get<{ data: HandoffFeedEntry[]; total: number }>('/production-plans/handoff-feed', {
-    params: { page, history, department_code: departmentCode },
+    params: { page, history, department_code: departmentCode, ...filters },
   })).data
 }
 export async function actOnHandoff(row: HandoffTicket, action: 'confirm' | 'cancel') {

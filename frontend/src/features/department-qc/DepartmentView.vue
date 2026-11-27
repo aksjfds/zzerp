@@ -1,35 +1,37 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import {
-  DepartmentLedgerPanel, DepartmentWorkOrdersPanel, HandoffTicketsPanel, ProductionDepartmentWorkspace,
+  DepartmentTodoPanel, DepartmentStockPanel, DepartmentLedgerPanel, DepartmentWorkOrdersPanel, HandoffTicketsPanel, ProductionDepartmentWorkspace,
   QualityPanel, departmentWorkOrderQuery,
 } from '@/features/production-plans'
 import QcMaterialsPanel from './QcMaterialsPanel.vue'
 import { useRoute } from 'vue-router'
 import QcWorkerWorkloadPanel from './QcWorkerWorkloadPanel.vue'
 import QcWorkersPanel from './QcWorkersPanel.vue'
-import QcAssignmentsPanel from './QcAssignmentsPanel.vue'
 
+const todos = ref<InstanceType<typeof DepartmentTodoPanel>>()
+const stock = ref<InstanceType<typeof DepartmentStockPanel>>()
+async function navigateTodo(name: string) { tab.value = name; await nextTick(); changed('handoffs') }
 const route = useRoute()
 const catalog = computed(() => route.query.view === 'catalog')
 const workers = computed(() => route.query.view === 'workers')
 const queryOrders = departmentWorkOrderQuery('qc')
 const tab = ref('orders')
-const qualityVisible = ref(false)
 const historyRevision = ref(0)
 const handoffs = ref<InstanceType<typeof HandoffTicketsPanel>>()
 const materials = ref<InstanceType<typeof QcMaterialsPanel>>()
+const scrapMaterials = ref<InstanceType<typeof QcMaterialsPanel>>()
 const orders = ref<InstanceType<typeof DepartmentWorkOrdersPanel>>()
 const ledger = ref<InstanceType<typeof DepartmentLedgerPanel>>()
-const assignments = ref<InstanceType<typeof QcAssignmentsPanel>>()
 
-function changed(origin: 'handoffs' | 'materials' | 'ledger' | 'assignments') {
+function changed(origin: 'handoffs' | 'materials' | 'ledger' | 'scrap') {
   historyRevision.value += 1
+  todos.value?.refresh()
   if (origin !== 'handoffs') void handoffs.value?.refresh()
   if (origin !== 'materials') materials.value?.refresh()
+  if (origin !== 'scrap') scrapMaterials.value?.refresh()
   if (origin !== 'ledger') void ledger.value?.refresh()
   void orders.value?.refresh()
-  if (origin !== 'assignments') void assignments.value?.refresh()
 }
 </script>
 
@@ -37,30 +39,31 @@ function changed(origin: 'handoffs' | 'materials' | 'ledger' | 'assignments') {
   <ProductionDepartmentWorkspace code="qc" :query-orders="queryOrders" standalone :page-title="catalog ? '工人管理' : workers ? '工人工作情况' : undefined">
     <QcWorkersPanel v-if="catalog" />
     <QcWorkerWorkloadPanel v-else-if="workers" />
-    <ElTabs v-else v-model="tab" class="qc-tabs">
+    <template v-else>
+    <DepartmentTodoPanel ref="todos" @navigate="navigateTodo" />
+    <ElTabs v-model="tab" class="qc-tabs" @tab-change="todos?.refresh(); tab === 'stock' && stock?.refresh()">
       <ElTabPane label="生产安排" name="orders">
         <DepartmentWorkOrdersPanel ref="orders" department-code="qc" :query-orders="queryOrders"
           requires-inspection hide-handoffs readonly-operations />
       </ElTabPane>
       <ElTabPane label="物料交接" name="handoffs">
         <div class="qc-handoffs">
-          <div class="quality-actions"><ElButton @click="qualityVisible = true">质检记录</ElButton></div>
           <HandoffTicketsPanel ref="handoffs" department-code="qc" @changed="changed('handoffs')" />
         </div>
       </ElTabPane>
       <ElTabPane label="在部物料" name="materials" lazy>
         <div class="qc-materials">
-          <QcAssignmentsPanel ref="assignments" @changed="changed('assignments')" />
           <QcMaterialsPanel ref="materials" @changed="changed('materials')" />
+          <QcMaterialsPanel ref="scrapMaterials" scrap @changed="changed('scrap')" />
         </div>
       </ElTabPane>
+      <ElTabPane label="仓库库存" name="stock" lazy><DepartmentStockPanel ref="stock" @changed="todos?.refresh()" /></ElTabPane>
+      <ElTabPane label="质检记录" name="quality" lazy><QualityPanel v-if="tab === 'quality'" :key="historyRevision" /></ElTabPane>
       <ElTabPane label="部门流水" name="ledger" lazy>
         <DepartmentLedgerPanel ref="ledger" department-code="qc" :active="tab === 'ledger'" @changed="changed('ledger')" />
       </ElTabPane>
     </ElTabs>
-    <ElDialog v-model="qualityVisible" title="质检记录" width="min(1100px, 96vw)" align-center destroy-on-close>
-      <QualityPanel v-if="qualityVisible" :key="historyRevision" />
-    </ElDialog>
+    </template>
   </ProductionDepartmentWorkspace>
 </template>
 
@@ -70,6 +73,5 @@ function changed(origin: 'handoffs' | 'materials' | 'ledger' | 'assignments') {
 .qc-tabs :deep(.el-tabs__item) { height: 56px; }
 .qc-tabs :deep(.el-tabs__nav-wrap::after) { display: none; }
 .qc-handoffs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
-.quality-actions { display: flex; justify-content: flex-end; }
 .qc-materials { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
 </style>

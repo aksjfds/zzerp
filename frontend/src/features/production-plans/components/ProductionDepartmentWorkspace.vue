@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { queryProductionDepartments, type ProductionDepartment } from '@/features/production-departments'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
@@ -8,6 +8,9 @@ import DepartmentWorkOrdersPanel from './DepartmentWorkOrdersPanel.vue'
 import DepartmentLedgerPanel from './DepartmentLedgerPanel.vue'
 import HandoffTicketsPanel from './HandoffTicketsPanel.vue'
 import DepartmentMaterialsPanel from './DepartmentMaterialsPanel.vue'
+import { useAuthStore } from '@/stores/auth'
+import DepartmentTodoPanel from './DepartmentTodoPanel.vue'
+import DepartmentStockPanel from './DepartmentStockPanel.vue'
 import type { queryDepartmentWorkOrders } from '../api/plans'
 
 const props = defineProps<{
@@ -17,6 +20,9 @@ const props = defineProps<{
   standalone?: boolean
   separateHandoffs?: boolean
 }>()
+const auth = useAuthStore()
+const todos = ref<InstanceType<typeof DepartmentTodoPanel>>()
+const stock = ref<InstanceType<typeof DepartmentStockPanel>>()
 const department = ref<ProductionDepartment>()
 const orders = ref<InstanceType<typeof DepartmentWorkOrdersPanel>>()
 const handoffs = ref<InstanceType<typeof HandoffTicketsPanel>>()
@@ -44,8 +50,11 @@ async function load() {
     if (active && current === revision) loading.value = false
   }
 }
-function refreshOrders() { void orders.value?.refresh(); void materials.value?.refresh() }
+function refreshOrders() { void orders.value?.refresh(); void materials.value?.refresh(); todos.value?.refresh() }
+async function navigateTodo(name: string) { tab.value = name; await nextTick(); refreshSelectedTab(name) }
 function refreshSelectedTab(name: string | number) {
+  todos.value?.refresh()
+  if (name === 'stock') void stock.value?.refresh()
   if (name === 'handoffs') void handoffs.value?.refresh()
   else if (name === 'materials') void materials.value?.refresh()
   else if (name === 'orders') void orders.value?.refresh()
@@ -56,12 +65,11 @@ onBeforeUnmount(() => { active = false; revision += 1 })
 
 <template>
   <main class="department-page">
-    <PageHeader section-name="生产执行" :page-title="title">
-      <template #actions><ElButton :loading="loading" @click="load">刷新部门资料</ElButton></template>
-    </PageHeader>
+    <PageHeader section-name="生产执行" :page-title="title" />
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     <ElAlert v-if="!department && !loading && !error" type="error" title="生产部门不存在" :closable="false" show-icon />
     <template v-if="department">
+      <DepartmentTodoPanel v-if="!standalone && auth.user?.department_code === code" ref="todos" @navigate="navigateTodo" @changed="refreshOrders" />
       <slot v-if="standalone" />
       <section v-else class="department-execution" v-loading="loading">
         <ElTabs v-model="tab" class="workspace-tabs" @tab-change="refreshSelectedTab">
@@ -74,11 +82,12 @@ onBeforeUnmount(() => { active = false; revision += 1 })
             <slot name="handoffs" :revision="operationRevision" :refresh-orders="refreshOrders" />
           </ElTabPane>
           <ElTabPane v-if="splitMaterials" label="在部物料" name="materials" lazy>
-            <DepartmentMaterialsPanel ref="materials" :key="operationRevision" :department-code="code" @changed="handoffs?.refresh(); orders?.refresh()" />
+            <DepartmentMaterialsPanel ref="materials" :key="operationRevision" :department-code="code" @changed="handoffs?.refresh(); orders?.refresh(); todos?.refresh()" />
           </ElTabPane>
+          <ElTabPane v-if="auth.user?.department_code === code" label="仓库库存" name="stock" lazy><DepartmentStockPanel ref="stock" @changed="todos?.refresh()" /></ElTabPane>
           <slot name="tabs" :tab="tab" :revision="operationRevision" :refresh-orders="refreshOrders" />
           <ElTabPane label="部门流水" name="ledger" lazy :disabled="loading || !!error">
-            <DepartmentLedgerPanel v-if="!error" :department-code="code" :active="tab === 'ledger'" @changed="operationRevision++" />
+            <DepartmentLedgerPanel v-if="!error" :department-code="code" :active="tab === 'ledger'" @changed="operationRevision++; todos?.refresh(); stock?.refresh()" />
           </ElTabPane>
         </ElTabs>
       </section>

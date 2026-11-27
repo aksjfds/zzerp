@@ -42,7 +42,7 @@ def pending_transfers(page, page_size, *, department_scope):
         statement = select_current(issue, DepartmentWorkOrder, ProductionPlan).select_from(issue).join(
             DepartmentWorkOrder, DepartmentWorkOrder.id == issue.work_order_id).join(
             ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(
-            issue.frozen_step.is_not(None), ~received)
+            issue.freeze_to_warehouse.is_(True), ~received)
         total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
         rows = session.execute(statement.order_by(issue.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
         keys = {item_key(order) for _, order, _ in rows}
@@ -51,11 +51,12 @@ def pending_transfers(page, page_size, *, department_scope):
         numbers = dict(session.execute(select_current(DepartmentHandoffTicket.issue_movement_id, DepartmentHandoffTicket.id)
             .where(DepartmentHandoffTicket.issue_movement_id.in_({movement.id for movement, _, _ in rows}))).all())
         return [{
-            'id': movement.id, 'ticket_no': handoff_number(numbers[movement.id]), 'order_no': plan.order_no,
+            'id': movement.id, 'ticket_no': handoff_number(numbers[movement.id]), 'plan_no': plan.plan_no,
             'product': f'{items[item_key(order)].factory_code} · {items[item_key(order)].product_name}',
-            'material': contexts[item_key(order)]['materials'][order.material_node_id],
-            'source_department': names[movement.source_department_code or contexts[item_key(order)]['departments'][order.department_node_id]],
-            'completed_step': movement.frozen_step, 'processing_status': movement.processing_status,
+            'material': contexts[item_key(order)]['materials'][movement.output_material_node_id or order.material_node_id],
+            'source_department': names[movement.source_department_code or contexts[item_key(order)]['departments'][order.department_node_id]]
+                + ('QC' if contexts[item_key(order)]['departments'][order.department_node_id] == 'qc' else ''),
+            'processing_status': movement.processing_status,
             'quantity': movement.quantity, 'created_at': business_iso(movement.created_at), 'note': movement.note,
         } for movement, order, plan in rows], total
 
@@ -65,7 +66,7 @@ def receive_frozen_transfer(issue_id, payload, *, department_scope, actor_user_i
     try:
         with SessionLocal.begin() as session:
             issue = session.get(DepartmentWorkOrderMovement, issue_id)
-            if issue is None or issue.frozen_step is None:
+            if issue is None or not issue.freeze_to_warehouse:
                 raise DomainError('frozen_transfer_missing', '冻结转仓单不存在', status_code=404)
             order = session.get(DepartmentWorkOrder, issue.work_order_id)
             load_plan(session, order.production_plan_id, for_update=True)
@@ -88,8 +89,9 @@ def receive_frozen_transfer(issue_id, payload, *, department_scope, actor_user_i
                 raise DomainError('partial_receipt_note_required', '到料数量少于票面数量，请填写备注', path='note')
             context, _ = order_context(session, order)
             lot = WarehouseLot(frozen_issue_id=issue.id, warehouse_order_id=order.id, product_id=order.product_id,
-                **stock_metadata(session, order, context),
-                material_key=material_stock_key(context, order.material_node_id), quantity=payload.quantity,
+                **stock_metadata(session, order, context, material_node_id=issue.output_material_node_id),
+                material_label=context['materials'][issue.output_material_node_id] if issue.output_material_node_id else '',
+                material_key=material_stock_key(context, issue.output_material_node_id or order.material_node_id), quantity=payload.quantity,
                 request_id=payload.request_id, actor_user_id=actor_user_id, note=payload.note,
                 source_department_code=issue.source_department_code or context['departments'][order.department_node_id],
                 processing_status=issue.processing_status)

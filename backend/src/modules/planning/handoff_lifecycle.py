@@ -15,6 +15,8 @@ def handoff_kind(document):
     if document.kind != 'movement':
         return {'warehouse': 'warehouse', 'rework': 'return', 'repair': 'rework'}[document.kind]
     command = document.payload['command']
+    if command.get('output_material_node_id'):
+        return 'component'
     if command.get('freeze_to_warehouse'):
         return 'frozen'
     if command.get('quality_status') == 'scrap':
@@ -62,7 +64,9 @@ def revoke_handoff(session, reference, reference_id):
 
 
 def revoke_handoff_operation(session, kind, row):
-    if kind == 'qc_receipt':
+    if kind == 'cleanup_receipt':
+        restore_receipt(session, 'id', row.cleanup_handoff_id)
+    elif kind == 'qc_receipt':
         restore_receipt(session, 'id', row.handoff_id)
     elif kind == 'movement':
         if row.direction == 'issue':

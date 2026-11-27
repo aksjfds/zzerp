@@ -54,9 +54,9 @@ async function save() {
 }
 </script>
 <template>
-  <ElDialog :class="{ 'handoff-document-dialog': !returning }" :model-value="true" :title="returning ? '回交QC' : '物料交接单'" :width="returning ? 'min(560px, 94vw)' : 'min(760px, 96vw)'" align-center :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @close="emit('close')">
+  <ElDialog :class="{ 'handoff-document-dialog': !returning }" :model-value="true" :title="returning ? (ticket.plan_status === 'completed' || ticket.frozen_product) ? '转入仓库' : '回交QC' : '物料交接单'" :width="returning ? 'min(560px, 94vw)' : 'min(760px, 96vw)'" align-center :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @close="emit('close')">
     <template v-if="returning">
-    <p>{{ ticket.order_no }} · {{ ticket.factory_code }} · {{ ticket.product_name }}</p>
+    <p>{{ ticket.plan_no }} · {{ ticket.factory_code }} · {{ ticket.product_name }}</p>
     <p>{{ ticket.material_no }} · {{ ticket.material_name }}</p>
     <p v-if="ticket.worker_name">{{ returning ? '原加工工人' : '返修工人' }}：{{ ticket.worker_name }}</p>
     <p v-if="ticket.note">备注：{{ ticket.note }}</p>
@@ -71,7 +71,7 @@ async function save() {
       <ActualReceiptSheet v-else :ticket="ticket" :quantity="quantity" v-model:note="note" :disabled="saving" @update:quantity="quantity = $event ?? 0" />
       <ElFormItem v-if="returning" label="备注"><ElInput v-model="note" type="textarea" maxlength="2000" /></ElFormItem>
       <p v-if="returning">{{ summary }}</p>
-      <ElButton v-if="returning" type="primary" native-type="submit" :loading="saving">回交QC</ElButton>
+      <ElButton v-if="returning" type="primary" native-type="submit" :loading="saving">{{ (ticket.plan_status === 'completed' || ticket.frozen_product) ? '转入仓库' : '回交QC' }}</ElButton>
     </ElForm>
     <template v-if="!returning" #footer><ElButton :disabled="saving" @click="emit('close')">关闭</ElButton><ElButton type="primary" :loading="saving" @click="save">登记到料</ElButton></template>
   </ElDialog>

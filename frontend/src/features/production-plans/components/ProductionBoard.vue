@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import DataTableCard from '@/shared/layout/DataTableCard.vue'
+import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { queryProductionDepartments, type ProductionDepartment } from '@/features/production-departments'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
-import { queryProductionProgress, queryDepartmentWorkOrders, type ProgressPlan, type ProgressProduct, type DepartmentWorkOrder, type WorkOrderSchedule } from '../api/plans'
+import { queryProductionProgress, queryDepartmentWorkOrders, type ProgressPlan, type DepartmentWorkOrder, type WorkOrderSchedule } from '../api/plans'
 import WorkOrderProgressCard from './WorkOrderProgressCard.vue'
 import ProductProgressTree from './ProductProgressTree.vue'
 import ProductionReportDialog from './ProductionReportDialog.vue'
@@ -24,7 +26,7 @@ let revealTarget = focusPlanId.value !== undefined
 const reportDialog = ref(false)
 const productionDepartments = computed(() => departments.value.filter(item => !item.is_warehouse))
 const plans = ref<ProgressPlan[]>([]), orders = ref<DepartmentWorkOrder[]>([])
-const orderNo = ref(''), product = ref(''), page = ref(1), total = ref(0), loading = ref(false), error = ref('')
+const planNo = ref(''), product = ref(''), page = ref(1), total = ref(0), loading = ref(false), error = ref('')
 const expandedProducts = ref(new Set<string>())
 function productKey(planId: number, productId: number) { return `${planId}:${productId}` }
 function productAnchor(planId: number, productId: number) { return `progress-product-${planId}-${productId}` }
@@ -33,7 +35,6 @@ function toggleProduct(planId: number, productId: number) {
   if (next.has(key)) next.delete(key); else next.add(key)
   expandedProducts.value = next
 }
-const selected = ref<{ plan: ProgressPlan; product: ProgressProduct }>()
 const ledger = ref<DepartmentWorkOrder>()
 const pageSize = computed(() => department.value ? 50 : 20)
 function applySchedule(updates: WorkOrderSchedule[]) {
@@ -46,8 +47,8 @@ function applySchedule(updates: WorkOrderSchedule[]) {
 }
 let active = true, revision = 0, departmentRevision = 0
 async function load() {
-  const current = ++revision; loading.value = true; error.value = ''; plans.value = []; orders.value = []; selected.value = undefined
-  const filters = { page: page.value, order_no: orderNo.value.trim() || undefined, product_keyword: product.value.trim() || undefined }
+  const current = ++revision; loading.value = true; error.value = ''; plans.value = []; orders.value = []
+  const filters = { page: page.value, plan_no: planNo.value.trim() || undefined, product_keyword: product.value.trim() || undefined }
   try {
     if (department.value) {
       const result = await queryDepartmentWorkOrders({ ...filters, department_code: department.value })
@@ -83,7 +84,7 @@ function search() {
 }
 function showAllOrders() {
   department.value = ''
-  orderNo.value = ''
+  planNo.value = ''
   product.value = ''
   search()
 }
@@ -108,41 +109,52 @@ onMounted(initialize)
 onBeforeUnmount(() => { active = false; revision += 1; departmentRevision += 1 })
 </script>
 <template>
-  <section class="production-board">
-    <ElForm class="query-toolbar" inline label-position="top" @submit.prevent="search">
-      <ElFormItem label="订单号"><ElInput v-model="orderNo" clearable maxlength="200" /></ElFormItem>
-      <ElFormItem label="产品"><ElInput v-model="product" clearable maxlength="200" /></ElFormItem>
-      <ElFormItem><ElButton type="primary" native-type="submit">查询</ElButton><ElButton :loading="loading" @click="initialize">刷新看板</ElButton><ElButton :disabled="loading || !departments.length" @click="reportDialog = true">导出报表</ElButton><ElButton v-if="focusPlanId" @click="showAllOrders">返回全部订单</ElButton></ElFormItem>
-    </ElForm>
-    <ElTabs v-model="department" class="department-tabs" @tab-change="search"><ElTabPane label="全部订单" name="" /><ElTabPane v-for="item in productionDepartments" :key="item.code" :label="item.name" :name="item.code" /></ElTabs>
+  <ElTabs v-model="department" class="department-tabs" @tab-change="search"><ElTabPane label="全部计划" name="" /><ElTabPane v-for="item in productionDepartments" :key="item.code" :label="item.name" :name="item.code" /></ElTabs>
+  <DataTableCard class="progress-controls">
+<template #title>生产进度</template>
+<template #actions><ElButton :loading="loading" @click="initialize">刷新</ElButton>
+<ElButton :disabled="loading || !departments.length" @click="reportDialog = true">导出报表</ElButton>
+<ElButton v-if="focusPlanId" @click="showAllOrders">返回全部计划</ElButton></template>
+
+<template #filters><SearchFilters @submit.prevent="search">
+      <ElFormItem><ElInput aria-label="计划号" v-model="planNo" clearable maxlength="200" placeholder="计划号" /></ElFormItem>
+      <ElFormItem><ElInput aria-label="产品" v-model="product" clearable maxlength="200" placeholder="产品 / 配件" /></ElFormItem>
+      <ElFormItem class="search-actions"><ElButton type="primary" native-type="submit">查询</ElButton><ElButton @click="showAllOrders">重置</ElButton></ElFormItem>
+    </SearchFilters></template>
+
     <LoadErrorAlert :message="error" :loading="loading" @retry="initialize" />
-    <div v-if="!error" v-loading="loading">
+  </DataTableCard>
+    <div v-if="!error" v-loading="loading" class="progress-content">
       <ElEmpty v-if="!loading && !(department ? orders.length : plans.length)" description="暂无生产任务" />
-      <div v-if="department" class="route-list"><WorkOrderProgressCard v-for="order in orders" :key="order.id" :order="order" department-view @ledger="ledger = $event" @scheduled="applySchedule" /></div>
-      <div v-else>
-        <section v-for="plan in plans" :key="plan.production_plan_id" class="order-group">
-          <header class="order-group-heading"><strong>{{ plan.order_no }}</strong><span>{{ plan.customer_name }}</span></header>
-          <div class="route-list"><ProductProgressTree v-for="item in plan.products" :key="item.product_id" :id="productAnchor(plan.production_plan_id, item.product_id)" :product="item" :plan-id="plan.production_plan_id" :expanded="expandedProducts.has(productKey(plan.production_plan_id, item.product_id))" @toggle="toggleProduct(plan.production_plan_id, item.product_id)" @schedule="selected = { plan, product: item }" /></div>
-        </section>
+      <div v-if="department" class="route-list"><WorkOrderProgressCard v-for="order in orders" :key="order.id" :order="order" department-view tree-style @ledger="ledger = $event" @scheduled="applySchedule" /></div>
+      <div v-else class="plan-cards">
+        <DataTableCard v-for="plan in plans" :key="plan.production_plan_id">
+          <template #title>{{ plan.plan_no }}</template>
+          <template #summary><span class="plan-customer">{{ plan.customer_name }}</span></template>
+          <div class="route-list"><ProductProgressTree v-for="item in plan.products" :key="item.product_id" :id="productAnchor(plan.production_plan_id, item.product_id)" :product="item" :plan-id="plan.production_plan_id" :expanded="expandedProducts.has(productKey(plan.production_plan_id, item.product_id))" @toggle="toggleProduct(plan.production_plan_id, item.product_id)" @scheduled="applySchedule" /></div>
+        </DataTableCard>
       </div>
     </div>
     <ElPagination v-model:current-page="page" :page-size="pageSize" :total="total" layout="prev, pager, next, total" @current-change="load" />
-    <ProductionReportDialog v-if="reportDialog" :departments="departments" :initial-department="department || undefined" :initial-order-no="orderNo" @close="reportDialog = false" />
-    <ElDrawer :model-value="!!selected" :title="selected ? `排产 · ${selected.plan.order_no} · ${selected.product.factory_code} · ${selected.product.product_name}` : '排产'" size="min(1120px, 96vw)" destroy-on-close @close="selected = undefined">
-      <template v-if="selected"><section v-for="material in selected.product.materials" :key="material.material_node_id" class="material-section"><h3>{{ material.part_name }}</h3><p>任务数量 {{ material.task_quantity }}</p><div class="route-list"><WorkOrderProgressCard v-for="order in material.work_orders" :key="order.id" :order="order" :scheduling-orders="material.work_orders" compact @ledger="ledger = $event" @scheduled="applySchedule" /></div></section></template>
-    </ElDrawer>
+    <ProductionReportDialog v-if="reportDialog" :departments="departments" :initial-department="department || undefined" :initial-plan-no="planNo" @close="reportDialog = false" />
     <DepartmentMovementDialog v-if="ledger" :key="ledger.id" :order="ledger" @close="ledger = undefined" />
-  </section>
+
 </template>
 <style scoped>
-.production-board { min-width: 0; }
+.department-tabs { margin-bottom: 24px; }
+.department-tabs :deep(.el-tabs__header) { margin: 0; padding: 0 24px; border: 1px solid var(--erp-border); border-radius: 12px; background: var(--erp-surface); }
+.department-tabs :deep(.el-tabs__nav-wrap::after) { display: none; }
+.department-tabs :deep(.el-tabs__item) { height: 56px; }
+@media (max-width: 760px) { .department-tabs :deep(.el-tabs__header) { padding-inline: 16px; } }
+
 .route-list { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; }
-.order-group { min-width: 0; margin-bottom: 28px; }
-.order-group-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 12px 0; margin-bottom: 12px; border-bottom: 1px solid var(--erp-border); }
-.order-group-heading strong { font-size: 20px; color: var(--erp-primary-strong); }
-.order-group-heading span { color: var(--erp-text-secondary); font-size: 14px; }
+.progress-controls :deep(.search-filters) { margin-bottom: 0; }
+.progress-content { margin-top: 24px; min-height: 80px; }
+.plan-cards { display: grid; gap: 24px; min-width: 0; }
+.plan-customer { display: block; margin-top: 6px; color: var(--erp-text-secondary); font-size: 13px; }
 .material-section { min-width: 0; margin-bottom: 28px; }
 .material-section h3 { margin: 0 0 6px; font-size: 17px; color: var(--erp-text); overflow-wrap: anywhere; }
 .material-section > p { margin: 0 0 12px; font-size: 13px; color: var(--erp-text-secondary); }
 .el-pagination { margin-top: 24px; max-width: 100%; overflow-x: auto; }
+
 </style>

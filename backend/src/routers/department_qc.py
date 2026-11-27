@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Query
@@ -78,8 +79,8 @@ def assignment_create(receipt_id: int, payload: QcAssignmentCreate, *, user: Mov
 
 @router.get('/materials', response_model=QcMaterialsEnvelope)
 def qc_materials(page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=100),
-                 *, user: WorkOrderReader):
-    data, total = list_qc_materials(page, page_size, department_scope=user['department_code'])
+                 quality_status: Literal['good', 'scrap'] | None = None, keyword: str = Query(default='', max_length=100), plan_no: str = Query(default='', max_length=200), *, user: WorkOrderReader):
+    data, total = list_qc_materials(page, page_size, department_scope=user['department_code'], quality_status=quality_status, keyword=keyword, plan_no=plan_no)
     return {'data': data, 'total': total}
 
 
@@ -122,6 +123,7 @@ def worker_workload(page: int = Query(default=1, gt=0), page_size: int = Query(d
 
 @router.get('/workers/{worker_id}/assignments', response_model=QcWorkerAssignmentsEnvelope)
 def worker_assignments(worker_id: int, page: int = Query(default=1, gt=0),
-                       page_size: int = Query(default=20, gt=0, le=100), *, user: WorkOrderReader):
-    data, total = qc_worker_assignments(worker_id, page, page_size, department_scope=user['department_code'])
+                       page_size: int = Query(default=20, gt=0, le=100), plan_no: str = Query(default="", max_length=200), product: str = Query(default="", max_length=200),
+                       date_from: date | None = None, date_to: date | None = None, *, user: WorkOrderReader):
+    data, total = qc_worker_assignments(worker_id, page, page_size, department_scope=user['department_code'], plan_no=plan_no, product=product, date_from=date_from, date_to=date_to)
     return {'data': data, 'total': total}

@@ -17,6 +17,7 @@ from modules.organization.read_api import (
 )
 from modules.planning.assignment_totals import load_assignment, remaining_quantity
 from modules.planning.current_records import require_effective, select_current
+from modules.planning.execution_history import plans_with_execution_history
 from modules.planning.grinding_assignments import prepare_assignment_issue
 from modules.planning.handoff_lifecycle import (
     find_handoff,
@@ -24,16 +25,21 @@ from modules.planning.handoff_lifecycle import (
     require_receivable,
 )
 from modules.planning.handoffs import order_context, ticket_number
-from modules.planning.issue_limits import available_issue_quantity, qc_issue_quantity
+from modules.planning.issue_limits import (
+    available_components,
+    available_issue_quantity,
+    plan_output_remaining,
+    qc_issue_quantity,
+    require_component_material,
+)
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentMovementReceiptLink,
     DepartmentWorkOrder,
     DepartmentWorkOrderMovement,
     GrindingAssignment,
+    ProductionPlan,
     ProductionPlanItem,
-    PurchaseOrder,
-    QcInspection,
     WarehousePick,
 )
 from modules.planning.purchase_totals import purchase_received_totals
@@ -57,23 +63,8 @@ from modules.planning.work_order_access import load_material_order, load_scoped_
 
 
 def ensure_plan_without_movements(session, plan_id: int) -> None:
-    exists = session.scalar(
-        select(DepartmentWorkOrderMovement.id)
-        .join(DepartmentWorkOrder, DepartmentWorkOrder.id == DepartmentWorkOrderMovement.work_order_id)
-        .where(DepartmentWorkOrder.production_plan_id == plan_id).limit(1)
-    )
-    inspected = session.scalar(select(QcInspection.id).join(
-        DepartmentWorkOrder, DepartmentWorkOrder.id == QcInspection.work_order_id)
-        .where(DepartmentWorkOrder.production_plan_id == plan_id).limit(1))
-    picked = session.scalar(select(WarehousePick.id).join(
-        DepartmentWorkOrder, DepartmentWorkOrder.id == WarehousePick.target_order_id)
-        .where(DepartmentWorkOrder.production_plan_id == plan_id).limit(1))
-    purchased = session.scalar(select(PurchaseOrder.id).join(DepartmentWorkOrder,
-        DepartmentWorkOrder.id == PurchaseOrder.work_order_id).where(DepartmentWorkOrder.production_plan_id == plan_id).limit(1))
-    assigned = session.scalar(select(GrindingAssignment.id).join(DepartmentWorkOrder,
-        DepartmentWorkOrder.id == GrindingAssignment.work_order_id).where(DepartmentWorkOrder.production_plan_id == plan_id).limit(1))
-    if assigned is not None or exists is not None or inspected is not None or picked is not None or purchased is not None:
-        raise DomainError("plan_has_material_movements", "计划已有派工、采购、到料、出料、质检或领料记录，不能撤回、重建或删除工单", status_code=409)
+    if plans_with_execution_history(session, {plan_id}):
+        raise DomainError("plan_has_material_movements", "计划已开始生产，存在派工、采购、到料、出料、质检或仓库出料历史，不能撤回确认、重建或删除工单", status_code=409)
 
 
 def movement_totals(session, orders, contexts) -> dict[int, tuple[str, str]]:
@@ -82,7 +73,7 @@ def movement_totals(session, orders, contexts) -> dict[int, tuple[str, str]]:
     order_ids = {order.id for order in orders}
     grouped = session.execute(select_current(DepartmentWorkOrderMovement.work_order_id,
         DepartmentWorkOrderMovement.direction, DepartmentWorkOrderMovement.input_material_node_id,
-        func.sum(DepartmentWorkOrderMovement.quantity)).where(DepartmentWorkOrderMovement.work_order_id.in_(order_ids))
+        func.sum(DepartmentWorkOrderMovement.quantity)).where(DepartmentWorkOrderMovement.work_order_id.in_(order_ids), DepartmentWorkOrderMovement.output_material_node_id.is_(None))
         .group_by(DepartmentWorkOrderMovement.work_order_id, DepartmentWorkOrderMovement.direction,
                   DepartmentWorkOrderMovement.input_material_node_id))
     receipts, issues = {}, {}
@@ -154,7 +145,7 @@ def serialize_movements(session, movements) -> list[dict]:
     for row in movements:
         order = orders[row.work_order_id]
         ticket = by_issue.get(row.id) if row.direction == "issue" else by_ticket.get(row.ticket_id)
-        material = row.input_material_node_id if row.direction == "receipt" else order.material_node_id
+        material = row.input_material_node_id if row.direction == "receipt" else row.output_material_node_id or order.material_node_id
         source_id = issues[ticket.issue_movement_id].work_order_id if ticket and ticket.issue_movement_id is not None else None
         target_id = ticket.target_work_order_id if ticket else None
         if row.warehouse_pick_id is not None:
@@ -166,19 +157,20 @@ def serialize_movements(session, movements) -> list[dict]:
         finished = target_id is not None and references[route_key(orders[target_id])].department_code == 'finished'
         item = items[item_key(order)]
         result.append({
-            'assignment_id': row.assignment_id,
+            'version_value': item.version_value, 'assignment_id': row.assignment_id,
             'assignment_worker_name': assignments[row.assignment_id].worker_name if row.assignment_id is not None else '',
             'assignment_process_name': assignments[row.assignment_id].process_name if row.assignment_id is not None else '',
             'quality_status': row.quality_status, 'is_finished': finished, 'display_quantity': ticket.quantity if row.direction == 'issue' and ticket else row.quantity,
             "id": row.id, "direction": row.direction, "quantity": row.quantity,
             "processing_status": row.processing_status, "source_department_code": row.source_department_code,
-            "freeze_to_warehouse": row.frozen_step is not None,
+            "freeze_to_warehouse": row.freeze_to_warehouse,
             "note": row.note, "request_id": row.request_id, "actor_username": names[row.actor_user_id],
             "worker_id": row.worker_id, "process_id": row.process_id, "document_type": row.document_type, "worker_name": row.worker_name, 'piecework_process': row.piecework_process,
             "created_at": row.created_at.astimezone(BUSINESS_TIMEZONE).strftime("%Y-%m-%d %H:%M:%S"),
             "receipt_source": row.receipt_source, "ticket_id": row.ticket_id,
             "warehouse_pick_id": row.warehouse_pick_id,
             "input_material_node_id": row.input_material_node_id,
+            "output_material_node_id": row.output_material_node_id,
             "target_work_order_id": ticket.target_work_order_id if row.direction == "issue" and ticket else None,
             "receipt_movement_ids": sorted(links.get(row.id, [])),
             "ticket_no": ticket_number(ticket.id) if ticket else ticket_number(by_pick[row.warehouse_pick_id].id) if row.warehouse_pick_id is not None else None,
@@ -186,12 +178,18 @@ def serialize_movements(session, movements) -> list[dict]:
             "material_name": '成品' if finished else contexts[item_key(order)]["materials"][material],
             "source_department": departments['warehouse'] if row.warehouse_pick_id is not None
             else order_departments[source_id] if source_id is not None else None,
-            "target_department": '仓库部 · 半成品仓' if row.frozen_step is not None else '报废仓' if row.quality_status == 'scrap' else order_departments[target_id] if target_id is not None else None,
+            "target_department": '仓库部 · 半成品仓' if row.freeze_to_warehouse else '报废仓' if row.quality_status == 'scrap' else order_departments[target_id] if target_id is not None else None,
         })
     return result
 
 
 def validate_movement_shape(payload):
+    if payload.output_material_node_id is not None and (
+        payload.direction != 'issue' or not payload.freeze_to_warehouse
+        or payload.assignment_id is not None or payload.source_department_code is not None
+        or payload.quality_status != 'good' or payload.document_type != 'normal'
+    ):
+        raise DomainError('component_transfer_only', '组成配件只能通过冻结转仓出到半成品仓')
     if payload.freeze_to_warehouse and (
         payload.direction != 'issue' or payload.target_work_order_id is not None
         or payload.quality_status != 'good' or payload.document_type != 'normal' or not payload.processing_status
@@ -263,6 +261,12 @@ def resolve_warehouse_receipt_input(session, order, payload, context, key):
 
 
 def validate_issue_destination(session, order, payload, context, key, department_scope, assignment=None):
+    if payload.output_material_node_id is not None:
+        require_component_material(order, context, payload.output_material_node_id)
+        available = available_components(session, order, context, exclude_request_id=payload.request_id).get(payload.output_material_node_id, 0)
+        if payload.quantity > available:
+            raise DomainError('component_transfer_quantity', f'配件转仓不能超过可用数量 {available}', path='quantity')
+        return
     if payload.quality_status == 'scrap':
         if department_scope != 'qc':
             raise DomainError('scrap_issue_denied', '仅QC可以登记报废出料', status_code=403)
@@ -328,8 +332,19 @@ def warehouse_issue_source(session, order, payload, context, department):
 
 def validate_issue_request(session, order, payload, context, key, department, assignment):
     item = session.get(ProductionPlanItem, item_key(order))
-    if (item.freeze_note is not None) != payload.freeze_to_warehouse:
+    plan = session.get(ProductionPlan, order.production_plan_id)
+    target = session.get(DepartmentWorkOrder, payload.target_work_order_id) if payload.target_work_order_id else None
+    warehouse_target = target is not None and context['departments'][target.department_node_id] in {'warehouse', 'finished'}
+    if plan.status == 'completed' and payload.quality_status == 'good' and not (payload.freeze_to_warehouse or warehouse_target):
+        raise DomainError('completed_plan_warehouse_only', '计划已完成，物料只能转入仓库', status_code=409)
+    requires_frozen_transfer = item.freeze_note is not None and payload.quality_status == 'good'
+    if plan.status != 'completed' and requires_frozen_transfer != payload.freeze_to_warehouse:
         raise DomainError('product_freeze_changed', '产品冻结状态已变化，请重新创建出料单', status_code=409)
+    cleanup = payload.freeze_to_warehouse or (plan.status == 'completed' and warehouse_target)
+    if payload.quality_status == 'good' and payload.output_material_node_id is None and not cleanup:
+        remaining = plan_output_remaining(session, order, department, exclude_request_id=payload.request_id)
+        if payload.quantity > remaining:
+            raise DomainError('plan_output_exceeded', f'累计出料和待确认票不能超过计划数，本次最多 {remaining}', path='quantity', status_code=409)
     validate_issue_destination(session, order, payload, context, key, department, assignment)
     return warehouse_issue_source(session, order, payload, context, department) if payload.quality_status == 'good' else None
 
@@ -357,7 +372,7 @@ def record_movement_in_session(session, order_id, payload, *, department_scope, 
     if payload.direction == 'issue' and logical_department == 'finished':
         raise DomainError('finished_receipt_only', '成品入仓仅接收入库，不提供生产出料', status_code=403)
     if payload.direction == 'issue' and logical_department == 'purchase':
-        raise DomainError('purchase_stock_assignment_required', '采购库存请先由业务划拨，再从仓库库存出料', status_code=409)
+        raise DomainError('purchase_warehouse_issue_required', '采购库存请从仓库库存创建出料交接票', status_code=409)
     if payload.direction == 'issue' and not allows_manual_issue(logical_department):
         raise DomainError('warehouse_manual_issue_disabled', '请在仓库库存卡片使用出料操作', status_code=403)
     assignment, payload = prepare_assignment_issue(session, order, payload, context)
@@ -376,9 +391,9 @@ def record_movement_in_session(session, order_id, payload, *, department_scope, 
         if previous.actor_user_id != actor_user_id or any(actual[key] != value for key,value in expected.items()):
             raise DomainError("movement_request_conflict", "该提交标识已用于其他登记，请重新打开录入窗口", status_code=409)
         return actual
-    if plan.status != "confirmed":
+    if plan.status not in {"confirmed", "completed"}:
         raise DomainError("plan_not_open_for_movements", "仅已确认计划的工单允许登记到料和出料", status_code=409)
-    if payload.direction == 'issue' and order.task_quantity == 0:
+    if payload.direction == 'issue' and order.plan_quantity == 0 and payload.output_material_node_id is None:
         raise DomainError('work_order_stock_covered', '此工序的生产需求已由库存覆盖，无需再生产出料', status_code=409)
     input_material = None
     processing_source = None
@@ -394,14 +409,15 @@ def record_movement_in_session(session, order_id, payload, *, department_scope, 
         process_name = assignment.process_name
     lots = None
     if payload.direction == 'issue' and logical_department == 'purchase':
-        lots = lock_available_lots(session, order.product_id, material_stock_key(context, order.material_node_id), plan.id)
+        lots = lock_available_lots(session, order.product_id, material_stock_key(context, order.material_node_id))
         if sum(available for _, available in lots) < payload.quantity:
             raise DomainError('warehouse_stock_insufficient', '库存不足，请刷新后重试', status_code=409)
     movement = DepartmentWorkOrderMovement(work_order_id=order.id, assignment_id=payload.assignment_id, worker_id=payload.worker_id, process_id=payload.process_id, direction=payload.direction,
         document_type=payload.document_type, worker_name=worker_name, piecework_process=process_name,
         quality_status=payload.quality_status, quantity=payload.quantity, note=payload.note, request_id=payload.request_id, actor_user_id=actor_user_id,
         processing_status=payload.processing_status, source_department_code=processing_source,
-        frozen_step=context['department_sequences'][order.department_node_id] if payload.freeze_to_warehouse else None,
+        freeze_to_warehouse=payload.freeze_to_warehouse,
+        output_material_node_id=payload.output_material_node_id,
         receipt_source=payload.receipt_source, ticket_id=payload.ticket_id,
         warehouse_pick_id=payload.warehouse_pick_id, input_material_node_id=input_material)
     session.add(movement)

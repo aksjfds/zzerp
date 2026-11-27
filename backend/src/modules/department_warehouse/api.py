@@ -31,5 +31,5 @@ __all__ = [
 ]
 
 
-def list_ledger(page, page_size, *, department_scope):
-    return list_department_movements(page, page_size, department_scope=department_scope, department_code='warehouse')
+def list_ledger(page, page_size, *, department_scope, plan_no="", product="", date_from=None, date_to=None):
+    return list_department_movements(page, page_size, department_scope=department_scope, department_code='warehouse', plan_no=plan_no, product=product, date_from=date_from, date_to=date_to)

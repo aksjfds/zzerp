@@ -1,4 +1,7 @@
 <script setup lang="ts">
+const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
+import DataTableCard from '@/shared/layout/DataTableCard.vue'
+import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import { useCompactViewport } from '@/shared/layout/useCompactViewport'
 
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -55,7 +58,8 @@ const loading = ref(false)
 const error = ref('')
 const departmentError = ref('')
 const departmentLoading = ref(false)
-const filters = reactive({ department_code: '', order_no: '', product_keyword: '' })
+const dates = ref<[string, string]>()
+const filters = reactive({ department_code: '', plan_no: '', product_keyword: '' })
 let active = true
 let revision = 0
 
@@ -77,8 +81,8 @@ async function load() {
   try {
     const result = await (props.queryOrders ?? queryDepartmentWorkOrders)({
       page: page.value, department_code: props.departmentCode || filters.department_code || undefined,
-      plan_id: props.planId, order_no: filters.order_no.trim() || undefined,
-      product_keyword: filters.product_keyword.trim() || undefined,
+      plan_id: props.planId, plan_no: filters.plan_no.trim() || undefined,
+      product_keyword: filters.product_keyword.trim() || undefined, date_from: dates.value?.[0], date_to: dates.value?.[1],
     })
     if (!active || current !== revision) return
     if (!result.data.length && page.value > 1 && result.total <= (page.value - 1) * 50) {
@@ -94,7 +98,8 @@ async function load() {
 }
 function search() { page.value = 1; void load() }
 function clear() {
-  Object.assign(filters, { department_code: '', order_no: '', product_keyword: '' })
+  dates.value = undefined
+  Object.assign(filters, { department_code: '', plan_no: '', product_keyword: '' })
   search()
 }
 onMounted(() => { if (!props.departmentCode) void loadDepartments(); void load() })
@@ -105,42 +110,64 @@ onBeforeUnmount(() => { active = false; revision += 1 })
 <template>
   <div class="department-panels">
     <HandoffTicketsPanel v-if="!planId && !hideHandoffs" ref="ticketsPanel" :department-code="departmentCode" @changed="load" />
-  <section class="work-orders-card">
-    <div class="collection-heading"><div><h2>部门生产安排</h2></div><ElButton :loading="loading" @click="load">刷新工单</ElButton></div>
+  <DataTableCard class="work-orders-card">
+<template #title>部门生产安排</template>
+<template #actions><ElButton :loading="loading" @click="load">刷新</ElButton></template>
+
+<template #before-filters>
+
     <LoadErrorAlert :message="departmentError" :loading="departmentLoading" @retry="loadDepartments" />
-    <ElForm class="query-toolbar" label-position="top" inline @submit.prevent="search">
-      <ElFormItem v-if="!departmentCode" label="部门"><ElSelect v-model="filters.department_code" clearable placeholder="全部部门" :loading="departmentLoading" :disabled="departmentLoading || !!departmentError" style="width: 150px"><ElOption v-for="department in departments" :key="department.code" :label="department.name" :value="department.code" /></ElSelect></ElFormItem>
-      <ElFormItem label="订单号"><ElInput v-model="filters.order_no" clearable maxlength="200" /></ElFormItem>
-      <ElFormItem label="产品"><ElInput v-model="filters.product_keyword" clearable placeholder="厂编或产品名称" maxlength="200" /></ElFormItem>
-      <ElFormItem><ElButton type="primary" native-type="submit">查询</ElButton><ElButton @click="clear">清空</ElButton></ElFormItem>
-    </ElForm>
+    </template>
+<template #filters><SearchFilters @submit.prevent="search">
+      <ElFormItem><ElInput aria-label="计划号" v-model="filters.plan_no" clearable maxlength="200" placeholder="计划号" /></ElFormItem>
+      <ElFormItem><ElInput aria-label="产品" v-model="filters.product_keyword" clearable placeholder="产品 / 配件" maxlength="200" /></ElFormItem>
+      <ElFormItem><ElDatePicker v-model="dates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" range-separator="至" clearable /></ElFormItem>
+      <ElFormItem v-if="!departmentCode" ><ElSelect aria-label="部门" v-model="filters.department_code" clearable placeholder="部门" :loading="departmentLoading" :disabled="departmentLoading || !!departmentError" ><ElOption v-for="department in departments" :key="department.code" :label="department.name" :value="department.code" /></ElSelect></ElFormItem>
+      <ElFormItem class="search-actions"><ElButton type="primary" native-type="submit">查询</ElButton><ElButton @click="clear">重置</ElButton></ElFormItem>
+    </SearchFilters></template>
+
     <LoadErrorAlert v-if="error" :message="error" :loading="loading" @retry="load" />
     <ElTable v-if="!error" v-table-column-widths="'planning.department-work-orders'" v-loading="loading" :data="tableRows" row-key="row_key" default-expand-all stripe table-layout="auto" empty-text="暂无部门生产安排">
+      <ElTableColumn class-name="data-reference" prop="plan_no" label="计划号" min-width="160">
+        <template #default="{ row }"><span>{{ row.component || row.assignment ? '' : row.plan_no }}</span></template>
+      </ElTableColumn>
       <ElTableColumn class-name="data-primary" label="产品" min-width="220">
-        <template #default="{ row }"><span>{{ row.component || row.assignment ? '' : `${row.factory_code} · ${row.product_name}` }}</span></template>
+        <template #default="{ row }"><span>{{ row.component || row.assignment ? '' : `${row.factory_code} · ${row.product_name} · ${row.version_value}` }}</span></template>
       </ElTableColumn>
-      <ElTableColumn class-name="data-primary" label="配件/装配体" min-width="260">
-        <template #default="{ row }">{{ row.assignment ? `派工单 PG-${String(row.assignment.id).padStart(8, '0')}` : row.component?.part_name ?? row.part_name }}</template>
+      <ElTableColumn class-name="data-primary" label="配件" min-width="260">
+        <template #default="{ row }">{{ row.assignment ? `派工单 PG-${String(row.assignment.id).padStart(8, '0')}` : row.component?.part_name ?? row.part_name }}<span v-if="!row.component && !row.assignment && row.department_occurrence > 1"> · 第{{ row.department_occurrence }}次</span></template>
       </ElTableColumn>
-      <ElTableColumn class-name="data-reference" prop="order_no" label="订单号" min-width="160">
-        <template #default="{ row }"><span>{{ row.component || row.assignment ? '' : row.order_no }}</span></template>
+      <ElTableColumn class-name="data-metric" label="计划数" min-width="110" align="right">
+        <template #default="{ row }">{{ row.assignment ? '—' : row.component?.required_quantity ?? row.plan_quantity }}</template>
       </ElTableColumn>
-      <ElTableColumn label="上游/下游" min-width="220"><template #default="{ row }"><span v-if="row.assignment">工人{{ row.assignment.worker_name }}</span><span v-else-if="row.department_code === 'assembly'">{{ (row.component ? row.component.upstream_departments : row.downstream_departments).join('、') || '—' }}</span><span v-else-if="!row.component">{{ row.upstream_departments.join('、') || '—' }} / {{ row.downstream_departments.join('、') || '—' }}</span></template></ElTableColumn>
-      <ElTableColumn label="交料日期" min-width="140"><template #default="{ row }"><span>{{ row.assignment ? `工艺${row.assignment.process_name}` : row.component ? '' : row.scheduled_date || '未安排' }}</span></template></ElTableColumn>
-      <ElTableColumn class-name="data-metric" label="任务数量" min-width="110" align="right">
-        <template #default="{ row }">{{ row.assignment ? '—' : row.component?.required_quantity ?? row.task_quantity }}</template>
-      </ElTableColumn>
-      <ElTableColumn v-if="requiresInspection || rows.some(row => row.requires_inspection)" :label="qcSchedule ? '合格/报废/返修/遗失 - 累计到料/累计出料' : '合格/报废/返修/遗失'" :min-width="qcSchedule ? 410 : 220"><template #default="{ row }"><span v-if="row.requires_inspection" class="quality-counts" :aria-label="`合格 ${row.good_quantity}，报废 ${row.scrap_quantity}，返修 ${row.rework_quantity}，遗失 ${row.lost_quantity}`"><span class="quality-good" title="合格">{{ row.good_quantity }}</span><span class="quality-divider">/</span><span class="quality-scrap" title="报废">{{ row.scrap_quantity }}</span><span class="quality-divider">/</span><span class="quality-rework" title="返修">{{ row.rework_quantity }}</span><span class="quality-divider">/</span><span class="quality-scrap" title="遗失">{{ row.lost_quantity }}</span></span><span v-if="qcSchedule" class="movement-counts"><span class="count-divider"> - </span><span class="receipt-count" title="累计到料">{{ row.received_quantity }}</span><span class="count-divider">/</span><span class="issue-count" title="累计出料">{{ row.issued_quantity }}</span></span></template></ElTableColumn>
-      <ElTableColumn v-if="!qcSchedule" :label="isWarehouse ? '累计入库/累计领用' : '累计到料/累计出料'" min-width="170" align="right">
-        <template #default="{ row }"><span class="movement-counts">
+      <ElTableColumn :label="isWarehouse ? '累计入库/累计领用' : '累计到料/累计出料'" min-width="170" align="right">
+        <template #default="{ row }">
+          <ElTooltip v-if="qcSchedule && row.requires_inspection" trigger="click" placement="top" effect="light">
+            <template #content>
+              <div class="quality-counts" :aria-label="`合格 ${row.good_quantity}，报废 ${row.scrap_quantity}，返修 ${row.rework_quantity}，遗失 ${row.lost_quantity}`">
+                <span class="quality-good">合格 {{ row.good_quantity }}</span><span class="quality-divider">/</span>
+                <span class="quality-scrap">报废 {{ row.scrap_quantity }}</span><span class="quality-divider">/</span>
+                <span class="quality-rework">返修 {{ row.rework_quantity }}</span><span class="quality-divider">/</span>
+                <span class="quality-scrap">遗失 {{ row.lost_quantity }}</span>
+              </div>
+            </template>
+            <button type="button" class="movement-counts quality-trigger" aria-label="查看合格、报废、返修及遗失数量">
+              <span class="receipt-count">{{ row.received_quantity }}</span><span class="count-divider">/</span><span class="issue-count">{{ row.issued_quantity }}</span>
+            </button>
+          </ElTooltip>
+          <span v-else class="movement-counts">
           <span class="receipt-count" title="累计到料">{{ row.assignment || (!row.component && row.components.length) ? '—' : row.component?.received_quantity ?? row.received_quantity }}</span>
           <span class="count-divider">/</span>
           <span class="issue-count" title="累计出料">{{ row.assignment ? row.assignment.issued_quantity : row.component ? '—' : row.issued_quantity }}</span>
         </span></template>
       </ElTableColumn>
+      <ElTableColumn label="交料日期" min-width="140"><template #default="{ row }"><span>{{ row.assignment ? `工艺${row.assignment.process_name}` : row.component ? '' : row.scheduled_date || '' }}<ElTag v-if="!row.component && !row.assignment && !row.scheduled_date" type="warning" size="small">未安排</ElTag><ElTag v-if="!row.component && !row.assignment && row.scheduled_date && row.scheduled_date < today && BigInt(row.requires_inspection ? row.good_quantity : row.issued_quantity) < BigInt(row.plan_quantity)" type="danger" size="small">逾期</ElTag></span></template></ElTableColumn>
+      <ElTableColumn label="上游/下游" min-width="220"><template #default="{ row }"><span v-if="row.assignment">工人{{ row.assignment.worker_name }}</span><span v-else-if="row.department_code === 'assembly'">{{ (row.component ? row.component.upstream_departments : row.downstream_departments).join('、') || '—' }}</span><span v-else-if="!row.component">{{ row.upstream_departments.join('、') || '—' }} / {{ row.downstream_departments.join('、') || '—' }}</span></template></ElTableColumn>
+      <ElTableColumn v-if="!qcSchedule && rows.some(row => row.requires_inspection)" label="合格/报废/返修/遗失" min-width="220"><template #default="{ row }"><span v-if="row.requires_inspection" class="quality-counts" :aria-label="`合格 ${row.good_quantity}，报废 ${row.scrap_quantity}，返修 ${row.rework_quantity}，遗失 ${row.lost_quantity}`"><span class="quality-good" title="合格">{{ row.good_quantity }}</span><span class="quality-divider">/</span><span class="quality-scrap" title="报废">{{ row.scrap_quantity }}</span><span class="quality-divider">/</span><span class="quality-rework" title="返修">{{ row.rework_quantity }}</span><span class="quality-divider">/</span><span class="quality-scrap" title="遗失">{{ row.lost_quantity }}</span></span></template></ElTableColumn>
+      
       <ElTableColumn label="操作" min-width="190" :fixed="compact ? false : 'right'"><template #default="{ row }">
         <ElButton v-if="!readonlyOperations && !row.component && !row.assignment && row.department_code === 'grinding' && canOperate(row)" link type="primary" :disabled="row.plan_status !== 'confirmed'" @click="assigning = row">派工</ElButton>
-        <ElButton v-if="!readonlyOperations && !hideIssue && !row.component && canOperate(row) && row.can_issue" link type="primary" :disabled="row.plan_status !== 'confirmed' || (row.assignment && BigInt(row.assignment.remaining_quantity) <= 0n)" @click="openMovement(row, 'issue', undefined, row.assignment)">出料</ElButton>
+        <ElButton v-if="!readonlyOperations && !hideIssue && !row.component && canOperate(row) && row.can_issue" link type="primary" :disabled="!['confirmed', 'completed'].includes(row.plan_status) || (row.assignment && BigInt(row.assignment.remaining_quantity) <= 0n)" @click="openMovement(row, 'issue', undefined, row.assignment)">出料</ElButton>
         <ElButton link type="primary" @click="openMovement(row, undefined, row.component, row.assignment)">{{ readonlyOperations ? '流水' : row.component ? '到料流水' : '流水' }}</ElButton>
       </template></ElTableColumn>
     </ElTable>
@@ -150,14 +177,14 @@ onBeforeUnmount(() => { active = false; revision += 1 })
       <DepartmentLedgerPanel :department-code="ledgerOrder.department_code" :work-order-id="ledgerOrder.id" readonly />
     </ElDialog>
     <DepartmentMovementDialog v-if="movementOrder" :key="`${movementOrder.id}:${movementDirection}:${movementComponent?.material_node_id || ''}:${movementAssignment?.id || ''}`" :order="movementOrder" :direction="movementDirection" :component="movementComponent" :assignment="movementAssignment" @close="movementOrder = null" @changed="movementChanged" />
-  </section>
+
+</DataTableCard>
   </div>
 </template>
 
 <style scoped>
 .department-panels { display: grid; gap: 24px; min-width: 0; }
-.work-orders-card { min-width: 0; padding: 24px; border: 1px solid var(--erp-border); border-radius: 12px; background: var(--erp-surface); box-shadow: var(--erp-shadow-sm); }
-@media (max-width: 760px) { .work-orders-card { padding: 16px; } }
+
 .pagination { display: flex; justify-content: flex-end; margin-top: 16px; }
 .quality-counts { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .quality-good { color: var(--erp-success-strong); }
@@ -165,6 +192,8 @@ onBeforeUnmount(() => { active = false; revision += 1 })
 .quality-rework { color: var(--erp-warning-strong); }
 .quality-divider { color: var(--erp-text-muted); font-size: 13px; font-weight: 400; }
 .movement-counts { display: inline-flex; align-items: baseline; gap: 8px; font-variant-numeric: tabular-nums; }
+.quality-trigger { padding: 0; border: 0; background: transparent; cursor: pointer; font: inherit; }
+.quality-trigger:focus-visible { outline: 2px solid var(--erp-primary); outline-offset: 4px; }
 .receipt-count { color: var(--erp-primary); font-size: 17px; font-weight: 650; }
 .issue-count { color: var(--erp-success-strong); font-size: 19px; font-weight: 750; }
 .count-divider { color: var(--erp-text-muted); font-size: 13px; font-weight: 400; }

@@ -47,7 +47,7 @@ onBeforeUnmount(() => { active = false })
 </script>
 <template>
   <ElDialog :model-value="true" title="来料质检" width="min(560px, 94vw)" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @close="emit('close')">
-    <p>{{ batch.order_no }} · {{ batch.product }}</p>
+    <p>{{ batch.plan_no }} · {{ batch.product }}</p>
     <p>{{ batch.material }} · 来料数量 {{ batch.quantity }}</p>
     <p v-if="origin?.worker_name">计件工人：{{ origin.worker_name }}</p>
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />

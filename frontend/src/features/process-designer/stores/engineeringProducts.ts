@@ -139,14 +139,14 @@ export const useEngineeringProductsStore = defineStore('engineeringProducts', ()
     productId: number,
     expectedRevision: number,
     versionValue: string,
-    sourceVersion?: number,
+    version?: number,
   ) {
     return withSaving(async () => {
       const product = await createProductVersionApi(
         productId,
         expectedRevision,
         versionValue,
-        sourceVersion,
+        version,
       )
       commitActive(product)
       return product

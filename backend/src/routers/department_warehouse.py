@@ -1,3 +1,5 @@
+from datetime import date
+
 from fastapi import APIRouter, Query
 from modules.department_warehouse.api import (
     create_purchase,
@@ -41,9 +43,10 @@ router = APIRouter(prefix='/departments/warehouse', tags=['warehouse'])
 @router.get('/ledger', response_model=DepartmentLedgerEnvelope)
 def warehouse_ledger(
     page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=200),
-    *, user: WorkOrderReader,
+    plan_no: str = Query(default="", max_length=200), product: str = Query(default="", max_length=200),
+    date_from: date | None = None, date_to: date | None = None, *, user: WorkOrderReader,
 ):
-    data, total = list_ledger(page, page_size, department_scope=user['department_code'])
+    data, total = list_ledger(page, page_size, department_scope=user['department_code'], plan_no=plan_no, product=product, date_from=date_from, date_to=date_to)
     return {'data': data, 'total': total}
 
 
@@ -78,8 +81,9 @@ def purchasing_receive(purchase_id: int, payload: PurchaseCreate, *, user: Movem
 
 
 @operations.get('/warehouse/manual-choices', response_model=WarehouseCatalogEnvelope)
-def warehouse_manual_choices(keyword: str = Query(default='', max_length=100), product_id: int | None = Query(default=None, gt=0), *, user: WorkOrderReader):
-    return manual_stock_choices(keyword, product_id, department_scope=user['department_code'])
+def warehouse_manual_choices(keyword: str = Query(default='', max_length=100), product_id: int | None = Query(default=None, gt=0),
+                             version: int | None = Query(default=None, gt=0), *, user: WorkOrderReader):
+    return manual_stock_choices(keyword, product_id, department_scope=user['department_code'], version=version)
 
 
 @operations.post('/warehouse/manual-stock', response_model=WarehouseDispatchEnvelope)
@@ -88,8 +92,9 @@ def warehouse_manual_create(payload: WarehouseManualCreate, *, user: MovementOpe
 
 
 @operations.get("/warehouse/stocks", response_model=WarehouseStocksEnvelope)
-def warehouse_stock_list(page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=100), *, user: WorkOrderReader):
-    data, total = warehouse_stocks(page, page_size, department_scope=user["department_code"])
+def warehouse_stock_list(page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=100),
+    keyword: str = Query(default="", max_length=100), stock_location: str | None = None, date_from: date | None = None, date_to: date | None = None, *, user: WorkOrderReader):
+    data, total = warehouse_stocks(page, page_size, department_scope=user["department_code"], keyword=keyword, stock_location=stock_location, date_from=date_from, date_to=date_to)
     return {"data": data, "total": total}
 
 

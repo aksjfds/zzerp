@@ -1,5 +1,5 @@
 from database import SessionLocal
-from domain.time import utc_now
+from domain.time import business_now, utc_now
 from schemas.planning import (
     ProductFreezeUpdate,
     ProductionPlanCreate,
@@ -12,16 +12,12 @@ from modules.errors import DomainError
 from modules.planning.material_movements import ensure_plan_without_movements
 from modules.planning.persistence import (
     DepartmentWorkOrder,
-    PlanFinishedStockAllocation,
-    PlanMaterialStockAllocation,
     ProductionPlan,
     ProductionPlanItem,
 )
 from modules.planning.queries import load_plan
 from modules.planning.serializers import serialize_plans
-from modules.planning.shipments import guard_plan_shipment_history
 from modules.planning.snapshots import create_snapshot_routes, prepare_snapshots
-from modules.planning.stock_assignments import require_reopen_stock
 from modules.planning.work_orders import rebuild_work_orders
 
 
@@ -36,33 +32,27 @@ def ensure_revision(plan: ProductionPlan, expected_revision: int) -> None:
 
 def create_plan_items(session, plan, items, snapshots):
     for item in items:
-        if item.stock_lots or item.finished_stock_quantity:
-            raise DomainError('stock_assignment_after_confirmation', '请先确认订单，再通过库存划拨分配库存')
-        record = ProductionPlanItem(production_plan_id=plan.id, customer_id=plan.customer_id,
-                                    **item.model_dump(exclude={"source_version", "stock_lots"}), **snapshots[item.product_id])
+        record = ProductionPlanItem(production_plan_id=plan.id, customer_order_id=plan.customer_order_id,
+                                    **item.model_dump(exclude={"version", "preparation_parts"}), **snapshots[item.product_id])
         session.add(record)
         session.flush()
         create_snapshot_routes(session, record)
     session.flush()
 
 
-def clear_plan_assignments(session, plan_id):
-    for model in (PlanMaterialStockAllocation, PlanFinishedStockAllocation):
-        session.execute(delete(model).where(model.production_plan_id == plan_id))
-    for item in session.scalars(select(ProductionPlanItem).where(ProductionPlanItem.production_plan_id == plan_id)):
-        item.finished_stock_quantity = 0
-    session.flush()
 
 
 def change_product_freeze(plan_id: int, product_id: int, payload: ProductFreezeUpdate) -> dict:
     with SessionLocal.begin() as session:
         plan = load_plan(session, plan_id, for_update=True)
         ensure_revision(plan, payload.expected_revision)
+        if plan.kind != 'order':
+            raise DomainError('stock_plan_freeze_forbidden', '备料计划不支持冻结或解冻产品', status_code=409)
         if plan.status != 'confirmed':
-            raise DomainError('product_freeze_plan_status', '仅已确认订单可以冻结或解冻产品', status_code=409)
+            raise DomainError('product_freeze_plan_status', '仅已确认计划可以冻结或解冻产品', status_code=409)
         item = session.get(ProductionPlanItem, (plan.id, product_id))
         if item is None:
-            raise DomainError('plan_product_not_found', '该产品不在此订单内', status_code=404)
+            raise DomainError('plan_product_not_found', '该产品不在此计划内', status_code=404)
         if item.freeze_note != payload.freeze_note:
             item.freeze_note = payload.freeze_note
             plan.revision += 1
@@ -75,10 +65,10 @@ def raise_plan_integrity_error(exc: IntegrityError) -> None:
     constraint = getattr(
         getattr(getattr(exc, "orig", None), "diag", None), "constraint_name", ""
     )
-    if constraint == "uq_production_plan_order_no":
+    if constraint == "uq_production_plan_no":
         raise DomainError(
-            "production_plan_order_no_conflict", "订单号已存在", status_code=409,
-            path="order_no",
+            "production_plan_no_conflict", "计划号已存在", status_code=409,
+            path="plan_no",
         ) from exc
     raise exc
 
@@ -87,7 +77,12 @@ def create_plan(payload: ProductionPlanCreate) -> dict:
     try:
         with SessionLocal.begin() as session:
             snapshots = prepare_snapshots(session, payload)
-            plan = ProductionPlan(**payload.model_dump(exclude={"items"}))
+            values = payload.model_dump(exclude={"items"})
+            values['plan_no'] = values['plan_no'].strip()
+            if not values['plan_no']:
+                values['id'] = session.scalar(ProductionPlan.__table__.c.id.default.next_value())
+                values['plan_no'] = f'PL{business_now():%y%m%d}{values["id"]:04d}'
+            plan = ProductionPlan(**values)
             session.add(plan)
             session.flush()
             create_plan_items(session, plan, payload.items, snapshots)
@@ -106,9 +101,8 @@ def update_plan(plan_id: int, payload: ProductionPlanUpdate) -> dict:
                     "production_plan_not_editable", "只有草稿或已取消计划允许修改",
                     status_code=409,
                 )
-            guard_plan_shipment_history(session, plan.id, "edit")
+
             ensure_plan_without_movements(session, plan.id)
-            clear_plan_assignments(session, plan.id)
             snapshots = prepare_snapshots(session, payload, plan)
             # Remove old customer-bound details before changing the plan customer.
             session.execute(delete(DepartmentWorkOrder).where(DepartmentWorkOrder.production_plan_id == plan.id))
@@ -151,15 +145,14 @@ def change_plan_status(
             if transition is None or plan.status != transition[0]:
                 raise DomainError("production_plan_invalid_status", "当前计划不允许此操作", status_code=409)
             target = transition[1]
-        guard_plan_shipment_history(session, plan.id, action)
+
         now = utc_now()
         if action == "unconfirm":
             frozen = select(ProductionPlanItem.product_id).where(
                 ProductionPlanItem.production_plan_id == plan.id, ProductionPlanItem.freeze_note.is_not(None)).limit(1)
             if session.scalar(frozen) is not None:
-                raise DomainError('plan_has_frozen_products', '请先解冻订单内的产品，再撤回确认', status_code=409)
+                raise DomainError('plan_has_frozen_products', '请先解冻计划内的产品，再撤回确认', status_code=409)
             ensure_plan_without_movements(session, plan.id)
-            clear_plan_assignments(session, plan.id)
             session.execute(delete(DepartmentWorkOrder).where(
                 DepartmentWorkOrder.production_plan_id == plan.id))
         if action == "confirm":
@@ -173,7 +166,6 @@ def change_plan_status(
             plan.completed_at = now
             plan.completed_by = actor_username
         elif action == "reopen":
-            require_reopen_stock(session, plan)
             plan.completed_at = None
             plan.completed_by = None
         plan.status = target
@@ -187,12 +179,16 @@ def delete_plan(plan_id: int, expected_revision: int) -> None:
     with SessionLocal.begin() as session:
         plan = load_plan(session, plan_id, for_update=True)
         ensure_revision(plan, expected_revision)
-        if plan.status not in {"draft", "cancelled"}:
+        if plan.status not in {"draft", "confirmed", "cancelled"}:
             raise DomainError(
-                "production_plan_not_deletable", "只有草稿或已取消计划允许删除",
+                "production_plan_not_deletable", "当前计划不能删除",
                 status_code=409,
             )
         ensure_plan_without_movements(session, plan.id)
-        guard_plan_shipment_history(session, plan.id, "delete")
-        clear_plan_assignments(session, plan.id)
+
+        frozen = select(ProductionPlanItem.product_id).where(
+            ProductionPlanItem.production_plan_id == plan.id, ProductionPlanItem.freeze_note.is_not(None)).limit(1)
+        if session.scalar(frozen) is not None:
+            raise DomainError('plan_has_frozen_products', '请先解冻计划内的产品，再删除计划', status_code=409)
+
         session.delete(plan)

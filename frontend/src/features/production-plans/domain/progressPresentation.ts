@@ -12,7 +12,7 @@ export function workOrderProgress(order: DepartmentWorkOrder) {
   const quality = order.requires_inspection
   const quantity = quality ? order.good_quantity : incoming ? order.received_quantity : order.issued_quantity
   const label = quality ? '合格' : order.department_code === 'finished' ? '入仓' : incoming ? '入库' : '出料'
-  const percentage = quantityPercentage(quantity, order.task_quantity)
+  const percentage = quantityPercentage(quantity, order.plan_quantity)
   const hasRecords = quantity !== '0' || order.received_quantity !== '0'
   const tone = percentage >= 100 ? 'complete' : hasRecords ? 'active' : 'pending'
   const status = tone === 'complete' ? '达到目标' : !hasRecords ? '未登记' : quality ? '已有质检' : incoming ? '已有入库' : '已有到出料'

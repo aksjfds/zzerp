@@ -20,10 +20,11 @@ from modules.planning.quality_queries import order_labels
 from modules.planning.quality_timeline import batch_history, build_batches, event_time
 
 
-def ticket_results(issue, ticket_id, batch, label):
+def ticket_results(issue, ticket_id, batch, label, *, source_quantity=None):
     events = batch['events'] if batch else []
     owner, counting = issue.worker_id if issue is not None else None, True
-    totals = {owner: {'quantity': issue.quantity if owner else 0, 'good': 0, 'scrap': 0, 'lost': 0, 'defective': 0, 'transferred': 0, 'first_only': False}}
+    quantity = (issue.quantity if source_quantity is None else source_quantity) if owner else 0
+    totals = {owner: {'quantity': quantity, 'good': 0, 'scrap': 0, 'lost': 0, 'defective': 0, 'transferred': 0, 'first_only': False}}
     for event in events:
         if event['kind'] == 'return' and event['worker_id'] is not None:
             worker, quantity = event['worker_id'], int(event['quantity'])
@@ -49,7 +50,7 @@ def ticket_results(issue, ticket_id, batch, label):
         'lost_quantity': str(value['lost']), 'defective_quantity': str(value['defective']), 'good_quantity': str(value['good']), 'scrap_quantity': str(value['scrap']),
         'unsettled_quantity': str(value['quantity'] - value['good'] - value['scrap'] - value['lost'] - value['transferred']),
         'first_only': value['first_only'], 'created_at': event_time(issue.created_at) if issue is not None else events[0]['created_at'], 'note': issue.note if issue is not None else '',
-        'order_no': label['order_no'], 'product': label['product'], 'material': label['material'],
+        'version_value': label['version_value'], 'plan_no': label['plan_no'], 'product': label['product'], 'material': label['material'],
         'events': events} for worker, value in totals.items() if worker}
 
 
@@ -67,13 +68,16 @@ def return_worker_roots(workers):
         chain.c.source_return_id.is_(None)).subquery()
 
 
-def worker_piecework(page, page_size, worker_name, *, department_scope):
+def worker_piecework(page, page_size, worker_name, *, department_scope, plan_no="", product="", process=""):
     if department_scope not in {None, 'grinding'}:
         raise DomainError('worker_piecework_denied', '仅磨房或业务可查看工人计件结果', status_code=403)
     with SessionLocal() as session:
         all_ids = union(select_current(DepartmentWorkOrderMovement.worker_id).where(DepartmentWorkOrderMovement.document_type == 'piecework'),
             select_current(QcReworkEvent.worker_id).where(QcReworkEvent.action == 'return', QcReworkEvent.worker_id.is_not(None))).subquery()
         workers, total = worker_page(session, select(all_ids.c.worker_id), page, page_size, worker_name)
+        filtering = bool(plan_no.strip() or product.strip() or process.strip())
+        if filtering and total:
+            workers, _ = worker_page(session, select(all_ids.c.worker_id), 1, total, worker_name)
         if not workers:
             return [], total
         returns = return_worker_roots(workers)
@@ -100,7 +104,16 @@ def worker_piecework(page, page_size, worker_name, *, department_scope):
             for worker, result in ticket_results(None, row.source_pick_id, by_ticket[row.handoff_source_ref], labels[row.work_order_id]).items():
                 if worker in groups:
                     groups[worker]['tickets'].append(result)
+        if filtering:
+            for group in groups.values():
+                group['tickets'] = [ticket for ticket in group['tickets'] if (
+                    plan_no.strip().casefold() in ticket['plan_no'].casefold()
+                    and product.strip().casefold() in (ticket['product'] + ' ' + ticket['material']).casefold()
+                    and process.strip().casefold() in ticket['piecework_process'].casefold())]
+            groups = {key: group for key, group in groups.items() if group['tickets']}
+            total = len(groups)
         for group in groups.values():
             for key in ['quantity', 'good_quantity', 'scrap_quantity', 'lost_quantity', 'defective_quantity', 'unsettled_quantity']:
                 group[key] = str(sum(int(ticket[key]) for ticket in group['tickets']))
-        return list(groups.values()), total
+        result = list(groups.values())
+        return (result[(page - 1) * page_size:page * page_size] if filtering else result), total

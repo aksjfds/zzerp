@@ -1,3 +1,4 @@
+from modules.customer_orders.descriptor import MODULE as CUSTOMER_ORDERS
 from modules.department_assembly.descriptor import MODULE as DEPARTMENT_ASSEMBLY
 from modules.department_cnc.descriptor import MODULE as DEPARTMENT_CNC
 from modules.department_grinding.descriptor import MODULE as DEPARTMENT_GRINDING
@@ -22,6 +23,7 @@ MODULES = {
         ORGANIZATION,
         ENGINEERING,
         SALES,
+        CUSTOMER_ORDERS,
         PLANNING,
         DEPARTMENT_STAMP,
         DEPARTMENT_CNC,

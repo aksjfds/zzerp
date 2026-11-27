@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import { formatBusinessDateTime, formatTimeCell } from '@/shared/format/dateTime'
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -18,15 +19,15 @@ const vendorChoice = computed(() => data.value?.vendors.find(item => JSON.string
 const limit = computed(() => !data.value ? 0 : returning.value
   ? Number(BigInt(returning.value.quantity) - BigInt(returning.value.returned_quantity))
   : Number(BigInt(data.value.quantity) - BigInt(data.value.dispatched_quantity)))
-const ready = computed(() => data.value && data.value.quantity === data.value.dispatched_quantity && data.value.quantity === data.value.returned_quantity)
-const canOperate = computed(() => data.value?.plan_status === 'confirmed')
+const ready = computed(() => data.value && data.value.dispatched_quantity === data.value.returned_quantity && (data.value.plan_status === 'completed' || data.value.quantity === data.value.dispatched_quantity))
+const canOperate = computed(() => data.value?.plan_status === 'confirmed' || data.value?.plan_status === 'completed')
 function processName(process: string) { return process === 'etching' ? '蚀字' : '电镀' }
 const fields = computed<[string, string | null, string?][]>(() => [
-  ['产品', data.value?.product || ''], ['配件/装配体', data.value?.material || ''],
+  ['产品', data.value?.product || ''], ['配件', data.value?.material || ''],
   ['原加工厂商 / 工艺', null, 'vendor'], ['退货数量', null, 'quantity'], ['备注', null, 'note'],
 ])
 const draftFields = computed<[string, string | null][]>(() => [
-  ['产品', data.value?.product || ''], ['配件/装配体', data.value?.material || ''],
+  ['产品', data.value?.product || ''], ['配件', data.value?.material || ''],
   ['原加工厂商', vendorChoice.value?.vendor || ''], ['原工艺', vendorChoice.value ? processName(vendorChoice.value.process) : ''],
   ['退货数量', String(quantity.value ?? '')], ['备注', note.value.trim()],
 ])
@@ -41,6 +42,7 @@ async function load() {
 }
 function beginReturn(row: OutsourceDispatch) { returning.value = row; quantity.value = undefined; note.value = ''; saveError.value = ''; pending = undefined }
 function validate() {
+  if (!returning.value && data.value?.plan_status === 'completed') { saveError.value = '计划已完成，只能登记原有回料或转入仓库'; return false }
   if (!canOperate.value || !Number.isSafeInteger(quantity.value) || !quantity.value || quantity.value < 1 || quantity.value > limit.value) { saveError.value = `请输入1至${limit.value}的整数数量`; return false }
   if (!returning.value && !vendorChoice.value) { saveError.value = '请选择原加工厂商和工艺'; return false }
   saveError.value = ''; return true
@@ -77,7 +79,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
   <ElDialog :model-value="true" title="委外返修退货" width="min(760px, 96vw)" align-center :close-on-click-modal="!saving && !printing" :close-on-press-escape="!saving && !printing" :show-close="!saving && !printing" @close="emit('close')">
     <ElAlert v-if="error" :title="error" type="error" :closable="false" /><ElButton v-if="error" :loading="loading" @click="load">重新加载</ElButton>
     <template v-if="data">
-      <p><strong>{{ data.order_no }}</strong> · 已接收 {{ data.quantity }} / 已退货 {{ data.dispatched_quantity }} / 已回料 {{ data.returned_quantity }}</p>
+      <p><strong>{{ data.plan_no }}</strong> · 已接收 {{ data.quantity }} / 已退货 {{ data.dispatched_quantity }} / 已回料 {{ data.returned_quantity }}</p>
       <ElForm :disabled="saving || printing || !canOperate" @submit.prevent="save">
         <ProductionDocumentSheet v-if="!returning && limit > 0" title="委外返修退货单" number="未退货" :fields="fields">
           <template #vendor><ElSelect v-model="selectedVendor" aria-label="原加工厂商和工艺" :disabled="data.vendors.length === 1" placeholder="选择原厂商及工艺"><ElOption v-for="item in data.vendors" :key="JSON.stringify([item.process, item.vendor])" :value="JSON.stringify([item.process, item.vendor])" :label="`${item.vendor} · ${processName(item.process)}`" /></ElSelect><p v-if="!data.vendors.length">未找到此产品物料的原加工厂商记录</p></template>
@@ -87,12 +89,14 @@ onBeforeUnmount(() => { active = false; revision += 1 })
         <template v-if="returning"><p><strong>{{ returning.vendor }}</strong> · {{ processName(returning.process) }} · 待回料 {{ limit }}</p><ElFormItem label="厂商返修回料数量" required><ElInputNumber v-model="quantity" :min="1" :max="Math.max(1, limit)" :precision="0" /></ElFormItem><ElFormItem label="备注"><ElInput v-model="note" type="textarea" :rows="2" maxlength="1000" /></ElFormItem></template>
       </ElForm>
       <ElAlert v-if="saveError" :title="saveError" type="error" :closable="false" />
-      <ElTable :data="data.dispatches" row-key="id" empty-text="尚未退货厂商">
+      <DataTableCard embedded>
+<ElTable :data="data.dispatches" row-key="id" empty-text="尚未退货厂商">
         <ElTableColumn type="expand" width="44"><template #default="{ row }"><p>{{ row.actor_username }} · {{ formatBusinessDateTime(row.created_at) }} · {{ row.note }}</p><ElTable :data="row.returns" size="small" empty-text="等待厂商返修回料"><ElTableColumn prop="quantity" label="回料数量" width="110" /><ElTableColumn prop="actor_username" label="操作人" min-width="100" /><ElTableColumn prop="created_at" label="时间" min-width="180"  :formatter="formatTimeCell" /><ElTableColumn prop="note" label="备注" min-width="120" /></ElTable></template></ElTableColumn>
         <ElTableColumn prop="vendor" label="原加工厂商" min-width="140" /><ElTableColumn label="工艺" width="80"><template #default="{ row }">{{ processName(row.process) }}</template></ElTableColumn><ElTableColumn prop="quantity" label="退货数量" width="110" align="right" /><ElTableColumn prop="returned_quantity" label="回料数量" width="110" align="right" /><ElTableColumn label="操作" width="120"><template #default="{ row }"><ElButton link type="primary" :disabled="saving || printing || !canOperate || BigInt(row.returned_quantity) >= BigInt(row.quantity)" @click="beginReturn(row)">登记返修回料</ElButton></template></ElTableColumn>
       </ElTable>
+</DataTableCard>
       <div hidden><ProductionDocumentSheet ref="sheet" title="委外返修退货单" number="未退货" :fields="draftFields" /></div>
     </template>
-    <template #footer><ElButton :disabled="saving || printing" :loading="loading" @click="load">刷新</ElButton><ElButton :disabled="saving || printing" @click="emit('close')">关闭</ElButton><ElButton v-if="returning" :disabled="saving || printing" @click="returning = undefined; quantity = undefined; note = ''; saveError = ''">取消回料</ElButton><ElButton v-if="data && !returning && limit > 0" :loading="printing" :disabled="saving || loading || !canOperate" @click="print">打印</ElButton><ElButton v-if="data && limit > 0" type="primary" :loading="saving" :disabled="printing || loading || !canOperate" @click="save">{{ returning ? '登记返修回料' : '退货到原厂商' }}</ElButton><ElButton v-if="ready && !returning" type="primary" :disabled="saving || printing || loading || !canOperate" @click="emit('qcReturn')">回交QC</ElButton></template>
+    <template #footer><ElButton :disabled="saving || printing" :loading="loading" @click="load">刷新</ElButton><ElButton :disabled="saving || printing" @click="emit('close')">关闭</ElButton><ElButton v-if="returning" :disabled="saving || printing" @click="returning = undefined; quantity = undefined; note = ''; saveError = ''">取消回料</ElButton><ElButton v-if="data && !returning && limit > 0" :loading="printing" :disabled="saving || loading || !canOperate" @click="print">打印</ElButton><ElButton v-if="data && limit > 0" type="primary" :loading="saving" :disabled="printing || loading || !canOperate" @click="save">{{ returning ? '登记返修回料' : '退货到原厂商' }}</ElButton><ElButton v-if="ready && !returning" type="primary" :disabled="saving || printing || loading || !canOperate" @click="emit('qcReturn')">{{ data?.plan_status === 'completed' ? '转入仓库' : '回交QC' }}</ElButton></template>
   </ElDialog>
 </template>

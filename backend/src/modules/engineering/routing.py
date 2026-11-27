@@ -19,7 +19,7 @@ def validate_nodes(session, product_id, version, flow):
     ))}
     for node in flow.nodes:
         if node.type == "part" and node.bom_item_id not in bom:
-            raise DomainError("flow_part_bom_invalid", "配件节点必须引用当前外观版本 BOM", path="process_flow.nodes", element_id=node.id)
+            raise DomainError("flow_part_bom_invalid", "配件节点必须引用当前版本 BOM", path="process_flow.nodes", element_id=node.id)
     codes = {node.department_code for node in flow.nodes if node.type == "department"}
     validate_departments(session, codes)
     names = department_names(session, codes)
