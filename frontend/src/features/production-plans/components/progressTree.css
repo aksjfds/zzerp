@@ -3,11 +3,7 @@
 .progress-tree-fill :deep(.el-progress-bar), .progress-tree-fill :deep(.el-progress-bar__outer) { height: 100% !important; }
 .progress-tree-fill :deep(.el-progress-bar__outer) { background: transparent; border-radius: 0; }
 .progress-tree-fill :deep(.el-progress-bar__inner) { border-radius: 0; }
-.progress-tree-motion { transition: transform 150ms ease-out; }
-.progress-tree-motion:hover { transform: translateY(-1px); }
-.progress-tree-motion:active { transform: scale(.98); }
 .progress-tree-surface :deep(.el-progress-bar__inner) { transition: width 150ms ease-out; }
 @media (prefers-reduced-motion: reduce) {
-  .progress-tree-motion, .progress-tree-surface :deep(.el-progress-bar__inner) { transition: none; }
-  .progress-tree-motion:hover, .progress-tree-motion:active { transform: none; }
+  .progress-tree-surface :deep(.el-progress-bar__inner) { transition: none; }
 }

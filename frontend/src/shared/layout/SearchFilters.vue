@@ -30,7 +30,7 @@ defineEmits<{ submit: [event: Event] }>()
 .search-filters :deep(.el-date-editor) { width: 100%; min-width: 0; max-width: 100%; }
 .search-filters :deep(.el-input__wrapper),
 .search-filters :deep(.el-select__wrapper),
-.search-filters :deep(.el-range-editor) { min-height: 40px; border-radius: 8px; }
+.search-filters :deep(.el-range-editor) { min-height: max(40px, var(--el-component-size)); border-radius: 8px; }
 .search-filters :deep(.el-range-input) { min-width: 0; }
 .search-filters :deep(.search-actions) { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 0 auto; }
 .search-filters :deep(.el-button) { min-height: 40px; margin: 0; }

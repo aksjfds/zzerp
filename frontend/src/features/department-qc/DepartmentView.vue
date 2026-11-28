@@ -40,7 +40,6 @@ function changed(origin: 'handoffs' | 'materials' | 'ledger' | 'scrap') {
     <QcWorkersPanel v-if="catalog" />
     <QcWorkerWorkloadPanel v-else-if="workers" />
     <template v-else>
-    <DepartmentTodoPanel ref="todos" @navigate="navigateTodo" />
     <ElTabs v-model="tab" class="qc-tabs" @tab-change="todos?.refresh(); tab === 'stock' && stock?.refresh()">
       <ElTabPane label="生产安排" name="orders">
         <DepartmentWorkOrdersPanel ref="orders" department-code="qc" :query-orders="queryOrders"
@@ -56,6 +55,9 @@ function changed(origin: 'handoffs' | 'materials' | 'ledger' | 'scrap') {
           <QcMaterialsPanel ref="materials" @changed="changed('materials')" />
           <QcMaterialsPanel ref="scrapMaterials" scrap @changed="changed('scrap')" />
         </div>
+      </ElTabPane>
+      <ElTabPane label="待办处理" name="todos">
+        <DepartmentTodoPanel ref="todos" @navigate="navigateTodo" />
       </ElTabPane>
       <ElTabPane label="仓库库存" name="stock" lazy><DepartmentStockPanel ref="stock" @changed="todos?.refresh()" /></ElTabPane>
       <ElTabPane label="质检记录" name="quality" lazy><QualityPanel v-if="tab === 'quality'" :key="historyRevision" /></ElTabPane>

@@ -35,7 +35,7 @@ async function save() {
   if (!props.batch.source_kind) return
   saving.value = true
   try {
-    await saveInspection({ assignment_id: props.batch.assignment_id, source_kind: props.batch.source_kind, source_id: props.batch.id,
+    await saveInspection({ assignment_id: props.batch.assignment_id,
       lost_quantity: form.lost, good_quantity: form.good, scrap_quantity: form.scrap, rework_quantity: form.rework,
       repair_department_code: form.rework > 0 ? repairDepartment! : null, repair_kind: form.rework > 0 ? repairKind.value : null, request_id: requestId, note: form.note.trim() })
     if (active) { ElMessage.success('质检已登记'); emit('saved') }

@@ -1,3 +1,4 @@
+import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { getApiErrorDetail } from '@/api/request'
@@ -32,13 +33,12 @@ export const useEngineeringProductsStore = defineStore('engineeringProducts', ()
   let productRequest = 0
   const saving = ref(false)
 
-  async function loadProducts(page = 1, pageSize = 50) {
+  async function loadProducts(page = 1, pageSize = 50, tableQuery: TableQuery = {}) {
     const request = ++productsRequest
     productsLoading.value = true
     productsError.value = ''
-    products.value = []
     try {
-      const result = await queryProducts(page, pageSize)
+      const result = await queryProducts(page, pageSize, undefined, tableQuery)
       if (request !== productsRequest) return
       products.value = result.items
       productTotal.value = result.total

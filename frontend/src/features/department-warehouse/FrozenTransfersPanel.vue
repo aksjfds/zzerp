@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { formatTimeCell } from '@/shared/format/dateTime'
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -9,6 +10,8 @@ defineProps<{ canReceive: boolean }>()
 const emit = defineEmits<{ received: [] }>()
 
 type FrozenTransfer = {
+  version_value: string
+  material_no: string
   id: number
   ticket_no: string
   plan_no: string
@@ -102,15 +105,19 @@ defineExpose({ refresh })
 </script>
 
 <template>
-  <ElCard shadow="never">
+  <ElCard class="card-motion" shadow="never">
     <template #header>
       <div class="transfer-heading"><strong>冻结转仓待收</strong><ElButton size="small" :loading="loading" @click="refresh">刷新</ElButton></div>
     </template>
     <LoadErrorAlert :message="error" :loading="loading" @retry="refresh" />
     <ElTable v-loading="loading" :data="rows" row-key="id" empty-text="暂无待收转仓单">
       <ElTableColumn prop="source_department" label="来自" min-width="100" />
-      <ElTableColumn prop="product" label="产品" min-width="170" />
-      <ElTableColumn prop="material" label="配件" min-width="130" />
+      <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          {{ materialIdentity(materialRow)[field.key] }}
+        </template>
+      </ElTableColumn>
+
       <ElTableColumn prop="plan_no" label="计划号" min-width="130" />
       <ElTableColumn prop="quantity" label="数量" min-width="90" align="right" />
       <ElTableColumn prop="processing_status" label="加工状态" min-width="110" />

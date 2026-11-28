@@ -2,6 +2,7 @@
 
 from database import SessionLocal
 from domain.time import business_iso
+from query_filters import search_term, time_ordering
 from sqlalchemy import func
 
 from modules.planning.current_records import select_current
@@ -37,21 +38,21 @@ def worker_workload(page, page_size, name, *, department_scope):
         return result, total
 
 
-def worker_assignments(worker_id, page, page_size, *, department_scope, plan_no="", product="", date_from=None, date_to=None):
+def worker_assignments(worker_id, page, page_size, *, department_scope, plan_no="", product="", date_from=None, date_to=None, table_filters=None):
     require_qc(department_scope, writing=False)
     with SessionLocal() as session:
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         query = select_current(QcAssignment, QcInspection).outerjoin(
             QcInspection, QcInspection.assignment_id == QcAssignment.id).where(QcAssignment.worker_id == worker_id)
-        query = query.where(QcAssignment.work_order_id.in_(matching_material_orders(product, plan_no)))
+        query = query.where(QcAssignment.work_order_id.in_(matching_material_orders(product, plan_no, search=search_term(table_filters))))
         query = filter_dates(query, QcAssignment.created_at, date_from, date_to, timestamp=True)
         total = session.scalar(select_current(func.count()).select_from(query.subquery())) or 0
-        rows = session.execute(query.order_by(QcAssignment.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+        rows = session.execute(query.order_by(*time_ordering(table_filters, {'created_at': QcAssignment.created_at, 'inspected_at': QcInspection.created_at}, (QcAssignment.id.desc(),))).offset((page - 1) * page_size).limit(page_size)).all()
         labels = order_labels(session, {assignment.work_order_id for assignment, _ in rows})
         result = []
         for assignment, inspection in rows:
             label = labels[assignment.work_order_id]
-            result.append({key: label[key] for key in ('plan_no', 'product', 'material')} | {'id': assignment.id,
+            result.append({key: label[key] for key in ('plan_no', 'product', 'material', 'version_value')} | {'id': assignment.id,
                 'worker_name': assignment.worker_name, 'quantity': str(assignment.quantity),
                 'created_at': business_iso(assignment.created_at),
                 'inspected_at': business_iso(inspection.created_at) if inspection else None,

@@ -38,7 +38,7 @@ def validate_dispatch_source(session, order, payload):
         targets = route_targets(session, lot, order.production_plan_id)
         if any(row['target_order_id'] == order.id and row['warehouse_order_id'] == source.id for row in targets):
             return source, context
-    raise DomainError('warehouse_route_target', '请选择同版本计划中仓库节点的合法直接下游', status_code=409)
+    raise DomainError('warehouse_route_target', '库存与计划的物料或来源路线不匹配，仅允许来源本工序及直接下一工序收料', status_code=409)
 
 
 def dispatch_warehouse_in_session(session, order_id, payload: WarehouseDispatchCreate, *, department_scope, actor_user_id):
@@ -115,10 +115,10 @@ def record_manual_stock(payload, *, department_scope, actor_user_id):
                 require_effective(previous)
                 if previous.warehouse_order_id is not None:
                     raise DomainError('warehouse_manual_conflict', '提交标识已用于其他入库', status_code=409)
-                if (previous.product_id, previous.material_key, previous.quantity, previous.note, previous.actor_user_id, previous.stock_location, previous.finished_version,
+                if (previous.product_id, previous.material_key, previous.quantity, previous.note, previous.actor_user_id, previous.stock_location,
                     previous.processing_status, previous.version,
                     previous.completed_material_node_id, previous.completed_department_node_id) != (
-                    payload.product_id, payload.material_key, payload.quantity, payload.note, actor_user_id, payload.stock_location, payload.finished_version,
+                    payload.product_id, payload.material_key, payload.quantity, payload.note, actor_user_id, payload.stock_location,
                     payload.processing_status, payload.version,
                     payload.completed_material_node_id, payload.completed_department_node_id):
                     raise DomainError('warehouse_manual_conflict', '提交标识已用于其他入库', status_code=409)
@@ -139,8 +139,7 @@ def record_manual_stock(payload, *, department_scope, actor_user_id):
                 completed_material_node_id=checkpoint['material_node_id'] if checkpoint else None,
                 completed_department_node_id=checkpoint['department_node_id'] if checkpoint else None,
                 completed_department_code=checkpoint['department_code'] if checkpoint else None,
-                finished_version=catalog['version'] if payload.stock_location == 'finished' else None,
-                finished_version_value=catalog['version_value'] if payload.stock_location == 'finished' else '', material_key=payload.material_key,
+                material_key=payload.material_key,
                 quantity=payload.quantity, request_id=payload.request_id, actor_user_id=actor_user_id,
                 note=payload.note, product_label=catalog['product'], material_label=material['label'],
                 source_department_code=checkpoint['department_code'] if checkpoint else None, processing_status=payload.processing_status)

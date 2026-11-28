@@ -9,7 +9,6 @@
 :root .el-button--small { min-height: 28px; padding: 5px 10px; }
 :root .el-button.is-link { min-height: 28px; padding: 3px 2px; }
 :root .el-button.is-text { min-height: 32px; }
-:root .el-button:not(.is-disabled):focus-visible { outline: 2px solid var(--erp-focus); outline-offset: 2px; }
 :root .el-button--primary { --el-button-hover-bg-color: var(--erp-primary-strong); --el-button-hover-border-color: var(--erp-primary-strong); --el-button-hover-link-text-color: var(--erp-primary-strong); }
 :root .el-button--success { --el-button-hover-bg-color: var(--erp-success-strong); --el-button-hover-border-color: var(--erp-success-strong); --el-button-hover-link-text-color: var(--erp-success-strong); }
 :root .el-button--warning { --el-button-hover-bg-color: var(--erp-warning-strong); --el-button-hover-border-color: var(--erp-warning-strong); --el-button-hover-link-text-color: var(--erp-warning-strong); }
@@ -29,7 +28,12 @@
 :root .el-textarea__inner:hover { box-shadow: inset 0 0 0 1px var(--erp-text-secondary); }
 :root .el-input__wrapper.is-focus,
 :root .el-select__wrapper.is-focused,
-:root .el-textarea__inner:focus { box-shadow: inset 0 0 0 1px var(--erp-primary); outline: 2px solid var(--erp-focus); outline-offset: 2px; }
+:root .el-textarea__inner:focus,
+:root .el-range-editor.is-active,
+:root .el-date-editor.is-focus .el-input__wrapper,
+:root .el-cascader .el-input.is-focus .el-input__wrapper {
+  box-shadow: inset 0 0 0 1px var(--erp-border-strong), var(--erp-shadow-md);
+}
 :root .el-input__inner:focus-visible,
 :root .el-select__input:focus-visible { outline: none; }
 :root .el-input.is-disabled .el-input__wrapper,
@@ -42,6 +46,12 @@
 :root .el-form-item__error { line-height: 1.4; }
 :root .el-input-number { max-width: 100%; font-variant-numeric: tabular-nums; }
 :root .el-date-editor { max-width: 100%; }
+
+/* Card lift and shadows may extend beyond a tab pane; inner tables own scrolling. */
+:root .el-tabs__content:has(.card-motion) {
+  min-width: 0;
+  overflow: visible;
+}
 
 :root .el-table {
   max-width: 100%;
@@ -62,6 +72,8 @@
 :root .el-table th.el-table__cell > .cell { white-space: nowrap; }
 :root .el-table td.el-table__cell { padding: 9px 0; }
 :root .el-table .cell { line-height: 1.6; }
+/* Keep first/last row motion inside the existing table scroll viewport. */
+:root .el-table__body-wrapper .el-scrollbar__view { padding-block: 2px; }
 :root .el-table td.data-primary .cell { color: var(--erp-text); font-weight: 600; }
 :root .el-table td.data-metric .cell { color: var(--erp-primary-strong); font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
 :root .el-table td.data-reference .cell { color: var(--erp-text-secondary); font-size: 13px; font-weight: 500; }
@@ -224,10 +236,6 @@
 :root .el-radio, :root .el-checkbox { color: var(--erp-text-secondary); }
 :root .el-table__inner-wrapper::before { background: var(--erp-border); }
 :root .el-alert { padding: 12px 16px; }
-@media (hover: hover) and (pointer: fine) {
-  :root .el-button--primary:not(.is-disabled):not(.is-link):not(.is-text):hover { transform: translateY(-2px); }
-  :root .el-button--primary:not(.is-disabled):not(.is-link):not(.is-text):active { transform: scale(.98); }
-}
 @media (pointer: coarse) {
   :root .el-drawer__close-btn, :root .el-tabs__item,
   :root .el-radio, :root .el-select-dropdown__item,
@@ -241,5 +249,32 @@
   :root .el-button { transform: none !important; }
 }
 
-:root .el-checkbox__input.is-focus .el-checkbox__inner,
-:root .el-radio__input.is-focus .el-radio__inner { outline: 2px solid var(--erp-focus); outline-offset: 2px; }
+/* Element Plus also draws focus rings on siblings of hidden native inputs. */
+:root .el-checkbox__original:focus-visible + .el-checkbox__inner,
+:root .el-radio__original:focus-visible + .el-radio__inner,
+:root .el-radio-button__original-radio:focus-visible + .el-radio-button__inner,
+:root .el-switch__input:focus-visible ~ .el-switch__core,
+:root .el-month-table td:focus-visible .el-date-table-cell__text,
+:root .el-year-table td:focus-visible .el-date-table-cell__text,
+:root .el-rate:focus-visible .el-rate__icon.is-focus-visible { outline: none; }
+:root .el-radio:focus .el-radio__inner { box-shadow: none; }
+:root .el-radio__input.is-focus:not(.is-checked):not(.is-disabled) .el-radio__inner { border-color: var(--el-border-color); }
+
+:root button:not(:disabled):not(.is-disabled):focus-visible,
+:root .el-tabs__item:not(.is-disabled):focus-visible,
+:root .el-checkbox__original:focus-visible + .el-checkbox__inner,
+:root .el-radio__original:focus-visible + .el-radio__inner,
+:root .el-radio-button__original-radio:focus-visible + .el-radio-button__inner,
+:root .el-switch__input:focus-visible ~ .el-switch__core { box-shadow: var(--erp-shadow-md); }
+
+@media (hover: hover) and (pointer: fine) {
+  :root :is(.el-input__wrapper, .el-select__wrapper, .el-textarea__inner):where(:not(.is-disabled):not(:disabled):not(:has(:disabled))):hover {
+    box-shadow: inset 0 0 0 1px var(--erp-primary), var(--erp-shadow-md);
+  }
+  :root button:where(:not(:disabled):not(.is-disabled):not(.is-loading):not(.card-motion)):hover { box-shadow: var(--erp-shadow-md); }
+}
+
+:root :is(.el-input__wrapper, .el-select__wrapper, .el-textarea__inner):where(:not(.is-disabled):not(:disabled):not(:has(:disabled))):active {
+  box-shadow: inset 0 0 0 1px var(--erp-primary), var(--erp-shadow-sm);
+}
+:root button:where(:not(:disabled):not(.is-disabled):not(.is-loading):not(.card-motion)):active { box-shadow: var(--erp-shadow-sm); }

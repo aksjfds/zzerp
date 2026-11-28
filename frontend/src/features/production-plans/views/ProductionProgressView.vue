@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import PageHeader from '@/shared/layout/PageHeader.vue'
 import DepartmentLedgerPanel from '../components/DepartmentLedgerPanel.vue'
 import ProductionBoard from '../components/ProductionBoard.vue'
@@ -9,13 +10,17 @@ import WarehousePanel from '../components/WarehousePanel.vue'
 import OutsourcingPanel from '../components/OutsourcingPanel.vue'
 
 const tab = ref('orders')
+const route = useRoute()
+watch(() => [route.query.planId, route.query.productId, route.query.schedule], () => {
+  if (route.query.planId && route.query.productId) tab.value = 'orders'
+})
 </script>
 
 <template>
   <main class="department-page">
     <PageHeader section-name="生产协同" page-title="生产进度" />
       <ElTabs v-model="tab" class="workspace-tabs">
-        <ElTabPane label="生产进度" name="orders"><ProductionBoard /></ElTabPane>
+        <ElTabPane label="生产计划" name="orders"><ProductionBoard /></ElTabPane>
         <ElTabPane label="物料交接" name="handoffs" lazy><HandoffTicketCard history /></ElTabPane>
         <ElTabPane label="委外加工" name="outsourcing" lazy><OutsourcingPanel :active="tab === 'outsourcing'" /></ElTabPane>
         <ElTabPane label="质检记录" name="quality" lazy><QualityPanel /></ElTabPane>

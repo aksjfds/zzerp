@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Query
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
 from modules.department_outsource.api import (
     dispatch_outsource,
     dispatch_rework_outsource,
@@ -15,6 +17,7 @@ from schemas.outsourcing import (
     OutsourceReworkDispatchCreate,
     OutsourceReworkInfo,
 )
+from schemas.table_filters import TableFilters
 
 from routers.department_workspace import (
     MovementOperator,
@@ -39,8 +42,8 @@ def outsourcing_rework_dispatch(ticket_id: int, payload: OutsourceReworkDispatch
 
 
 @operations.get('/outsourcing/receipts', response_model=OutsourceReceiptEnvelope)
-def outsourcing_receipts(page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=100), receipt_id: int | None = Query(default=None, gt=0), *, user: WorkOrderReader):
-    data, total = outsource_receipts(page, page_size, department_scope=user['department_code'], receipt_id=receipt_id)
+def outsourcing_receipts(page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=100), receipt_id: int | None = Query(default=None, gt=0), *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader):
+    data, total = outsource_receipts(page, page_size, department_scope=user['department_code'], receipt_id=receipt_id, table_filters=table_filters)
     return {'data': data, 'total': total}
 
 

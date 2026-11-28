@@ -1,8 +1,10 @@
+import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import axios from 'axios'
 import { service } from '@/api/request'
 
 export type DepartmentReportType = 'issues' | 'grinding_workers' | 'qc_workers' | 'outsource'
 export type DepartmentReportFilters = {
+  table_filters?: TableQuery
   report_type: DepartmentReportType; date_from?: string; date_to?: string; plan_nos: string[]
   product: string; worker: string; process: string; vendor: string
 }

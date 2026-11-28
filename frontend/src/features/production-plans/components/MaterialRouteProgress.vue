@@ -22,7 +22,7 @@ const nodes = computed(() => props.material.work_orders.map((order, index, order
     <div class="route-strip" tabindex="0" role="group" :aria-label="`${material.part_name}完整路线，可横向滚动`">
       <ol class="route-nodes">
         <li v-for="(node, index) in nodes" :key="node.order.id" class="route-step">
-          <div class="route-node" tabindex="0" :class="`is-${node.progress.tone}`" :aria-label="`${node.label}，${node.progress.status}，${node.progress.label}${node.progress.quantity}，目标${node.order.plan_quantity}，进度${node.progress.percentage}%`">
+          <div class="route-node card-motion" tabindex="0" :class="`is-${node.progress.tone}`" :aria-label="`${node.label}，${node.progress.status}，${node.progress.label}${node.progress.quantity}，目标${node.order.plan_quantity}，进度${node.progress.percentage}%`">
             <ElProgress class="node-progress" :percentage="node.progress.percentage" :show-text="false" :stroke-width="72" :color="node.progress.tone === 'complete' ? 'var(--erp-success-soft)' : 'var(--erp-primary-soft)'" aria-hidden="true" /><span class="node-heading"><span class="node-name">{{ node.label }}</span><span v-if="node.branchCount > 1" class="branch-count">{{ node.branchCount }}路</span></span>
             <span class="node-quantity"><span>{{ node.progress.label }}</span><strong>{{ node.progress.quantity }}</strong><span>/ {{ node.order.plan_quantity }}</span></span>
             <div v-if="node.order.department_code !== 'warehouse'" class="node-schedule"><ScheduleDateInput v-if="editing" :model-value="dates[node.order.id] ?? null" :disabled="saving" @update:model-value="emit('dateChanged', node.order.id, $event)" /><span v-else>{{ node.order.scheduled_date || '未安排' }}</span></div>
@@ -45,12 +45,9 @@ h4 { margin: 0 0 4px; color: var(--erp-text); font-size: 14px; line-height: 1.5;
 .route-strip { overflow-x: auto; min-width: 0; padding: 4px 2px 8px; margin: 4px; scrollbar-width: thin; scrollbar-color: var(--erp-border-strong) transparent; border-radius: 8px; }
 .route-nodes { display: flex; align-items: center; width: max-content; min-width: 100%; margin: 0; padding: 0; list-style: none; }
 .route-step { display: flex; align-items: center; flex: 1 0 auto; min-width: 0; }
-.route-node { position: relative; isolation: isolate; overflow: hidden; display: grid; grid-template-columns: minmax(100px, 1fr) auto; grid-template-areas: "heading schedule" "quantity schedule"; align-items: center; gap: 8px 16px; flex: 1 0 auto; width: max-content; min-width: clamp(308px, 26vw, 368px); box-sizing: border-box; padding: 10px 12px; text-align: left; color: var(--erp-text-secondary); background: var(--erp-surface); border: 1px solid var(--erp-border); border-radius: 8px; cursor: pointer; font: inherit; box-shadow: var(--erp-shadow-sm); transition: transform 150ms ease-out, box-shadow 150ms ease-out, border-color 150ms ease-out; }
+.route-node { position: relative; isolation: isolate; overflow: hidden; display: grid; grid-template-columns: minmax(100px, 1fr) auto; grid-template-areas: "heading schedule" "quantity schedule"; align-items: center; gap: 8px 16px; flex: 1 0 auto; width: max-content; min-width: clamp(308px, 26vw, 368px); box-sizing: border-box; padding: 10px 12px; text-align: left; color: var(--erp-text-secondary); background: var(--erp-surface); border: 1px solid var(--erp-border); border-radius: 8px; cursor: pointer; font: inherit; box-shadow: var(--erp-shadow-sm); }
 .route-node.is-active { border-color: var(--erp-primary); }
 .route-node.is-complete { border-color: var(--erp-success); }
-.route-node:hover { border-color: var(--erp-primary); box-shadow: var(--erp-shadow-md); transform: translateY(-1px); }
-.route-node:active { transform: scale(.98); box-shadow: var(--erp-shadow-sm); }
-.route-node:focus-visible, .route-strip:focus-visible { outline: 2px solid var(--erp-focus); outline-offset: 2px; }
 .node-schedule { grid-area: schedule; justify-self: end; font-size: 12px; }
 .node-heading { grid-area: heading; display: flex; align-items: center; gap: 8px; }
 .node-progress { position: absolute; inset: 0; pointer-events: none; z-index: -1; }
@@ -66,5 +63,5 @@ h4 { margin: 0 0 4px; color: var(--erp-text); font-size: 14px; line-height: 1.5;
 .route-connector svg { width: 22px; height: 16px; stroke: var(--erp-border-strong); stroke-width: 1.5; }
 @media (max-width: 900px) { .material-route { grid-template-columns: 140px minmax(0, 1fr); }.material-heading { padding-left: 12px; gap: 8px; } }
 @media (max-width: 520px) { .material-route { grid-template-columns: 108px minmax(0, 1fr); padding-right: 8px; }.material-heading { padding-left: 8px; padding-right: 8px; }.tree-branch { display: none; } }
-@media (prefers-reduced-motion: reduce) { .route-node, .node-progress :deep(.el-progress-bar__inner) { transition: none; }.route-node:hover, .route-node:active { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .node-progress :deep(.el-progress-bar__inner) { transition: none; } }
 </style>

@@ -1,11 +1,14 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
+import { computed as localComputed } from 'vue'
+import { localFilter } from '@/shared/table/localFilter'
+import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
+const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
 import { HandoffTraceDialog } from '@/features/handoff-documents'
 const traceNumber = ref<string>()
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
-import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import type { MaterialHistoryFilters } from '../api/plans'
 import { formatBusinessDateTime, formatTimeCell } from '@/shared/format/dateTime'
-import { labelName } from '@/shared/format/labelName'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
@@ -25,14 +28,13 @@ const printRecord = ref<DepartmentLedgerMovement>()
 const documentsVisible = ref(false)
 const total = ref(0), page = ref(1), loading = ref(false), error = ref('')
 const selected = ref<DepartmentLedgerRecord>(), reason = ref(''), saving = ref(false), saveError = ref('')
-const planNo = ref(''), product = ref(''), dates = ref<[string, string]>()
+const planNo = ref('')
 const appliedFilters = ref<MaterialHistoryFilters>({})
 function search() {
-  if (dates.value && dates.value[0] > dates.value[1]) { error.value = '开始日期不能晚于结束日期'; return }
-  appliedFilters.value = { plan_no: planNo.value.trim(), product: product.value.trim(), date_from: dates.value?.[0], date_to: dates.value?.[1] }
+  appliedFilters.value = { search: planNo.value.trim() }
   page.value = 1; void load()
 }
-function resetSearch() { planNo.value = ''; product.value = ''; dates.value = undefined; search() }
+function resetSearch() { planNo.value = ''; search() }
 let active = true, revision = 0
 defineExpose({ refresh: () => load() })
 function print(row: DepartmentLedgerRecord) { if (row.movement && !row.revoked_at) printRecord.value = row.movement }
@@ -65,9 +67,9 @@ async function saveRevoke() {
 }
 async function load() {
   const current = ++revision
-  loading.value = true; error.value = ''; rows.value = []
+  loading.value = true; error.value = ''
   try {
-    const result = await (props.queryLedger ?? queryDepartmentLedger)(page.value, props.departmentCode, undefined, props.workOrderId, appliedFilters.value)
+    const result = await (props.queryLedger ?? queryDepartmentLedger)(page.value, props.departmentCode, undefined, props.workOrderId, { ...appliedFilters.value, ...timeQuery.value })
     if (!active || current !== revision) return
     if (!result.data.length && page.value > 1 && result.total <= (page.value-1)*50) {
       page.value = Math.max(1,Math.ceil(result.total/50)); await load(); return
@@ -80,9 +82,11 @@ async function load() {
 onMounted(load)
 watch(() => props.active, value => { if (value) void load() })
 onBeforeUnmount(() => { active = false; revision += 1 })
+
+const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['order_no', 'plan_no', 'product', 'material'], () => true))
 </script>
 <template>
-  <DataTableCard class="ledger-card">
+  <DataTableCard class="ledger-card" v-model:search="planNo" search-placeholder="订单号 / 计划号 / 产品 / 配件" @search="search" @reset-search="resetSearch" :search-loading="loading">
 <template #title>{{ workOrderId ? '工单物料与派工流水' : '部门物料流水' }}</template>
 <template #actions><ElButton v-if="!workOrderId" @click="documentsVisible = true">交接单据</ElButton>
 <ElButton :loading="loading" @click="load">刷新</ElButton></template>
@@ -91,38 +95,33 @@ onBeforeUnmount(() => { active = false; revision += 1 })
 
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     </template>
-<template #filters><SearchFilters  @submit.prevent="search">
-      <ElFormItem><ElInput v-model="planNo" aria-label="订单号 / 计划号" placeholder="订单号 / 计划号" clearable maxlength="200" /></ElFormItem>
-      <ElFormItem><ElInput v-model="product" aria-label="产品" placeholder="产品 / 配件" clearable maxlength="200" /></ElFormItem>
-      <ElFormItem><ElDatePicker v-model="dates" aria-label="操作日期" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" range-separator="至" clearable /></ElFormItem>
-      <ElFormItem class="search-actions"><ElButton type="primary" native-type="submit" :loading="loading">查询</ElButton><ElButton @click="resetSearch">重置</ElButton></ElFormItem>
-    </SearchFilters></template>
 
-    <ElTable v-if="!error" v-loading="loading" :data="rows" :row-key="rowKey" empty-text="暂无部门流水">
-      <ElTableColumn label="类型" min-width="110">
+
+    <ElTable @sort-change="onTimeSort" v-loading="loading" :data="localRows" :row-key="rowKey" empty-text="暂无部门流水">
+      <ElTableColumn label="类型" width="120">
         <template #default="{ row }"><span>{{ row.label }}</span><ElTag v-if="row.revoked_at" class="revoked-tag" type="info" size="small">已撤回</ElTag></template>
       </ElTableColumn>
-      <ElTableColumn label="来自/到达" min-width="140">
-        <template #default="{ row }">{{ row.counterpart }}</template>
+      <ElTableColumn label="交接" min-width="190">
+        <template #default="{ row }">{{ row.handoff }}</template>
       </ElTableColumn>
-      <ElTableColumn class-name="data-primary" label="产品" min-width="190">
-        <template #default="{ row }">{{ row.product }} · {{ row.version_value }}</template>
+      <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          {{ materialIdentity(materialRow)[field.key] }}
+        </template>
       </ElTableColumn>
-      <ElTableColumn class-name="data-primary" label="配件" min-width="240">
-        <template #default="{ row }">{{ labelName(row.material) }}</template>
-      </ElTableColumn>
+
       <ElTableColumn class-name="data-reference" label="订单号 / 计划号" min-width="160"><template #default="{ row }">{{ row.order_no || row.plan_no }}</template></ElTableColumn>
-      <ElTableColumn class-name="data-metric" prop="quantity" label="数量" min-width="120" align="right" />
-      <ElTableColumn prop="actor_username" label="操作人" min-width="100" />
-      <ElTableColumn class-name="data-secondary" prop="created_at" label="时间" min-width="180"  :formatter="formatTimeCell" />
-      <ElTableColumn label="关联单号" min-width="160"><template #default="{ row }"><ElButton v-for="number in row.ticket_nos" :key="number" link type="primary" @click="traceNumber = number">{{ number }}</ElButton></template></ElTableColumn>
-      <ElTableColumn label="操作" min-width="130"><template #default="{ row }">
+      <ElTableColumn class-name="data-metric" prop="quantity" label="数量" width="90" align="right" />
+      <ElTableColumn prop="actor_username" label="操作人" width="120" />
+      <ElTableColumn sortable class-name="data-secondary" prop="created_at" label="时间" width="160"  :formatter="formatTimeCell" />
+      <ElTableColumn label="关联单号" width="180"><template #default="{ row }"><ElButton v-for="number in row.ticket_nos" :key="number" link type="primary" @click="traceNumber = number">{{ number }}</ElButton></template></ElTableColumn>
+      <ElTableColumn label="操作" width="130"><template #default="{ row }">
         <ElButton v-if="!row.revoked_at && row.movement?.direction === 'issue' && (row.movement.ticket_no || row.movement.quality_status === 'scrap')" link type="primary" @click="print(row)">打印</ElButton>
         <span v-if="canOperate" :title="row.revoke_blocker || ''"><ElButton link type="danger" :disabled="saving || !row.can_revoke" @click="openRevoke(row)">撤回</ElButton></span>
       </template></ElTableColumn>
       <ElTableColumn class-name="data-secondary" label="备注" min-width="240"><template #default="{ row }">{{ row.note }}<div v-if="row.revoked_at" class="revocation-meta"><strong>撤回：{{ row.revoke_reason }}</strong><div>{{ row.revoked_by }} · {{ formatBusinessDateTime(row.revoked_at) }}</div></div></template></ElTableColumn>
     </ElTable>
-    <ElPagination v-if="!error" v-model:current-page="page" :total="total" :page-size="50" layout="prev, pager, next, total" @current-change="load" />
+    <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
     <ProductionDocumentPrintDialog v-if="printRecord" :document="{ kind: 'issue', record: printRecord }" @close="printRecord = undefined" />
     <IssuedDocumentsDialog v-if="documentsVisible" :department-code="departmentCode" @close="documentsVisible = false" />
     <ElDialog :model-value="!!selected" title="撤回操作" width="min(480px, 94vw)" align-center :show-close="!saving" :close-on-click-modal="false" :close-on-press-escape="!saving" @update:model-value="visibilityChanged">

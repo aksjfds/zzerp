@@ -29,13 +29,15 @@ function warehouseTabChanged(name: string | number) {
 <template>
   <main class="department-page">
     <PageHeader section-name="仓库管理" page-title="仓库工作台" />
-    <DepartmentTodoPanel ref="todos" warehouse @navigate="navigateTodo" @changed="warehousePanel?.refresh(); warehouseTickets?.refresh()" />
     <div class="warehouse-workspace">
       <ElTabs v-model="warehouseTab" class="workspace-tabs warehouse-tabs" @tab-change="warehouseTabChanged">
         <ElTabPane label="物料交接" name="handoffs" lazy>
           <div class="warehouse-tab-content">
             <HandoffTicketsPanel ref="warehouseTickets" :key="`warehouse-tickets:${code}:${operationRevision}`" :department-code="code" @changed="warehousePanel?.refresh(); warehouseLedger?.refresh(); todos?.refresh()" />
           </div>
+        </ElTabPane>
+        <ElTabPane label="待办处理" name="todos">
+          <DepartmentTodoPanel ref="todos" warehouse @navigate="navigateTodo" @changed="warehousePanel?.refresh(); warehouseTickets?.refresh()" />
         </ElTabPane>
         <ElTabPane label="库存" name="stock" lazy>
           <WarehousePanel ref="warehousePanel" :key="`${code}:${operationRevision}`" :can-dispatch="auth.user?.department_code === code && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)" @dispatched="warehouseLedger?.refresh(); todos?.refresh()" />

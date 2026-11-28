@@ -1,8 +1,10 @@
 from datetime import date
 
 from database import SessionLocal
+from query_filters import search_term, time_ordering
 from sqlalchemy import case, func, select
 
+from modules.customer_orders.order_api import order_dates_projection
 from modules.errors import DomainError
 from modules.organization.read_api import department_label
 from modules.planning.persistence import (
@@ -28,12 +30,15 @@ def literal_contains(value):
     return '%' + value.strip().replace('!', '!!').replace('%', '!%').replace('_', '!_') + '%'
 
 
+SOURCE_DATES = order_dates_projection()
+
+
 def plan_ordering(sort_by, sort_direction):
     plan = ProductionPlan
     supported = {
         'status': case({'draft': 0, 'confirmed': 1, 'completed': 2, 'cancelled': 3}, value=plan.status, else_=4),
-        'order_date': plan.order_date,
-        'delivery_date': plan.delivery_date,
+        'order_date': SOURCE_DATES.c.order_date,
+        'delivery_date': SOURCE_DATES.c.delivery_date,
     }
     column = supported.get(sort_by)
     stable = (plan.updated_at.desc(), plan.id.desc())
@@ -55,11 +60,22 @@ def list_order_plan_links(customer_order_ids: list[int]) -> list[dict]:
                 for order_id, product_id, plan_id, number in rows]
 
 
+def plan_product_filter(term):
+    pattern = literal_contains(term)
+    item, route = ProductionPlanItem, PlanProductRoute
+    return select(item.product_id).where(item.production_plan_id == ProductionPlan.id,
+        item.factory_code.ilike(pattern, escape='!') | item.product_name.ilike(pattern, escape='!')
+        | select(route.product_id).where(route.production_plan_id == item.production_plan_id,
+            route.product_id == item.product_id,
+            route.part_no.ilike(pattern, escape='!') | route.part_name.ilike(pattern, escape='!')).correlate(item).exists()).exists()
+
+
 def list_plans(
     page: int, page_size: int, *, plan_no: str | None = None, product_keyword: str | None = None,
     order_from: date | None = None, order_to: date | None = None,
     delivery_from: date | None = None, delivery_to: date | None = None,
     sort_by: str | None = None, sort_direction: str = 'asc', kind=None, plan_id: int | None = None, is_completed: bool | None = None,
+    table_filters=None,
 ) -> tuple[list[dict], int]:
     conditions = []
     if is_completed is not None:
@@ -73,17 +89,10 @@ def list_plans(
     if plan_no and plan_no.strip():
         conditions.append(ProductionPlan.plan_no.ilike(literal_contains(plan_no), escape='!'))
     if product_keyword and product_keyword.strip():
-        pattern = literal_contains(product_keyword)
-        item = ProductionPlanItem
-        conditions.append(select(item.product_id).where(
-            item.production_plan_id == ProductionPlan.id,
-            item.factory_code.ilike(pattern, escape='!') | item.product_name.ilike(pattern, escape='!') | select(PlanProductRoute.product_id).where(
-                PlanProductRoute.production_plan_id == item.production_plan_id, PlanProductRoute.product_id == item.product_id,
-                PlanProductRoute.part_no.ilike(pattern, escape='!') | PlanProductRoute.part_name.ilike(pattern, escape='!')).correlate(item).exists(),
-        ).exists())
+        conditions.append(plan_product_filter(product_keyword))
     for first, last, column, label, path in (
-        (order_from, order_to, ProductionPlan.order_date, '下单日期', 'order_from'),
-        (delivery_from, delivery_to, ProductionPlan.delivery_date, '交货日期', 'delivery_from'),
+        (order_from, order_to, SOURCE_DATES.c.order_date, '下单日期', 'order_from'),
+        (delivery_from, delivery_to, SOURCE_DATES.c.delivery_date, '交货日期', 'delivery_from'),
     ):
         if first and last and first > last:
             raise DomainError('plan_date_range_invalid', f'{label}开始日期不能晚于结束日期', path=path)
@@ -91,16 +100,19 @@ def list_plans(
             conditions.append(column >= first)
         if last:
             conditions.append(column <= last)
-    statement = select(ProductionPlan).where(*conditions)
+    term = search_term(table_filters)
+    if term:
+        conditions.append(ProductionPlan.plan_no.icontains(term, autoescape=True) | plan_product_filter(term))
+    statement = select(ProductionPlan).outerjoin(SOURCE_DATES, SOURCE_DATES.c.id == ProductionPlan.customer_order_id).where(*conditions)
     with SessionLocal() as session:
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         plans = list(session.scalars(
             statement
-            .order_by(*plan_ordering(sort_by, sort_direction))
+            .order_by(*time_ordering(table_filters, {'order_date': SOURCE_DATES.c.order_date, 'delivery_date': SOURCE_DATES.c.delivery_date, 'created_at': ProductionPlan.created_at}, plan_ordering(sort_by, sort_direction)))
             .offset((page - 1) * page_size)
             .limit(page_size)
         ))
-        total = session.scalar(select(func.count()).select_from(ProductionPlan).where(*conditions)) or 0
+        total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
         return serialize_plans(session, plans), total
 
 

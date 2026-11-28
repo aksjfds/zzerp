@@ -24,7 +24,12 @@ from modules.planning.persistence import (
     WarehouseLot,
 )
 from modules.planning.queries import load_plan
-from modules.planning.snapshots import handoff_contexts, item_key, snapshot_items
+from modules.planning.snapshots import (
+    handoff_contexts,
+    item_key,
+    material_number,
+    snapshot_items,
+)
 from modules.planning.stock_metadata import stock_metadata
 
 
@@ -53,6 +58,8 @@ def pending_transfers(page, page_size, *, department_scope):
         return [{
             'id': movement.id, 'ticket_no': handoff_number(numbers[movement.id]), 'plan_no': plan.plan_no,
             'product': f'{items[item_key(order)].factory_code} · {items[item_key(order)].product_name}',
+            'version_value': items[item_key(order)].version_value,
+            'material_no': material_number(contexts[item_key(order)], movement.output_material_node_id or order.material_node_id),
             'material': contexts[item_key(order)]['materials'][movement.output_material_node_id or order.material_node_id],
             'source_department': names[movement.source_department_code or contexts[item_key(order)]['departments'][order.department_node_id]]
                 + ('QC' if contexts[item_key(order)]['departments'][order.department_node_id] == 'qc' else ''),

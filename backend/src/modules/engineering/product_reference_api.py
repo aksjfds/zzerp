@@ -4,8 +4,10 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from domain.errors import DomainViolation
+from domain.handoff_routes import department_occurrences, resolve_handoff_routes
 from domain.process_flow import validate_process_flow
 from domain.product import ProductDesignSnapshot, ProductReference, SnapshotBomItem
+from domain.route_order import department_route_order
 from pydantic import ValidationError
 from schemas.engineering import ProcessFlowPayload
 from sqlalchemy import select, tuple_
@@ -185,6 +187,17 @@ def capture_product_snapshot(
     )
 
 
+def read_product_route_values(session, product_id: int, version: int):
+    """Read a manual-stock version's route without acquiring a product write lock."""
+    flow = session.scalar(select(ProductProcessFlow).where(
+        ProductProcessFlow.product_id == product_id, ProductProcessFlow.product_version == version))
+    if flow is None:
+        return None
+    bom = list(session.scalars(select(ProductBom).where(
+        ProductBom.product_id == product_id, ProductBom.product_version == version)))
+    return flow.flow_json, [{'id': row.id, 'part_no': row.part_no, 'part_name': row.part_name, 'pcs': row.pcs} for row in bom]
+
+
 def warehouse_catalog(session, keyword='', product_id=None, *, version=None):
     """Saved-version warehouse choices, without granting engineering management access."""
     from domain.process_flow import material_routes
@@ -216,13 +229,16 @@ def warehouse_catalog(session, keyword='', product_id=None, *, version=None):
     if flow_row:
         flow = ProcessFlowPayload.model_validate(flow_row.flow_json)
         nodes = {node.id: node for node in flow.nodes}
+        occurrences = department_occurrences(resolve_handoff_routes(flow),
+            {node.id: node.department_code for node in flow.nodes if node.type == 'department'}, department_route_order(flow))
         parts = {node.id: {'part_no': bom[node.bom_item_id].part_no} for node in flow.nodes if node.type == 'part'}
         for route in material_routes(flow):
             route_context = {'parts': parts, 'requirements': {route.material_node_id: {
                 node: bom[nodes[node].bom_item_id].pcs for node in route.part_node_ids}}}
             checkpoints.append({'material_key': material_stock_key(route_context, route.material_node_id),
                 'material_node_id': route.material_node_id, 'department_node_id': route.department_node_id,
-                'department_code': nodes[route.department_node_id].department_code})
+                'department_code': nodes[route.department_node_id].department_code,
+                'department_occurrence': occurrences[(route.material_node_id, route.department_node_id)]})
             if route.material_node_id in parts:
                 continue
             members = sorted((bom[nodes[node].bom_item_id] for node in route.part_node_ids), key=lambda row: row.part_no)

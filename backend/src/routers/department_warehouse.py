@@ -1,6 +1,7 @@
 from datetime import date
+from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from modules.department_warehouse.api import (
     create_purchase,
     dispatch_plans,
@@ -22,6 +23,7 @@ from schemas.purchasing import (
     PurchaseWorkOrderEnvelope,
 )
 from schemas.revocations import DepartmentLedgerEnvelope
+from schemas.table_filters import TableFilters
 from schemas.warehouse import (
     FrozenTransferReceipt,
     FrozenTransfersEnvelope,
@@ -44,9 +46,9 @@ router = APIRouter(prefix='/departments/warehouse', tags=['warehouse'])
 def warehouse_ledger(
     page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=200),
     plan_no: str = Query(default="", max_length=200), product: str = Query(default="", max_length=200),
-    date_from: date | None = None, date_to: date | None = None, *, user: WorkOrderReader,
+    date_from: date | None = None, date_to: date | None = None, *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader,
 ):
-    data, total = list_ledger(page, page_size, department_scope=user['department_code'], plan_no=plan_no, product=product, date_from=date_from, date_to=date_to)
+    data, total = list_ledger(page, page_size, department_scope=user['department_code'], plan_no=plan_no, product=product, date_from=date_from, date_to=date_to, table_filters=table_filters)
     return {'data': data, 'total': total}
 
 
@@ -93,8 +95,8 @@ def warehouse_manual_create(payload: WarehouseManualCreate, *, user: MovementOpe
 
 @operations.get("/warehouse/stocks", response_model=WarehouseStocksEnvelope)
 def warehouse_stock_list(page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=100),
-    keyword: str = Query(default="", max_length=100), stock_location: str | None = None, date_from: date | None = None, date_to: date | None = None, *, user: WorkOrderReader):
-    data, total = warehouse_stocks(page, page_size, department_scope=user["department_code"], keyword=keyword, stock_location=stock_location, date_from=date_from, date_to=date_to)
+    keyword: str = Query(default="", max_length=100), stock_location: str | None = None, date_from: date | None = None, date_to: date | None = None, *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader):
+    data, total = warehouse_stocks(page, page_size, department_scope=user["department_code"], keyword=keyword, stock_location=stock_location, date_from=date_from, date_to=date_to, table_filters=table_filters)
     return {"data": data, "total": total}
 
 

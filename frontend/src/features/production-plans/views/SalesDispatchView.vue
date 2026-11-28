@@ -5,6 +5,7 @@ import { useAuthStore } from '@/stores/auth'
 import PageHeader from '@/shared/layout/PageHeader.vue'
 import FinishedStocksCard from '../components/FinishedStocksCard.vue'
 import SalesDispatchDialog from '../components/SalesDispatchDialog.vue'
+import SalesDispatchRecordsCard from '../components/SalesDispatchRecordsCard.vue'
 
 const auth = useAuthStore()
 const tab = ref('stocks'), refreshVersion = ref(0), selectingOrderId = ref<number>(), selectedProductIds = ref<number[]>([])
@@ -34,6 +35,7 @@ function saved() { shipping.value = undefined; refreshVersion.value++ }
             <ElButton v-else link type="primary" :disabled="selectingOrderId !== undefined" @click="selectOrder(order)">销售出库</ElButton>
           </template>
         </CustomerOrdersCard>
+        <SalesDispatchRecordsCard :refresh-version="refreshVersion" />
       </ElTabPane>
     </ElTabs>
     <SalesDispatchDialog v-if="shipping" :order="shipping.order" :products="shipping.products" @close="shipping = undefined" @saved="saved" />

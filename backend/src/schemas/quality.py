@@ -32,8 +32,6 @@ class QcScrapBatchEnvelope(PlanningModel):
 class QcInspectionCreate(PlanningModel):
     assignment_id: int = Field(gt=0)
     lost_quantity: int = Field(default=0, ge=0, le=9007199254740991, strict=True)
-    source_kind: Literal['handoff', 'return', 'warehouse']
-    source_id: int = Field(gt=0)
     good_quantity: int = Field(ge=0, le=9007199254740991, strict=True)
     scrap_quantity: int = Field(ge=0, le=9007199254740991, strict=True)
     rework_quantity: int = Field(ge=0, le=9007199254740991, strict=True)
@@ -218,6 +216,7 @@ class QcOriginEnvelope(PlanningModel):
 
 
 class WorkerTicket(PlanningModel):
+    version_value: str
     lost_quantity: str
     defective_quantity: str
     piecework_process: str
@@ -272,6 +271,7 @@ class QcWorkerWorkloadEnvelope(PlanningModel):
 
 
 class QcWorkerAssignmentRow(PlanningModel):
+    version_value: str
     id: int
     worker_name: str
     plan_no: str

@@ -1,6 +1,7 @@
 """Physical department holdings, with assembly components kept in their own units."""
 
 from database import SessionLocal
+from query_filters import search_term
 from sqlalchemy import func, select
 
 from modules.errors import DomainError
@@ -29,7 +30,7 @@ from modules.planning.snapshots import (
 from modules.planning.work_orders import serialize_work_orders
 
 
-def repair_holdings(session, department_scope, keyword="", plan_no=""):
+def repair_holdings(session, department_scope, keyword="", plan_no="", *, search=""):
     tickets = repair_tickets().subquery()
     rows = session.execute(select_current(tickets, ProductionPlan.plan_no, ProductionPlan.status, ProductionPlanItem.freeze_note)
         .select_from(tickets).join(ProductionPlan, ProductionPlan.id == tickets.c.plan_id)
@@ -37,7 +38,7 @@ def repair_holdings(session, department_scope, keyword="", plan_no=""):
         .join(ProductionPlanItem, (ProductionPlanItem.production_plan_id == DepartmentWorkOrder.production_plan_id)
               & (ProductionPlanItem.product_id == DepartmentWorkOrder.product_id)).where(
         tickets.c.target_code == department_scope, tickets.c.action == 'rework_return',
-        tickets.c.material_order_id.in_(matching_material_orders(keyword, plan_no)) if keyword.strip() or plan_no.strip() else True)
+        tickets.c.material_order_id.in_(matching_material_orders(keyword, plan_no, search=search)) if keyword.strip() or plan_no.strip() or search else True)
         .order_by(tickets.c.id.desc())).all()
     labels = material_labels(session, {row.material_order_id for row in rows})
     names = department_names(session)
@@ -65,7 +66,7 @@ def repair_holdings(session, department_scope, keyword="", plan_no=""):
     return result
 
 
-def list_department_materials(page, page_size, *, department_scope, keyword="", plan_no=""):
+def list_department_materials(page, page_size, *, department_scope, keyword="", plan_no="", table_filters=None):
     if department_scope in {None, 'stamp', 'purchase', 'warehouse', 'finished', 'qc'}:
         raise DomainError('department_material_scope', '请使用所属生产部门的在部物料入口', status_code=403)
     with SessionLocal() as session:
@@ -77,7 +78,7 @@ def list_department_materials(page, page_size, *, department_scope, keyword="", 
             ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(
             order_department_filter(department_scope), ProductionPlan.confirmed_at.is_not(None),
             ProductionPlan.status != 'draft', received,
-            DepartmentWorkOrder.id.in_(matching_material_orders(keyword, plan_no)) if keyword.strip() or plan_no.strip() else True).order_by(DepartmentWorkOrder.id.desc())).all()
+            DepartmentWorkOrder.id.in_(matching_material_orders(keyword, plan_no, search=search_term(table_filters))) if keyword.strip() or plan_no.strip() or search_term(table_filters) else True).order_by(DepartmentWorkOrder.id.desc())).all()
         ids = {order.id for order, _ in candidates}
         incoming, issued, issued_parts = {}, {}, {}
         for order_id, direction, material, output, quantity in session.execute(select_current(movement.work_order_id,
@@ -123,7 +124,7 @@ def list_department_materials(page, page_size, *, department_scope, keyword="", 
                     detail = '、'.join(f"{context['materials'][part]} {quantity}" for part, quantity in sorted(components.items()))
                     held[order.id] = f'齐套 {kits} 套；{detail}'
             rows.append((order, plan))
-        repairs = repair_holdings(session, department_scope, keyword, plan_no)
+        repairs = repair_holdings(session, department_scope, keyword, plan_no, search=search_term(table_filters))
         total = len(rows) + len(repairs)
         start = (page - 1) * page_size
         selected_repairs = repairs[start:start + page_size]

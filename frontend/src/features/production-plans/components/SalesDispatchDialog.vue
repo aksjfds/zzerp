@@ -16,7 +16,7 @@ let active = true, revision = 0
 const totals = computed(() => Object.fromEntries(props.products.map(product => [product.product_id,
   lines.value.filter(line => line.product_id === product.product_id).reduce((sum, line) => sum + (line.quantity || 0), 0)])))
 async function load() {
-  const current = ++revision; loading.value = true; error.value = ''; stocks.value = []; remaining.value = {}; lines.value = []
+  const current = ++revision; loading.value = true; error.value = ''
   try {
     const result = await querySalesStocks(props.order.id, props.products.map(product => product.product_id))
     if (!active || current !== revision) return

@@ -1,5 +1,6 @@
 """Atomic inspection and quantity-based rework handling."""
 
+from typing import Literal
 from uuid import uuid4
 
 from database import SessionLocal
@@ -86,6 +87,24 @@ def inspection_source(session, kind, source_id):
     return row
 
 
+class InspectionCommand(QcInspectionCreate):
+    source_kind: Literal['handoff', 'return', 'warehouse']
+    source_id: int
+
+
+def assignment_inspection_context(session, payload, department_scope):
+    assignment = session.scalar(select_current(QcAssignment).where(QcAssignment.id == payload.assignment_id))
+    receipt = session.scalar(select_current(QcReceipt).where(QcReceipt.id == assignment.receipt_id)) if assignment else None
+    document = session.get(DepartmentHandoffTicket, receipt.handoff_id) if receipt else None
+    if assignment is None or document is None or document.status != 'received':
+        raise DomainError('qc_assignment_source', '质检必须关联有效来料的派工单', status_code=409)
+    order = load_scoped_order(session, receipt.work_order_id, department_scope)
+    if assignment.work_order_id != order.id:
+        raise DomainError('qc_assignment_source', '质检派工与来料工单不一致', status_code=409)
+    source_kind, source_id = source_values(document)
+    return order, InspectionCommand.model_validate(payload.model_dump() | {'source_kind': source_kind, 'source_id': source_id})
+
+
 def inspection_values(payload):
     return {'assignment_id': payload.assignment_id, 'source_ticket_id': payload.source_id if payload.source_kind == 'handoff' else None,
             'source_return_id': payload.source_id if payload.source_kind == 'return' else None,
@@ -138,12 +157,12 @@ def inspect_material(payload: QcInspectionCreate, *, department_scope, actor_use
         raise DomainError('qc_operator_required', '仅QC账号可登记质检', status_code=403)
     try:
         with SessionLocal.begin() as session:
-            order_id, quantity = inspection_source(session, payload.source_kind, payload.source_id)
-            plan = require_open_plan(session, order_id)
-            order_id, quantity = inspection_source(session, payload.source_kind, payload.source_id)
-            order = load_scoped_order(session, order_id, department_scope)
+            order, command = assignment_inspection_context(session, payload, department_scope)
+            plan = require_open_plan(session, order.id)
+            order, command = assignment_inspection_context(session, payload, department_scope)
+            inspection_source(session, command.source_kind, command.source_id)
             previous = session.scalar(select(QcInspection).where(QcInspection.request_id == payload.request_id))
-            values = inspection_values(payload)
+            values = inspection_values(command)
             if previous is not None:
                 require_effective(previous)
                 if previous.actor_user_id != actor_user_id or any(getattr(previous, key) != value for key, value in values.items()):
@@ -154,10 +173,10 @@ def inspect_material(payload: QcInspectionCreate, *, department_scope, actor_use
             receipt = session.scalar(select_current(QcReceipt).where(QcReceipt.id == assignment.receipt_id)) if assignment else None
             document = session.get(DepartmentHandoffTicket, receipt.handoff_id) if receipt else None
             if (assignment is None or document is None or document.status != 'received'
-                or assignment.work_order_id != order.id or source_values(document) != (payload.source_kind, payload.source_id)):
+                or assignment.work_order_id != order.id or source_values(document) != (command.source_kind, command.source_id)):
                 raise DomainError('qc_assignment_source', '质检必须关联当前来料的有效派工单', status_code=409)
             quantity = assignment.quantity
-            repair_worker = check_inspection_source(session, order, payload, quantity)
+            repair_worker = check_inspection_source(session, order, command, quantity)
             record = QcInspection(work_order_id=order.id, request_id=payload.request_id,
                                   actor_user_id=actor_user_id,
                                   repair_worker_name=repair_worker, **values)

@@ -1,18 +1,19 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
+import { computed as localComputed } from 'vue'
+import { localFilter } from '@/shared/table/localFilter'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
 import { useAuthStore } from '@/stores/auth'
 import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
-import { formatBusinessDateTime } from '@/shared/format/dateTime'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
-import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import MaterialRequestsPanel from './MaterialRequestsPanel.vue'
 import { queryStockPlans, queryPlanStocks, createMaterialRequest, type PlanStock } from '../api/workbench'
 const emit = defineEmits<{ changed: [] }>()
 const auth = useAuthStore(), plans = ref<{ id: number; plan_no: string }[]>([]), plan = ref<number>()
-const rows = ref<PlanStock[]>([]), total = ref(0), page = ref(1), keyword = ref(''), dates = ref<[string, string] | null>(null)
+const rows = ref<PlanStock[]>([]), total = ref(0), page = ref(1), keyword = ref('')
 const loading = ref(false), error = ref(''), requesting = ref<PlanStock>(), saving = ref(false), saveError = ref('')
 const target = ref<string>(), quantity = ref<number>(), note = ref(''), requests = ref<InstanceType<typeof MaterialRequestsPanel>>()
 let requestId = '', signature = '', active = true, revision = 0
@@ -21,10 +22,10 @@ async function load() {
   const current = ++revision; loading.value = true; error.value = ''
   try {
     if (!plan.value) { rows.value = []; total.value = 0; return }
-    const result = await queryPlanStocks(plan.value, page.value, keyword.value.trim(), dates.value)
+    const result = await queryPlanStocks(plan.value, page.value, '', null)
     if (active && current === revision) {
       if (!result.data.length && page.value > 1) { page.value = Math.max(1, Math.ceil(result.total / 50)); await load(); return }
-      rows.value = result.data; total.value = result.total
+      loadedPlanId.value = plan.value; rows.value = result.data; total.value = result.total
     }
   } catch (cause) { if (active && current === revision) error.value = getApiErrorDetail(cause)?.message || '仓库库存加载失败' }
   finally { if (active && current === revision) loading.value = false }
@@ -56,22 +57,29 @@ async function save() {
 }
 defineExpose({ refresh })
 onMounted(refresh); onBeforeUnmount(() => { active = false; revision++ })
+
+const loadedPlanId = ref<number>()
+const loadedPlan = localComputed(() => loadedPlanId.value)
+const localRows = localComputed(() => localFilter(rows.value, keyword.value, ['product', 'material'], () => plan.value === loadedPlan.value))
 </script>
 <template>
   <div class="stock-workspace">
-    <DataTableCard>
+    <DataTableCard v-model:search="keyword" search-placeholder="产品 / 配件" @search="page = 1; load()" @reset-search="keyword = ''; page = 1; load()" :search-loading="loading">
       <template #title>仓库库存</template><template #actions><ElButton :loading="loading" @click="refresh">刷新</ElButton></template>
-      <template #filters><SearchFilters @submit.prevent="page = 1; load()"><ElFormItem><ElSelect v-model="plan" placeholder="计划号" filterable @change="page = 1; load()"><ElOption v-for="item in plans" :key="item.id" :value="item.id" :label="item.plan_no" /></ElSelect></ElFormItem><ElFormItem><ElInput v-model="keyword" placeholder="产品 / 配件" clearable maxlength="100" /></ElFormItem><ElFormItem><ElDatePicker v-model="dates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" range-separator="至" /></ElFormItem><ElFormItem class="search-actions"><ElButton type="primary" native-type="submit">查询</ElButton><ElButton @click="keyword = ''; dates = null; page = 1; load()">重置</ElButton></ElFormItem></SearchFilters></template>
+      <template #filters><ElFormItem><ElSelect v-model="plan" placeholder="计划号" filterable ><ElOption v-for="item in plans" :key="item.id" :value="item.id" :label="item.plan_no" /></ElSelect></ElFormItem></template>
       <LoadErrorAlert :message="error" :loading="loading" @retry="refresh" />
-      <ElTable :data="rows" v-loading="loading" row-key="id" empty-text="当前计划暂无对应库存">
+      <ElTable :data="localRows" v-loading="loading" row-key="id" empty-text="当前计划暂无对应库存">
         <ElTableColumn label="仓位" width="110"><template #default="{ row }">{{ row.stock_location === 'finished' ? '成品仓' : '半成品仓' }}</template></ElTableColumn>
-        <ElTableColumn prop="product" label="产品" min-width="210" /><ElTableColumn prop="material" label="配件" min-width="150" /><ElTableColumn prop="version_value" label="版本" width="90" />
+        <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          {{ materialIdentity(materialRow)[field.key] }}
+        </template>
+      </ElTableColumn>
         <ElTableColumn label="来源部门/加工状态" min-width="190"><template #default="{ row }">{{ row.source_department || '—' }} / {{ row.processing_status || '—' }}</template></ElTableColumn>
-        <ElTableColumn label="可用/待出" min-width="130" align="right"><template #default="{ row }">{{ row.available_quantity }} / {{ row.reserved_quantity }}</template></ElTableColumn>
-        <ElTableColumn label="入库时间" min-width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.arrival_date) }}</template></ElTableColumn>
-        <ElTableColumn label="操作" width="120"><template #default="{ row }"><ElButton v-if="row.targets.length && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)" link type="primary" :disabled="loading || Number(row.available_quantity) <= 0" @click="open(row)">申请领料</ElButton><span v-else>—</span></template></ElTableColumn>
+        <ElTableColumn class-name="data-metric" label="库存" width="110" align="right"><template #default="{ row }">{{ (BigInt(row.available_quantity) + BigInt(row.reserved_quantity)).toString() }}</template></ElTableColumn>
+        <ElTableColumn label="操作" width="120"><template #default="{ row }"><ElButton v-if="auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)" link type="primary" :disabled="loading || saving || !row.targets.length || Number(row.available_quantity) <= 0" @click="open(row)">申请领料</ElButton><span v-else>—</span></template></ElTableColumn>
       </ElTable>
-      <ElPagination v-model:current-page="page" :total="total" :page-size="50" layout="prev, pager, next, total" @current-change="load" />
+      <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
     </DataTableCard>
     <MaterialRequestsPanel ref="requests" @changed="load(); emit('changed')" />
   </div>

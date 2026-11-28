@@ -1,3 +1,4 @@
+import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import { service } from '@/api/request'
 import type { DepartmentWorkOrder } from '@/features/production-plans'
 
@@ -6,8 +7,8 @@ export type QcReceipt = { id: number; work_order_id: number; factory_code: strin
 export type QcMaterial = { order: DepartmentWorkOrder; available_good: string; available_scrap: string; receipts: QcReceipt[] }
 export type ScrapBatch = { items: { order_id: number; quantity: number; request_id: string }[]; note: string }
 
-export async function queryQcMaterials(page: number, signal: AbortSignal, qualityStatus?: 'good' | 'scrap', keyword = '', planNo = '') {
-  const response = await service.get<{ data: QcMaterial[]; total: number }>('/departments/qc/materials', { params: { page, quality_status: qualityStatus, keyword, plan_no: planNo }, signal })
+export async function queryQcMaterials(page: number, signal: AbortSignal, qualityStatus?: 'good' | 'scrap', keyword = '', planNo = '', tableQuery: TableQuery = {}) {
+  const response = await service.get<{ data: QcMaterial[]; total: number }>('/departments/qc/materials', { params: { page, quality_status: qualityStatus, ...tableQuery, keyword, plan_no: planNo }, signal })
   return response.data
 }
 

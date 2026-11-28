@@ -119,7 +119,7 @@ async function loginAs(key: string) {
 <template>
   <main class="login-page">
     <div class="login-masthead"><span class="brand-mark">ZZ</span><strong>ZZ ERP</strong><span>制造业务工作台</span></div>
-    <section ref="loginPanel" class="login-panel">
+    <section ref="loginPanel" class="login-panel card-motion">
       <div class="login-introduction" data-login-motion="reveal">
         <span class="intro-label">清晰协同 · 有序生产</span>
         <h1>从产品资料，<br>到每一道工序。</h1>
@@ -140,7 +140,7 @@ async function loginAs(key: string) {
         <section v-for="group in accountGroups" :key="group.key" class="account-group" :aria-label="group.title">
           <div class="group-heading"><h3>{{ group.title }}</h3><span>{{ group.description }}</span></div>
           <div class="account-grid" :aria-busy="group.key === 'production' && departmentLoading">
-            <button v-for="account in group.items" :key="account.key" class="account-card" :class="{ 'is-logging-in': activeAccount === account.key }" data-login-motion="card" type="button" :disabled="authStore.loading" :aria-busy="activeAccount === account.key" @focus="finishAll" @click="loginAs(account.key)">
+            <button v-for="account in group.items" :key="account.key" class="account-card card-motion" :class="{ 'is-logging-in': activeAccount === account.key }" data-login-motion="card" type="button" :disabled="authStore.loading" :aria-busy="activeAccount === account.key" @focus="finishAll" @click="loginAs(account.key)">
               <span class="account-avatar" aria-hidden="true">{{ account.name.slice(0, 1) }}</span>
               <span class="account-copy"><strong>{{ account.name }}</strong><small>{{ account.path ? '部门工单' : account.username }}</small></span>
               <span class="account-arrow">{{ activeAccount === account.key ? '登录中…' : '→' }}</span>
@@ -185,7 +185,7 @@ h2 { margin: 8px 0; font-size: 24px; font-weight: 600; letter-spacing: -.025em; 
 .account-card:disabled { cursor: wait; opacity: .65; }.account-card.is-logging-in { border-color: var(--erp-primary); background: var(--erp-primary-soft); }
 .empty-accounts { font-size: 14px; color: var(--erp-text-muted); padding-block: 16px; }
 .login-footer { display: flex; gap: 16px; justify-content: center; color: var(--erp-text-muted); font-size: 12px; }.login-footer span { padding-left: 16px; border-left: 1px solid var(--erp-border); }
-@media (hover: hover) and (pointer: fine) { .account-card:not(:disabled):hover { border-color: var(--erp-primary); box-shadow: var(--erp-shadow-md); transform: translateY(-2px); } .account-card:not(:disabled):hover .account-avatar { background: var(--erp-primary); color: var(--erp-on-primary); transform: scale(1.1); } .account-card:not(:disabled):active { transform: scale(.98); } }
+@media (hover: hover) and (pointer: fine) { .account-card:not(:disabled):hover .account-avatar { background: var(--erp-primary); color: var(--erp-on-primary); transform: scale(1.1); } }
 @media (max-width: 1100px) { .login-page { padding: 24px; }.login-panel { margin-top: 40px; }.account-directory { padding: 32px 24px; }.login-introduction { padding: 40px 24px; }.account-grid { grid-template-columns: 1fr; } }
 @media (max-width: 760px) { .login-page { padding: 24px 16px; }.login-panel { grid-template-columns: 1fr; margin: 32px 0; }.login-introduction { padding: 24px; } h1 { font-size: 30px; margin-top: 16px; }.workflow-preview { display: none; }.intro-rule, .intro-footnote, .desktop-break { display: none; }.account-directory { padding: 24px; }.account-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.group-heading > span { display: none; } }
 @media (max-width: 480px) { .account-grid { grid-template-columns: 1fr; }.login-masthead > span:last-child { display: none; } }

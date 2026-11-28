@@ -49,6 +49,7 @@ from modules.planning.api import (
     record_rework,
     report_plan_choices,
     revoke_operation,
+    sales_dispatch_records,
     sales_documents,
     sales_stock_choices,
     sales_summary,
@@ -95,6 +96,7 @@ from schemas.sales_dispatch import (
     SalesDispatchEnvelope,
     SalesStockChoicesEnvelope,
 )
+from schemas.table_filters import TableFilters
 from schemas.warehouse import (
     FrozenTransferReceipt,
     WarehouseStocksEnvelope,
@@ -122,8 +124,8 @@ SalesReader = Annotated[dict, Depends(require_any_permission('order:view', PLAN_
 
 
 @router.get('/workbench/todos')
-def workbench_todos(page: int = Query(default=1, gt=0), *, user: WorkOrderReader):
-    rows, total = department_todos(page, 50, department_scope=user['department_code'])
+def workbench_todos(page: int = Query(default=1, gt=0), *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader):
+    rows, total = department_todos(page, 50, department_scope=user['department_code'], table_filters=table_filters)
     return {'data': rows, 'total': total}
 
 
@@ -135,14 +137,14 @@ def workbench_stock_plans(user: WorkOrderReader):
 @router.get('/workbench/stocks')
 def workbench_stocks(plan_id: int = Query(gt=0), page: int = Query(default=1, gt=0),
                      keyword: str = Query(default='', max_length=100), date_from: date | None = None,
-                     date_to: date | None = None, *, user: WorkOrderReader):
-    rows, total = plan_stocks(plan_id, page, 50, department_scope=user['department_code'], keyword=keyword, date_from=date_from, date_to=date_to)
+                     date_to: date | None = None, *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader):
+    rows, total = plan_stocks(plan_id, page, 50, department_scope=user['department_code'], keyword=keyword, date_from=date_from, date_to=date_to, table_filters=table_filters)
     return {'data': rows, 'total': total}
 
 
 @router.get('/workbench/material-requests')
-def material_requests(page: int = Query(default=1, gt=0), history: bool = False, *, user: WorkOrderReader):
-    rows, total = list_material_requests(page, 50, department_scope=user['department_code'], history=history)
+def material_requests(page: int = Query(default=1, gt=0), *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader):
+    rows, total = list_material_requests(page, 50, department_scope=user['department_code'], table_filters=table_filters)
     return {'data': rows, 'total': total}
 
 
@@ -157,9 +159,9 @@ def material_request_act(request_id: int, payload: MaterialRequestAction, *, use
 
 
 @router.get('/sales/stocks', response_model=WarehouseStocksEnvelope)
-def sales_finished_stocks(user: SalesStockReader, page: int = Query(default=1, gt=0),
+def sales_finished_stocks(table_filters: Annotated[TableFilters, Depends()], user: SalesStockReader, page: int = Query(default=1, gt=0),
                           keyword: str = Query(default='', max_length=100), date_from: date | None = None, date_to: date | None = None):
-    rows, total = warehouse_stocks(page, 50, department_scope=None, keyword=keyword, stock_location='finished', date_from=date_from, date_to=date_to)
+    rows, total = warehouse_stocks(page, 50, department_scope=None, keyword=keyword, stock_location='finished', date_from=date_from, date_to=date_to, table_filters=table_filters)
     return {'data': rows, 'total': total}
 
 
@@ -168,9 +170,14 @@ def shipment_summary(order_ids: Annotated[list[int], Query(min_length=1, max_len
     return {'data': sales_summary(order_ids)}
 
 
+@router.get('/sales/dispatches')
+def shipment_records(user: SalesStockReader, page: int = Query(default=1, gt=0)):
+    return sales_dispatch_records(page)
+
+
 @router.get('/sales/orders/{order_id}/products/{product_id}/documents')
-def shipment_documents(order_id: int, product_id: int, user: SalesReader, page: int = Query(default=1, gt=0)):
-    return sales_documents(order_id, product_id, page)
+def shipment_documents(order_id: int, product_id: int, table_filters: Annotated[TableFilters, Depends()], user: SalesReader, page: int = Query(default=1, gt=0)):
+    return sales_documents(order_id, product_id, page, table_filters=table_filters)
 
 
 @router.post('/handoffs/{document_id}/cleanup-receipt')
@@ -179,8 +186,8 @@ def completed_stock_receipt(document_id: int, payload: FrozenTransferReceipt, us
 
 
 @router.get('/handoffs/issued')
-def issued_handoffs(user: WorkOrderReader, page: int = Query(default=1, gt=0), department_code: str | None = None):
-    return issued_documents(page, department_scope=user['department_code'], department_code=department_code)
+def issued_handoffs(table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader, page: int = Query(default=1, gt=0), department_code: str | None = None):
+    return issued_documents(page, department_scope=user['department_code'], department_code=department_code, table_filters=table_filters)
 
 
 @router.get('/handoffs/trace')
@@ -222,8 +229,8 @@ def handoff_cancel(document_id: int, payload: HandoffAction, *, user: MovementOp
 
 @router.get('/department-materials')
 def department_held_materials(page: int = Query(default=1, gt=0),
-    page_size: int = Query(default=50, gt=0, le=200), keyword: str = Query(default='', max_length=100), plan_no: str = Query(default='', max_length=200), *, user: WorkOrderReader):
-    data, total = list_department_materials(page, page_size, department_scope=user['department_code'], keyword=keyword, plan_no=plan_no)
+    page_size: int = Query(default=50, gt=0, le=200), keyword: str = Query(default='', max_length=100), plan_no: str = Query(default='', max_length=200), *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader):
+    data, total = list_department_materials(page, page_size, department_scope=user['department_code'], keyword=keyword, plan_no=plan_no, table_filters=table_filters)
     return {'data': data, 'total': total}
 
 
@@ -251,11 +258,11 @@ def plan_list(
     sort_direction: Literal['asc', 'desc'] = 'asc',
     kind: Literal['order', 'stock'] | None = None,
     plan_id: int | None = Query(default=None, gt=0),
-    *, _: PlanReader,
+    *, table_filters: Annotated[TableFilters, Depends()], _: PlanReader,
 ):
     data, total = list_plans(page, page_size, is_completed=is_completed, plan_no=plan_no, product_keyword=product_keyword,
         order_from=order_from, order_to=order_to, delivery_from=delivery_from, delivery_to=delivery_to,
-        sort_by=sort_by, sort_direction=sort_direction, kind=kind, plan_id=plan_id)
+        sort_by=sort_by, sort_direction=sort_direction, kind=kind, plan_id=plan_id, table_filters=table_filters)
     return {"data": data, "total": total}
 
 
@@ -288,10 +295,10 @@ def department_work_order_list(
     plan_no: str | None = Query(default=None, max_length=200),
     product_keyword: str | None = Query(default=None, max_length=200),
     date_from: date | None = None, date_to: date | None = None,
-    *, user: WorkOrderReader,
+    *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader,
 ):
     data, total = list_work_orders(page, page_size, department_scope=user["department_code"], department_code=department_code,
-                                  plan_id=plan_id, work_order_id=work_order_id, plan_no=plan_no, product_keyword=product_keyword, date_from=date_from, date_to=date_to)
+                                  plan_id=plan_id, work_order_id=work_order_id, plan_no=plan_no, product_keyword=product_keyword, date_from=date_from, date_to=date_to, table_filters=table_filters)
     return {"data": data, "total": total}
 
 
@@ -316,10 +323,10 @@ def production_progress(
     plan_no: str | None = Query(default=None, max_length=200),
     product_keyword: str | None = Query(default=None, max_length=200),
     plan_id: int | None = Query(default=None, gt=0),
-    *, user: PlanReader,
+    *, table_filters: Annotated[TableFilters, Depends()], user: PlanReader,
 ):
     data, total = list_production_progress(page, page_size, department_scope=user["department_code"],
-                                          plan_no=plan_no, product_keyword=product_keyword, plan_id=plan_id)
+                                          plan_no=plan_no, product_keyword=product_keyword, plan_id=plan_id, table_filters=table_filters)
     return {"data": data, "total": total}
 
 
@@ -329,18 +336,18 @@ def department_ledger(
     department_code: str | None = Query(default=None, max_length=50),
     work_order_id: int | None = Query(default=None, gt=0),
     plan_no: str = Query(default="", max_length=200), product: str = Query(default="", max_length=200),
-    date_from: date | None = None, date_to: date | None = None, *, user: WorkOrderReader,
+    date_from: date | None = None, date_to: date | None = None, *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader,
 ):
-    data,total = list_department_movements(page,page_size,department_scope=user["department_code"],department_code=department_code,work_order_id=work_order_id, plan_no=plan_no, product=product, date_from=date_from, date_to=date_to)
+    data,total = list_department_movements(page,page_size,department_scope=user["department_code"],department_code=department_code,work_order_id=work_order_id, plan_no=plan_no, product=product, date_from=date_from, date_to=date_to, table_filters=table_filters)
     return {"data":data,"total":total}
 
 
 @router.get('/handoff-feed', response_model=HandoffFeedEnvelope)
 def handoff_feed(page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=200),
     history: bool = False, department_code: str | None = Query(default=None, max_length=50), plan_no: str = Query(default="", max_length=200), product: str = Query(default="", max_length=200),
-    date_from: date | None = None, date_to: date | None = None, *, user: WorkOrderReader):
+    date_from: date | None = None, date_to: date | None = None, *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader):
     data, total = list_handoff_feed(page, page_size, history=history,
-        department_scope=user['department_code'], department_code=department_code, plan_no=plan_no, product=product, date_from=date_from, date_to=date_to)
+        department_scope=user['department_code'], department_code=department_code, plan_no=plan_no, product=product, date_from=date_from, date_to=date_to, table_filters=table_filters)
     return {'data': data, 'total': total}
 
 
@@ -371,10 +378,10 @@ def department_movement_list(
     page_size: int = Query(default=50, gt=0, le=200),
     input_material_node_id: str | None = Query(default=None, min_length=1, max_length=100),
     assignment_id: int | None = Query(default=None, gt=0),
-    *, user: WorkOrderReader,
+    *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader,
 ):
     data, total = list_movements(order_id, page, page_size, department_scope=user["department_code"],
-                                 input_material_node_id=input_material_node_id, assignment_id=assignment_id)
+                                 input_material_node_id=input_material_node_id, assignment_id=assignment_id, table_filters=table_filters)
     return {"data": data, "total": total}
 
 
@@ -388,8 +395,8 @@ def department_movement_create(
 
 
 @router.get("/warehouse/department-stocks", response_model=WarehouseStocksEnvelope)
-def department_stock_list(page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=100), department_code: str | None = None, *, user: WorkOrderReader):
-    data, total = department_warehouse_stocks(page, page_size, department_scope=user["department_code"], department_code=department_code)
+def department_stock_list(page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=100), department_code: str | None = None, *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader):
+    data, total = department_warehouse_stocks(page, page_size, department_scope=user["department_code"], department_code=department_code, table_filters=table_filters)
     return {"data": data, "total": total}
 
 

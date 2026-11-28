@@ -1,6 +1,7 @@
 """Worker-attributed piecework quantities and complete QC evidence."""
 
 from database import SessionLocal
+from query_filters import search_term
 from sqlalchemy import or_, select, union
 from sqlalchemy.orm import aliased
 
@@ -68,16 +69,16 @@ def return_worker_roots(workers):
         chain.c.source_return_id.is_(None)).subquery()
 
 
-def worker_piecework(page, page_size, worker_name, *, department_scope, plan_no="", product="", process=""):
+def worker_piecework(page, page_size, worker_name, *, department_scope, plan_no="", product="", process="", table_filters=None):
     if department_scope not in {None, 'grinding'}:
         raise DomainError('worker_piecework_denied', '仅磨房或业务可查看工人计件结果', status_code=403)
     with SessionLocal() as session:
         all_ids = union(select_current(DepartmentWorkOrderMovement.worker_id).where(DepartmentWorkOrderMovement.document_type == 'piecework'),
             select_current(QcReworkEvent.worker_id).where(QcReworkEvent.action == 'return', QcReworkEvent.worker_id.is_not(None))).subquery()
-        workers, total = worker_page(session, select(all_ids.c.worker_id), page, page_size, worker_name)
-        filtering = bool(plan_no.strip() or product.strip() or process.strip())
+        workers, total = worker_page(session, select(all_ids.c.worker_id), page, page_size, '' if search_term(table_filters) else worker_name)
+        filtering = bool(plan_no.strip() or product.strip() or process.strip() or search_term(table_filters))
         if filtering and total:
-            workers, _ = worker_page(session, select(all_ids.c.worker_id), 1, total, worker_name)
+            workers, _ = worker_page(session, select(all_ids.c.worker_id), 1, total, '' if search_term(table_filters) else worker_name)
         if not workers:
             return [], total
         returns = return_worker_roots(workers)
@@ -109,7 +110,8 @@ def worker_piecework(page, page_size, worker_name, *, department_scope, plan_no=
                 group['tickets'] = [ticket for ticket in group['tickets'] if (
                     plan_no.strip().casefold() in ticket['plan_no'].casefold()
                     and product.strip().casefold() in (ticket['product'] + ' ' + ticket['material']).casefold()
-                    and process.strip().casefold() in ticket['piecework_process'].casefold())]
+                    and process.strip().casefold() in ticket['piecework_process'].casefold()
+                    and (not search_term(table_filters) or any(search_term(table_filters).casefold() in value.casefold() for value in (group['worker_name'], ticket['plan_no'], ticket['product'], ticket['material'], ticket['piecework_process']))))]
             groups = {key: group for key, group in groups.items() if group['tickets']}
             total = len(groups)
         for group in groups.values():

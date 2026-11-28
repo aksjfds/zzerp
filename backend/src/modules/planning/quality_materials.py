@@ -1,6 +1,7 @@
 """QC-held balances and atomic batch issues to the scrap warehouse."""
 
 from database import SessionLocal
+from query_filters import search_term
 from schemas.planning import DepartmentMovementCreate
 from sqlalchemy import case, func, or_, select
 
@@ -21,7 +22,7 @@ from modules.planning.snapshots import order_department_filter
 from modules.planning.work_orders import serialize_work_orders
 
 
-def list_qc_materials(page, page_size, *, department_scope, quality_status=None, keyword="", plan_no=""):
+def list_qc_materials(page, page_size, *, department_scope, quality_status=None, keyword="", plan_no="", table_filters=None):
     if department_scope not in {None, 'qc'}:
         raise DomainError('qc_material_access_denied', '只能查看所属部门物料', status_code=403)
     order = DepartmentWorkOrder
@@ -48,8 +49,8 @@ def list_qc_materials(page, page_size, *, department_scope, quality_status=None,
         issued, issued.c.work_order_id == order.id
     ).where(ProductionPlan.confirmed_at.is_not(None), ProductionPlan.status != 'draft',
             order_department_filter('qc'), or_(good > 0, scrap > 0, pending))
-    if keyword.strip() or plan_no.strip():
-        statement = statement.where(order.id.in_(matching_material_orders(keyword, plan_no)))
+    if keyword.strip() or plan_no.strip() or search_term(table_filters):
+        statement = statement.where(order.id.in_(matching_material_orders(keyword, plan_no, search=search_term(table_filters))))
     if quality_status is not None:
         statement = statement.where(or_(good > 0, pending) if quality_status == 'good' else scrap > 0)
     with SessionLocal() as session:

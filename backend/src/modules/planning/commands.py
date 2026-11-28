@@ -78,6 +78,7 @@ def create_plan(payload: ProductionPlanCreate) -> dict:
         with SessionLocal.begin() as session:
             snapshots = prepare_snapshots(session, payload)
             values = payload.model_dump(exclude={"items"})
+            values['customer_id'] = next(iter(snapshots.values()))['customer_id'] if payload.kind == 'order' else None
             values['plan_no'] = values['plan_no'].strip()
             if not values['plan_no']:
                 values['id'] = session.scalar(ProductionPlan.__table__.c.id.default.next_value())
@@ -96,6 +97,8 @@ def update_plan(plan_id: int, payload: ProductionPlanUpdate) -> dict:
         with SessionLocal.begin() as session:
             plan = load_plan(session, plan_id, for_update=True)
             ensure_revision(plan, payload.expected_revision)
+            if payload.kind != plan.kind or payload.customer_order_id != plan.customer_order_id:
+                raise DomainError('plan_source_immutable', '编辑计划不能修改计划类型或关联客户订单', status_code=422)
             if plan.status not in {"draft", "cancelled"}:
                 raise DomainError(
                     "production_plan_not_editable", "只有草稿或已取消计划允许修改",

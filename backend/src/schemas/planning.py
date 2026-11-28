@@ -47,7 +47,6 @@ class PreparationPartsEnvelope(PlanningModel):
 class ProductionPlanItemCreate(PlanningModel):
     preparation_parts: list[PreparationPartCreate] = Field(default_factory=list)
     version: int | None = Field(default=None, gt=0)
-    order_quantity: int = Field(strict=True, gt=0, le=2147483647)
     product_id: int = Field(gt=0)
     plan_quantity: int = Field(strict=True, gt=0, le=2147483647)
 
@@ -58,10 +57,7 @@ class ProductionPlanCreate(PlanningModel):
     preparation_type: Literal['finished', 'parts'] | None = None
     kind: Literal['order', 'stock']
     customer_order_id: int | None = Field(default=None, gt=0)
-    customer_id: int | None = Field(default=None, gt=0)
     plan_no: str = Field(default='', max_length=200)
-    order_date: date | None = None
-    delivery_date: date | None = None
     items: list[ProductionPlanItemCreate] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -80,15 +76,8 @@ class ProductionPlanCreate(PlanningModel):
                 raise ValueError('仅配件备料可以选择配件及首步')
         if (self.kind == 'order') != (self.customer_order_id is not None):
             raise ValueError('生产计划必须选择客户订单，备料计划不关联客户订单')
-        if self.kind == 'stock' and self.customer_id is not None:
-            raise ValueError('跨客户备料计划不指定客户')
-        if self.kind == 'stock':
-            if self.order_date is not None or self.delivery_date is not None:
-                raise ValueError('备料计划不设置计划日期和交货日期')
-        elif self.order_date is None or self.delivery_date is None:
-            raise ValueError('生产计划必须填写下单日期和交货日期')
-        elif self.delivery_date < self.order_date:
-            raise ValueError("交货日期不能早于下单日期")
+        if self.kind == 'order' and any(item.version is not None for item in self.items):
+            raise ValueError('生产计划版本由关联订单确定，不能提交版本')
         if len({item.product_id for item in self.items}) != len(self.items):
             raise ValueError("同一计划不能重复选择产品")
         return self
@@ -99,7 +88,10 @@ class ProductionPlanUpdate(ProductionPlanCreate):
     expected_revision: int = Field(gt=0)
 
 
-class ProductionPlanItemResponse(ProductionPlanItemCreate):
+class ProductionPlanItemResponse(PlanningModel):
+    product_id: int
+    plan_quantity: int
+    order_quantity: int | None = Field(description="关联客户订单明细的订单数，只读")
     preparation_parts: list[PreparationPartResponse]
     freeze_note: str | None
     completed_quantity: str
@@ -110,7 +102,13 @@ class ProductionPlanItemResponse(ProductionPlanItemCreate):
     factory_code: str
 
 
-class ProductionPlanResponse(ProductionPlanCreate):
+class ProductionPlanResponse(PlanningModel):
+    preparation_type: Literal['finished', 'parts'] | None
+    kind: Literal['order', 'stock']
+    customer_order_id: int | None
+    customer_id: int | None
+    order_date: date | None = Field(description="关联客户订单的下单日期，只读")
+    delivery_date: date | None = Field(description="关联客户订单的交货日期，只读")
     can_edit: bool
     can_delete: bool
     plan_no: str = Field(min_length=1, max_length=200)
@@ -215,6 +213,7 @@ class GrindingAssignmentEnvelope(PlanningModel):
 
 
 class DepartmentWorkOrderResponse(PlanningModel):
+    is_frozen: bool
     version_value: str
     preparation_type: Literal['finished', 'parts'] | None = None
     downstream_work_order_ids: list[int] = Field(default_factory=list)
@@ -299,9 +298,6 @@ class DepartmentMovementCreate(PlanningModel):
     source_department_code: str | None = Field(default=None, min_length=1, max_length=50)
     assignment_id: int | None = Field(default=None, gt=0)
     quality_status: Literal['good', 'scrap'] = 'good'
-    worker_id: int | None = Field(default=None, gt=0)
-    process_id: int | None = Field(default=None, gt=0)
-    document_type: Literal['normal', 'piecework'] = 'normal'
     direction: Literal["receipt", "issue"]
     quantity: int = Field(strict=True, gt=0, le=9007199254740991)
     note: str = Field(default="", max_length=1000)
@@ -315,6 +311,9 @@ class DepartmentMovementCreate(PlanningModel):
 
 
 class DepartmentMovementResponse(DepartmentMovementCreate):
+    worker_id: int | None
+    process_id: int | None
+    document_type: Literal['normal', 'piecework']
     version_value: str
     assignment_worker_name: str
     assignment_process_name: str

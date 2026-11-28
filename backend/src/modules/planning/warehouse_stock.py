@@ -34,8 +34,7 @@ def create_warehouse_lot(session, order, movement, context):
         processing_status=issue.processing_status if issue else None,
         source_department_code=(issue.source_department_code or context['departments'][
             session.get(DepartmentWorkOrder, issue.work_order_id).department_node_id]) if issue else context['departments'][order.department_node_id],
-        finished_version=item.version if finished else None,
-        finished_version_value=item.version_value if finished else '', receipt_movement_id=movement.id,
+        receipt_movement_id=movement.id,
         product_id=order.product_id, material_key=finished_stock_key(order.product_id, item.version) if finished else material_stock_key(context, order.material_node_id), quantity=movement.quantity,
         stock_location='finished' if finished else 'transit'))
     session.flush()
@@ -77,8 +76,8 @@ def lot_balances(*, exclude_request_id=None):
     pending = pending_query.group_by(stock_lot).subquery()
     reserved = func.coalesce(sales.c.pending, 0) + func.coalesce(pending.c.quantity, 0)
     return select_current(WarehouseLot.id.label('lot_id'), WarehouseLot.warehouse_order_id.label('order_id'), WarehouseLot.frozen_issue_id,
-        WarehouseLot.product_id, WarehouseLot.material_key, WarehouseLot.stock_location, WarehouseLot.finished_version,
-        WarehouseLot.finished_version_value, WarehouseLot.created_at.label('arrived_at'), reserved.label('reserved_quantity'),
+        WarehouseLot.product_id, WarehouseLot.material_key, WarehouseLot.stock_location, WarehouseLot.version,
+        WarehouseLot.version_value, WarehouseLot.created_at.label('arrived_at'), reserved.label('reserved_quantity'),
         (WarehouseLot.quantity - func.coalesce(allocated.c.quantity, 0) - func.coalesce(sales.c.issued, 0) - reserved).label('available')
         ).select_from(WarehouseLot).outerjoin(allocated, allocated.c.lot_id == WarehouseLot.id).outerjoin(
             sales, sales.c.lot_id == WarehouseLot.id).outerjoin(pending, pending.c.lot_id == WarehouseLot.id).subquery()

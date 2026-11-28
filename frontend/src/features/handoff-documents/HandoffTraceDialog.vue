@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
+import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
+const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { getApiErrorDetail } from '@/api/request'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
@@ -16,7 +19,7 @@ async function load() {
   try {
     if (props.number) { const row = await queryTrace(props.number); if (active && current === revision) selected.value = row }
     else if (props.orderId && props.productId) {
-      const result = await querySalesDocuments(props.orderId, props.productId, page.value)
+      const result = await querySalesDocuments(props.orderId, props.productId, page.value, timeQuery.value)
       if (active && current === revision) { rows.value = result.data; total.value = result.total }
     }
   } catch (cause) { if (active && current === revision) error.value = getApiErrorDetail(cause)?.message || '单据加载失败' }
@@ -29,14 +32,18 @@ onBeforeUnmount(() => { active = false; revision++ })
   <ElDialog :model-value="true" :title="number ? '关联交接单' : '已出库销售票'" width="min(900px, 94vw)" align-center @close="emit('close')">
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     <DataTableCard v-if="!number" embedded>
-      <ElTable :data="rows" v-loading="loading" row-key="id">
-        <ElTableColumn label="单号" min-width="150"><template #default="{ row }"><ElButton link type="primary" @click="selected = row">{{ row.ticket_no }}</ElButton></template></ElTableColumn>
-        <ElTableColumn prop="order_no" label="订单号" min-width="150" />
-        <ElTableColumn label="产品" min-width="190"><template #default="{ row }">{{ row.factory_code }} · {{ row.product_name }} · {{ row.version_value }}</template></ElTableColumn>
+      <ElTable @sort-change="onTimeSort" :data="rows" v-loading="loading" row-key="id">
+        <ElTableColumn label="单号" width="180"><template #default="{ row }"><ElButton link type="primary" @click="selected = row">{{ row.ticket_no }}</ElButton></template></ElTableColumn>
+        <ElTableColumn prop="order_no" label="订单号" width="160" />
+        <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          {{ materialIdentity(materialRow)[field.key] }}
+        </template>
+      </ElTableColumn>
         <ElTableColumn prop="quantity" label="已出库" align="right" width="100" />
-        <ElTableColumn label="出库时间" min-width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.issued_at) }}</template></ElTableColumn>
+        <ElTableColumn sortable prop="issued_at" label="出库时间" width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.issued_at) }}</template></ElTableColumn>
       </ElTable>
-      <ElPagination v-model:current-page="page" :total="total" :page-size="50" layout="prev, pager, next, total" @current-change="load" />
+      <ElPagination v-model:current-page="page" :total="rows.length" :page-size="50" layout="prev, pager, next, total"  />
     </DataTableCard>
     <ElDescriptions v-if="selected" :title="selected.ticket_no" :column="1" border class="trace-details" v-loading="loading">
       <ElDescriptionsItem label="状态">{{ statuses[selected.status] || selected.status }}</ElDescriptionsItem>

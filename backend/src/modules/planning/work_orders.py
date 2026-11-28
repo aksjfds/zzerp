@@ -1,8 +1,10 @@
 """Department work orders are derived assignments, without execution state."""
 
 from database import SessionLocal
+from query_filters import search_term, time_ordering
 from sqlalchemy import delete, func
 
+from modules.customer_orders.order_api import order_source_records
 from modules.errors import DomainError
 from modules.organization.read_api import (
     allows_manual_issue,
@@ -18,7 +20,7 @@ from modules.planning.material_movements import (
     ensure_plan_without_movements,
     movement_totals,
 )
-from modules.planning.material_search import filter_dates
+from modules.planning.material_search import filter_dates, matching_material_orders
 from modules.planning.persistence import (
     DepartmentWorkOrder,
     DepartmentWorkOrderMovement,
@@ -115,6 +117,7 @@ def list_work_orders(
     page: int, page_size: int, *, department_scope: str | None, department_code: str | None = None,
     plan_id: int | None = None, work_order_id: int | None = None, plan_no: str | None = None,
     product_keyword: str | None = None, date_from=None, date_to=None,
+    table_filters=None,
 ) -> tuple[list[dict], int]:
     if department_scope is not None:
         if department_code is not None and department_code != department_scope and not (department_scope == 'warehouse' and department_code == 'finished'):
@@ -131,6 +134,8 @@ def list_work_orders(
             conditions.append(DepartmentWorkOrder.id == work_order_id)
         if department_code is not None:
             conditions.append(order_department_filter(department_code))
+        if search_term(table_filters):
+            conditions.append(DepartmentWorkOrder.id.in_(matching_material_orders(search=search_term(table_filters))))
         if plan_id is not None:
             conditions.append(ProductionPlan.id == plan_id)
         if plan_no:
@@ -145,7 +150,7 @@ def list_work_orders(
         statement = filter_dates(statement, DepartmentWorkOrder.scheduled_date, date_from, date_to)
         total = session.scalar(select_current(func.count()).select_from(statement.subquery())) or 0
         rows = session.execute(
-            statement.order_by(DepartmentWorkOrder.id.desc())
+            statement.order_by(*time_ordering(table_filters, {'scheduled_date': DepartmentWorkOrder.scheduled_date}, (DepartmentWorkOrder.id.desc(),)))
             .offset((page - 1) * page_size).limit(page_size)
         ).all()
         return serialize_work_orders(session, rows, departments=departments), total
@@ -183,6 +188,7 @@ def serialize_work_orders(session, rows, *, include_components=True, include_ass
     quality = inspection_totals(session, {order.id for order in orders if requires_inspection(routes[route_key(order)].department_code)})
     dispatched = warehouse_dispatched(session, {order.id for order in orders if is_warehouse(routes[route_key(order)].department_code)})
     assignments = order_assignments(session, {order.id for order in orders if routes[route_key(order)].department_code == 'grinding'}) if include_assignments else {}
+    order_sources = order_source_records(session, {plan.customer_order_id for order, plan in rows if plan.customer_order_id is not None})
     data = []
     for order, plan in rows:
         route = routes[route_key(order)]
@@ -195,7 +201,7 @@ def serialize_work_orders(session, rows, *, include_components=True, include_ass
             "id": order.id, "production_plan_id": plan.id, "material_node_id": order.material_node_id, "department_node_id": order.department_node_id,
             "plan_no": plan.plan_no, "customer_name": customers.get(plan.customer_id, '跨客户备料'),
             "preparation_type": plan.preparation_type,
-            "order_quantity": item.order_quantity if plan.kind == 'order' else None,
+            "order_quantity": order_sources[plan.customer_order_id]['quantities'][order.product_id] if plan.kind == 'order' else None,
             "product_id": order.product_id, "factory_code": product.factory_code,
             "version_value": item.version_value, "product_name": product.product_name, "part_no": item.factory_code if route.department_code == 'finished' else material_number(contexts[item_key(order)], order.material_node_id),
             "part_name": '成品' if route.department_code == 'finished' else route.part_name, "department_code": route.department_code,
@@ -206,6 +212,7 @@ def serialize_work_orders(session, rows, *, include_components=True, include_ass
             "requires_inspection": requires_inspection(route.department_code),
             "lost_quantity": str(lost), "good_quantity": str(good), "scrap_quantity": str(scrap), "rework_quantity": str(rework),
             "plan_quantity": order.plan_quantity, "plan_status": plan.status,
+            "is_frozen": item.freeze_note is not None,
             "scheduled_date": order.scheduled_date.isoformat() if order.scheduled_date else None,
             "schedule_revision": order.schedule_revision,
             "received_quantity": str(qc_received.get(order.id, 0)) if requires_inspection(route.department_code) else totals.get(order.id, ("0", "0"))[0],

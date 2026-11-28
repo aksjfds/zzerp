@@ -17,7 +17,7 @@ async function switchAccount() {
 </script>
 <template>
   <main class="forbidden-page">
-    <section class="permission-card"><span class="permission-code">403 / 访问权限</span><div class="permission-symbol" aria-hidden="true">↗</div><h1>此页面暂不可访问</h1><div class="permission-actions"><RouterLink v-if="home !== '/forbidden'" :to="home" class="return-link">返回工作台</RouterLink><ElButton @click="switchAccount">切换账号</ElButton></div></section>
+    <section class="permission-card card-motion"><span class="permission-code">403 / 访问权限</span><div class="permission-symbol" aria-hidden="true">↗</div><h1>此页面暂不可访问</h1><div class="permission-actions"><RouterLink v-if="home !== '/forbidden'" :to="home" class="return-link">返回工作台</RouterLink><ElButton @click="switchAccount">切换账号</ElButton></div></section>
   </main>
 </template>
 <style scoped>

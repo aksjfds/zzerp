@@ -24,6 +24,7 @@ from modules.planning.material_movements import (
     validate_issue_request,
     validate_movement_shape,
 )
+from modules.planning.movement_command import MovementCommand
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrder,
@@ -99,13 +100,14 @@ def require_open(plan):
 
 
 def create_movement_handoff_in_session(session, order_id, payload, *, department_scope, actor_user_id):
+    payload = MovementCommand.model_validate(payload.model_dump())
     validate_movement_shape(payload)
     if payload.direction != 'issue' or department_scope is None:
         raise DomainError('issue_document_direction', '仅生产部门可创建本部门出料票', status_code=403)
     order = load_material_order(session, order_id, department_scope)
     plan = load_plan(session, order.production_plan_id, for_update=True)
     order = load_material_order(session, order_id, department_scope)
-    data = {'command': payload.model_dump(mode='json')}
+    data = {'command': payload.model_dump(mode='json', exclude={'worker_id', 'process_id', 'document_type'})}
     previous = previous_handoff(session, payload.request_id, 'movement', order.id, data, actor_user_id)
     if previous is not None:
         return handoff_summary(previous)
@@ -153,8 +155,10 @@ def create_warehouse_handoff_in_session(session, order_id, payload, *, actor_use
     if context['departments'][source.department_node_id] == 'purchase' and payload.quantity > plan_output_remaining(session, source, 'purchase'):
         raise DomainError('plan_output_exceeded', '外购工单累计出料不能超过计划数', status_code=409)
     lots = lock_available_lots(session, source.product_id, payload.material_key, frozen_lot_id=payload.frozen_lot_id)
+    if not lots:
+        raise DomainError('warehouse_stock_insufficient', '所选库存已无可用数量，无法生成交接票，请刷新库存后重试', status_code=409)
     if payload.quantity > sum(quantity for _, quantity in lots):
-        raise DomainError('warehouse_stock_insufficient', '可用库存不足，待确认交接票已占用库存', status_code=409)
+        raise DomainError('warehouse_stock_insufficient', '仓库可用库存不足，无法生成交接票，请刷新库存后重试', status_code=409)
     row = DepartmentHandoffTicket(kind='warehouse', work_order_id=source.id, department_code='warehouse',
         payload=data, request_id=payload.request_id, actor_user_id=actor_user_id)
     configure_handoff(session, row)

@@ -3,6 +3,7 @@
 from database import SessionLocal
 from domain.time import BUSINESS_TIMEZONE
 from domain.warehouse import finished_source_units, handoff_quantity, material_stock_key
+from query_filters import time_ordering
 from schemas.planning import DepartmentMovementCreate
 from sqlalchemy import func, or_, select
 
@@ -11,6 +12,7 @@ from modules.identity.read_api import usernames_by_ids
 from modules.organization.read_api import (
     allows_manual_issue,
     allows_receipts,
+    allows_warehouse_receipts,
     department_names,
     is_warehouse,
     requires_inspection,
@@ -32,6 +34,7 @@ from modules.planning.issue_limits import (
     qc_issue_quantity,
     require_component_material,
 )
+from modules.planning.movement_command import MovementCommand
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentMovementReceiptLink,
@@ -255,7 +258,8 @@ def resolve_warehouse_receipt_input(session, order, payload, context, key):
     source = session.get(DepartmentWorkOrder, pick.route_warehouse_order_id)
     if ((source.production_plan_id, source.product_id) != (order.production_plan_id, order.product_id)
         or (pick.frozen_lot_id is None and not is_warehouse(context['departments'][source.department_node_id]))
-        or key not in context['routes'].successors.get((source.material_node_id, source.department_node_id), frozenset())):
+        or (key != (source.material_node_id, source.department_node_id)
+            and key not in context['routes'].successors.get((source.material_node_id, source.department_node_id), frozenset()))):
         raise DomainError('warehouse_receipt_route', '仓库交接票来源与此工单直接路线不匹配', status_code=409)
     return source.material_node_id
 
@@ -354,12 +358,14 @@ def record_movement(order_id: int, payload: DepartmentMovementCreate, *, departm
         raise DomainError('issue_confirmation_required', '出料请先创建交接票，再在物料交接中确认', status_code=409)
     if department_scope is None:
         raise DomainError("department_operator_required", "仅所属生产部门账号可登记到料和出料", status_code=403)
+    payload = MovementCommand.model_validate(payload.model_dump())
     validate_movement_shape(payload)
     with SessionLocal.begin() as session:
         return record_movement_in_session(session, order_id, payload, department_scope=department_scope, actor_user_id=actor_user_id)
 
 
 def record_movement_in_session(session, order_id, payload, *, department_scope, actor_user_id):
+    payload = MovementCommand.model_validate(payload.model_dump())
     validate_movement_shape(payload)
     load_order = load_material_order if payload.direction == 'issue' else load_scoped_order
     order = load_order(session, order_id, department_scope)
@@ -398,7 +404,8 @@ def record_movement_in_session(session, order_id, payload, *, department_scope, 
     input_material = None
     processing_source = None
     if payload.direction == "receipt":
-        if not allows_receipts(logical_department):
+        allowed = allows_warehouse_receipts(logical_department) if payload.receipt_source == 'warehouse' else allows_receipts(logical_department)
+        if not allowed:
             raise DomainError("department_receipt_disabled", "此部门不允许普通到料，QC请登记质检", status_code=403)
         input_material = resolve_receipt_input(session, order, payload, context, key)
     else:
@@ -436,7 +443,7 @@ def record_movement_in_session(session, order_id, payload, *, department_scope, 
 
 
 def list_movements(order_id: int, page: int, page_size: int, *, department_scope: str | None,
-                   input_material_node_id: str | None = None, assignment_id: int | None = None):
+                   input_material_node_id: str | None = None, assignment_id: int | None = None, table_filters=None):
     with SessionLocal() as session:
         order = load_material_order(session, order_id, department_scope)
         if assignment_id is not None and input_material_node_id is not None:
@@ -453,7 +460,6 @@ def list_movements(order_id: int, page: int, page_size: int, *, department_scope
                 DepartmentWorkOrderMovement.input_material_node_id == input_material_node_id)
         total = session.scalar(select_current(func.count()).select_from(DepartmentWorkOrderMovement).where(condition)) or 0
         movements = list(session.scalars(select_current(DepartmentWorkOrderMovement).where(condition)
-            .order_by(func.date_trunc("second", DepartmentWorkOrderMovement.created_at).asc(),
-                      DepartmentWorkOrderMovement.id.asc())
+            .order_by(*time_ordering(table_filters, {'created_at': DepartmentWorkOrderMovement.created_at}, (func.date_trunc('second', DepartmentWorkOrderMovement.created_at).asc(), DepartmentWorkOrderMovement.id.asc())))
             .offset((page - 1) * page_size).limit(page_size)))
         return serialize_movements(session, movements), total

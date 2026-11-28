@@ -37,17 +37,18 @@ def prepare_snapshots(session, payload, plan=None):
     if payload.preparation_type == 'parts':
         validate_departments(session, {'qc', 'warehouse'})
     order_versions = {}
+    source_customer_id = None
     if payload.kind == 'order':
         customer_id, order_versions = require_plan_source(session, payload.customer_order_id, {item.product_id for item in payload.items}, allow_closed=plan is not None)
-        if payload.customer_id not in {None, customer_id}:
-            raise DomainError('plan_customer_mismatch', '计划客户必须与客户订单一致')
-        payload.customer_id = customer_id
+        source_customer_id = customer_id
     existing = {}
-    if plan is not None and plan.customer_id == payload.customer_id:
+    if plan is not None and plan.customer_id == source_customer_id:
         existing = {item.product_id: item for item in session.scalars(select(ProductionPlanItem).where(
             ProductionPlanItem.production_plan_id == plan.id))}
     result = {}
     for item in sorted(payload.items, key=lambda item: item.product_id):
+        if payload.kind == 'order':
+            item.version = order_versions[item.product_id]
         previous = existing.get(item.product_id)
         if previous is not None and (item.version is None or item.version == previous.version):
             result[item.product_id] = {key: getattr(previous, key) for key in SNAPSHOT_FIELDS}
@@ -158,7 +159,7 @@ def material_context(flow_json, bom_items):
         "departments": departments,
         "department_labels": {node.id: department_label(node.department_code, node.label) for node in flow.nodes if node.type == "department"},
         "department_occurrences": occurrences,
-        "routes": routes, "materials": materials,
+        "routes": routes, "ranks": ranks, "materials": materials,
         "receipt_materials": receipt_materials, "requirements": requirements,
         "product_requirements": {key: part["pcs"] for key, part in parts.items()},
         "parts": {key: {"part_no": part["part_no"], "part_name": part["part_name"]} for key, part in parts.items()},

@@ -10,6 +10,7 @@ from domain.permissions import (
 )
 from fastapi import APIRouter, Depends, Query
 from schemas.planning import DepartmentWorkOrderListEnvelope
+from schemas.table_filters import TableFilters
 
 WorkOrderReader = Annotated[dict, Depends(require_any_permission(PLAN_VIEW, DEPARTMENT_WORK_ORDER_VIEW))]
 MovementOperator = Annotated[dict, Depends(require_any_permission(DEPARTMENT_WORK_ORDER_OPERATE, csrf=True))]
@@ -25,10 +26,10 @@ def work_order_router(code: str, list_orders: Callable) -> APIRouter:
         plan_no: str | None = Query(default=None, max_length=200),
         product_keyword: str | None = Query(default=None, max_length=200),
         date_from: date | None = None, date_to: date | None = None,
-        *, user: WorkOrderReader,
+        *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader,
     ):
         data, total = list_orders(page, page_size, department_scope=user['department_code'],
-                                  plan_no=plan_no, product_keyword=product_keyword, date_from=date_from, date_to=date_to)
+                                  plan_no=plan_no, product_keyword=product_keyword, date_from=date_from, date_to=date_to, table_filters=table_filters)
         return {'data': data, 'total': total}
 
     return router

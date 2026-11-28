@@ -1,10 +1,11 @@
+import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import { service } from '@/api/request'
 import type { Operation } from './operations'
 import type { PlanAction, PlanProductSnapshot, ProductionPlan, ProductionPlanInput } from '../domain/types'
 
 export type PlanSort = 'status' | 'order_date' | 'delivery_date'
 
-export type PlanListFilters = {
+export type PlanListFilters = TableQuery & {
   is_completed?: boolean
   plan_id?: number
   kind?: 'order' | 'stock'
@@ -121,6 +122,7 @@ export async function createGrindingAssignment(orderId: number, payload: { worke
   return (await service.post<{ data: GrindingAssignment }>(`/production-plans/department-work-orders/${orderId}/assignments`, payload)).data.data
 }
 export type DepartmentWorkOrder = WorkOrderSchedule & {
+  is_frozen: boolean
   version_value: string
   preparation_type: 'finished' | 'parts' | null
   downstream_work_order_ids: number[]
@@ -156,7 +158,7 @@ export type DepartmentWorkOrder = WorkOrderSchedule & {
   components: WorkOrderComponent[]
 }
 
-type WorkOrderFilters = {
+type WorkOrderFilters = TableQuery & {
   date_from?: string; date_to?: string
   page: number
   department_code?: string
@@ -175,8 +177,8 @@ async function readWorkOrders(path: string, params: WorkOrderFilters) {
 }
 
 export function departmentWorkOrderQuery(code: string) {
-  return ({ page, plan_no, product_keyword, date_from, date_to }: WorkOrderFilters) =>
-    readWorkOrders(`/departments/${code}/work-orders`, { page, plan_no, product_keyword, date_from, date_to })
+  return (params: WorkOrderFilters) =>
+    readWorkOrders(`/departments/${code}/work-orders`, { ...params, department_code: code })
 }
 
 export type ProgressProduct = {
@@ -197,7 +199,7 @@ export type ProgressProduct = {
   }[]
 }
 
-export async function queryProductionProgress(params: { page: number; plan_no?: string; product_keyword?: string; plan_id?: number }) {
+export async function queryProductionProgress(params: TableQuery & { page: number; plan_no?: string; product_keyword?: string; plan_id?: number }) {
   return (await service.get<{ data: ProgressPlan[]; total: number }>(
     '/production-plans/progress', { params: { ...params, page_size: 20 } },
   )).data
@@ -217,9 +219,6 @@ export type DepartmentMovementInput = {
   source_department_code?: string | null
   assignment_id?: number | null
   quality_status: 'good' | 'scrap'
-  worker_id?: number | null
-  process_id?: number | null
-  document_type?: 'normal' | 'piecework'
   direction: 'receipt' | 'issue'
   quantity: number
   note: string
@@ -261,10 +260,10 @@ export async function recordDepartmentMovement(orderId: number, payload: Departm
   return response.data.data
 }
 
-export async function queryDepartmentMovements(orderId: number, page = 1, inputMaterialNodeId?: string, assignmentId?: number) {
+export async function queryDepartmentMovements(orderId: number, page = 1, inputMaterialNodeId?: string, assignmentId?: number, tableQuery: TableQuery = {}) {
   const response = await service.get<{ data: DepartmentMovement[]; total: number }>(
     `/production-plans/department-work-orders/${orderId}/movements`,
-    { params: { page, page_size: 50, input_material_node_id: inputMaterialNodeId, assignment_id: assignmentId } },
+    { params: { ...tableQuery, page, page_size: 50, input_material_node_id: inputMaterialNodeId, assignment_id: assignmentId } },
   )
   return response.data
 }
@@ -274,9 +273,9 @@ export type DepartmentLedgerMovement = DepartmentMovement & {
   plan_no: string; factory_code: string; product_name: string; department_name: string
 }
 export type DepartmentLedgerRecord = Operation & {
-  version_value: string; ticket_nos: string[]; counterpart: string; can_revoke: boolean; revoke_blocker: string | null; movement: DepartmentLedgerMovement | null
+  version_value: string; ticket_nos: string[]; handoff: string; can_revoke: boolean; revoke_blocker: string | null; movement: DepartmentLedgerMovement | null
 }
-export type MaterialHistoryFilters = { plan_no?: string; product?: string; date_from?: string; date_to?: string }
+export type MaterialHistoryFilters = TableQuery & { plan_no?: string; product?: string; date_from?: string; date_to?: string }
 export async function queryDepartmentLedger(page: number, departmentCode?: string, path = '/production-plans/department-movements', workOrderId?: number, filters: MaterialHistoryFilters = {}) {
   return (await service.get<{ data: DepartmentLedgerRecord[]; total: number }>(
     path, { params: { page, page_size: 50, department_code: departmentCode, work_order_id: workOrderId, ...filters } },

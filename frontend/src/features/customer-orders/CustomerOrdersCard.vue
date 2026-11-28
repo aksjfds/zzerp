@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
+import { computed as localComputed } from 'vue'
+import { localFilter } from '@/shared/table/localFilter'
+import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
+const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
 import { HandoffTraceDialog, queryShippedQuantities } from '@/features/handoff-documents'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
@@ -8,7 +13,6 @@ import { useAuthStore } from '@/stores/auth'
 import { queryCustomers, type Customer } from '@/features/customers'
 import { queryProductVersions, type ProductVersionChoice } from '@/features/process-designer'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
-import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import { queryOrders, createOrder, queryOrderProducts, type CustomerOrder, type OrderInput, type OrderFilters, type OrderProduct, type ProductChoice } from './api'
 const props = defineProps<{ expandedOrderId?: number; refreshVersion?: number; focusOrder?: { orderId: number } }>()
@@ -29,8 +33,6 @@ const card = ref<{ $el: HTMLElement }>()
 const emit = defineEmits<{ loaded: [orders: CustomerOrder[]] }>()
 const auth = useAuthStore()
 const rows = ref<CustomerOrder[]>([]), page = ref(1), total = ref(0), keyword = ref(''), applied = ref('')
-const productKeyword = ref('')
-const orderDates = ref<[string, string] | null>(null), deliveryDates = ref<[string, string] | null>(null)
 const appliedFilters = ref<OrderFilters>({})
 type OrderRow = { key: string; order: CustomerOrder; product?: OrderProduct; children?: OrderRow[] }
 const tableRows = computed<OrderRow[]>(() => rows.value.map(order => ({
@@ -46,7 +48,7 @@ const form = reactive<OrderInput>({ customer_id: 0, order_no: '', order_date: ''
 let active = true, revision = 0, productRevision = 0
 async function load() {
   const current = ++revision; loading.value = true; error.value = ''
-  try { const result = await queryOrders(page.value, applied.value, undefined, appliedFilters.value); if (!active || current !== revision) return
+  try { const result = await queryOrders(page.value, '', undefined, { ...appliedFilters.value, search: applied.value, ...timeQuery.value }); if (!active || current !== revision) return
     if (!result.data.length && page.value > 1 && result.total <= (page.value - 1) * 50) {
       page.value = Math.max(1, Math.ceil(result.total / 50)); await load(); return
     }
@@ -66,13 +68,11 @@ function search() {
   focusedOrderId.value = undefined
   applied.value = keyword.value.trim()
   appliedFilters.value = {
-    is_closed: closedFilter.value, product_keyword: productKeyword.value.trim(),
-    order_date_from: orderDates.value?.[0], order_date_to: orderDates.value?.[1],
-    delivery_date_from: deliveryDates.value?.[0], delivery_date_to: deliveryDates.value?.[1],
+    is_closed: closedFilter.value,
   }
   page.value = 1; void load()
 }
-function reset() { closedFilter.value = undefined; keyword.value = ''; productKeyword.value = ''; orderDates.value = null; deliveryDates.value = null; search() }
+function reset() { closedFilter.value = undefined; keyword.value = ''; search() }
 async function open() {
   productRevision++
   versionRevision++; versionOptions.value = {}; versionLoading.value = false; versionError.value = ''
@@ -122,7 +122,7 @@ async function save() {
 function locateOrder() {
   if (!props.focusOrder) return
   focusedOrderId.value = props.focusOrder.orderId
-  closedFilter.value = undefined; keyword.value = ''; applied.value = ''; productKeyword.value = ''; orderDates.value = null; deliveryDates.value = null
+  closedFilter.value = undefined; keyword.value = ''; applied.value = ''
   appliedFilters.value = { order_id: props.focusOrder.orderId }
   page.value = 1
   void load()
@@ -131,33 +131,34 @@ watch(() => props.focusOrder, locateOrder)
 onMounted(() => { if (props.focusOrder) locateOrder(); else void load() })
 watch(() => props.refreshVersion, load)
 onBeforeUnmount(() => { active = false; revision++; productRevision++; versionRevision++ })
+
+const localRows = localComputed(() => localFilter(tableRows.value, keyword.value, ['order_no', 'product_name', 'factory_code'], row => closedFilter.value === undefined || row.order.is_closed === closedFilter.value))
+function orderProductIdentity(row: OrderRow) { return row.product }
 </script>
 <template>
-    <DataTableCard ref="card">
+    <DataTableCard ref="card" v-model:search="keyword" search-placeholder="订单号 / 产品名称 / 厂编" @search="search" @reset-search="reset" :search-loading="loading">
       <template #title>客户订单</template>
       <template #actions><ElButton :loading="loading" @click="load">刷新</ElButton><ElButton v-if="auth.hasPermission('order:add')" type="primary" @click="open">录入订单</ElButton></template>
       <template #before-filters><LoadErrorAlert :message="error" :loading="loading" @retry="load" /><slot name="feedback" /></template>
-      <template #filters>
-        <SearchFilters @submit.prevent="search">
-          <ElFormItem><ElInput v-model="keyword" placeholder="订单号" clearable maxlength="200" /></ElFormItem>
-          <ElFormItem><ElInput v-model="productKeyword" placeholder="产品名称 / 厂编" clearable maxlength="200" /></ElFormItem>
-          <ElFormItem class="date-range-filter"><span class="date-range-label">下单</span><ElDatePicker v-model="orderDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" range-separator="至" aria-label="下单日期范围" /></ElFormItem>
-          <ElFormItem class="date-range-filter"><span class="date-range-label">交货</span><ElDatePicker v-model="deliveryDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" range-separator="至" aria-label="交货日期范围" /></ElFormItem>
-          <ElFormItem><ElSelect v-model="closedFilter" placeholder="结单状态" clearable><ElOption label="未结单" :value="false" /><ElOption label="已结单" :value="true" /></ElSelect></ElFormItem>
-          <ElFormItem class="search-actions"><ElButton type="primary" native-type="submit">查询</ElButton><ElButton @click="reset">重置</ElButton></ElFormItem>
-        </SearchFilters>
-      </template>
-      <ElTable :data="tableRows" row-key="key" :expand-row-keys="expandedOrderId || focusedOrderId ? [`order:${expandedOrderId || focusedOrderId}`] : undefined"
+      <template #filters><ElFormItem><ElSelect v-model="closedFilter" placeholder="结单状态" clearable><ElOption label="未结单" :value="false" /><ElOption label="已结单" :value="true" /></ElSelect></ElFormItem></template>
+      <ElTable @sort-change="onTimeSort" :data="localRows" row-key="key" :expand-row-keys="expandedOrderId || focusedOrderId ? [`order:${expandedOrderId || focusedOrderId}`] : undefined"
         highlight-current-row :current-row-key="focusedOrderId ? `order:${focusedOrderId}` : undefined" v-loading="loading">
-        <ElTableColumn label="订单号 / 产品" min-width="420"><template #default="{ row }"><template v-if="row.product"><slot name="product-prefix" :order="row.order" :product="row.product" />{{ row.order.customer_name }} · {{ row.product.customer_code }} · {{ row.product.factory_code }} · {{ row.product.product_name }} · {{ row.product.version_value }}</template><template v-else>{{ row.order.order_no }}<ElTag v-if="row.order.is_closed" type="info" size="small">已结单</ElTag></template></template></ElTableColumn>
-        <ElTableColumn label="已交货/订单数" min-width="150" align="right"><template #default="{ row }"><span v-if="row.product" class="delivery-quantity"><ElButton link type="primary" :aria-label="`查看${row.product.product_name}已交货销售票`" @click="shippingProduct = { orderId: row.order.id, productId: row.product.product_id }">{{ shipped[`${row.order.id}:${row.product.product_id}`] || 0 }}</ElButton><span>/ {{ row.product.order_quantity }}</span></span></template></ElTableColumn>
-        <ElTableColumn label="下单日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.order.order_date }}</template></ElTableColumn>
-        <ElTableColumn label="交货日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.order.delivery_date }}</template></ElTableColumn>
+        <ElTableColumn label="订单号" width="180"><template #default="{ row }"><template v-if="!row.product">{{ row.order.order_no }}<ElTag v-if="row.order.is_closed" type="info" size="small">已结单</ElTag></template></template></ElTableColumn>
+        <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          <template v-if="field.key === 'name'"><slot v-if="materialRow.product" name="product-prefix" :order="materialRow.order" :product="materialRow.product" />{{ materialIdentity(orderProductIdentity(materialRow)).name }}</template>
+          <template v-else>{{ materialIdentity(orderProductIdentity(materialRow))[field.key] }}</template>
+        </template>
+      </ElTableColumn>
+        <ElTableColumn label="客户 / 客编" min-width="190"><template #default="{ row }"><span v-if="row.product">{{ row.order.customer_name }} · {{ row.product.customer_code }}</span></template></ElTableColumn>
+        <ElTableColumn label="已交货/订单数" width="154" align="right"><template #default="{ row }"><span v-if="row.product" class="delivery-quantity"><ElButton link type="primary" :aria-label="`查看${row.product.product_name}已交货销售票`" @click="shippingProduct = { orderId: row.order.id, productId: row.product.product_id }">{{ shipped[`${row.order.id}:${row.product.product_id}`] || 0 }}</ElButton><span>/ {{ row.product.order_quantity }}</span></span></template></ElTableColumn>
+        <ElTableColumn sortable prop="order.order_date" label="下单日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.order.order_date }}</template></ElTableColumn>
+        <ElTableColumn sortable prop="order.delivery_date" label="交货日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.order.delivery_date }}</template></ElTableColumn>
         <ElTableColumn label="备注" min-width="160"><template #default="{ row }">{{ row.product ? '' : row.order.note }}</template></ElTableColumn>
         <ElTableColumn v-if="$slots['product-plans']" label="生产计划" min-width="200"><template #default="{ row }"><slot v-if="row.product" name="product-plans" :order="row.order" :product="row.product" /></template></ElTableColumn>
-        <ElTableColumn v-if="$slots['order-actions'] || auth.hasPermission('order:add')" label="操作" min-width="160"><template #default="{ row }"><template v-if="!row.product"><slot name="order-actions" :order="row.order" /><ElButton v-if="auth.hasPermission('order:add') && !row.order.is_closed" link type="warning" :disabled="closing || loading" @click="close(row.order)">结单</ElButton></template></template></ElTableColumn>
+        <ElTableColumn v-if="$slots['order-actions'] || auth.hasPermission('order:add')" label="操作" width="160"><template #default="{ row }"><template v-if="!row.product"><slot name="order-actions" :order="row.order" /><ElButton v-if="auth.hasPermission('order:add') && !row.order.is_closed" link type="warning" :disabled="closing || loading" @click="close(row.order)">结单</ElButton></template></template></ElTableColumn>
       </ElTable>
-      <ElPagination v-model:current-page="page" :total="total" :page-size="50" layout="prev, pager, next, total" @current-change="load" />
+      <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
     </DataTableCard>
     <HandoffTraceDialog v-if="shippingProduct" :key="`${shippingProduct.orderId}:${shippingProduct.productId}`" v-bind="shippingProduct" @close="shippingProduct = undefined" />
     <ElDialog v-model="editing" title="录入客户订单" width="min(760px, 96vw)" align-center :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
@@ -179,9 +180,6 @@ onBeforeUnmount(() => { active = false; revision++; productRevision++; versionRe
     </ElDialog>
 </template>
 <style scoped>
-.date-range-filter :deep(.el-form-item__content) { flex-wrap: nowrap; }
-.date-range-filter :deep(.el-date-editor) { flex: 1; width: 0; }
-.date-range-label { flex-shrink: 0; color: var(--el-text-color-regular); }
 .delivery-quantity { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .product-version { width: 180px; margin-right: 12px; }
 </style>

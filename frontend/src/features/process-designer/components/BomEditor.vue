@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { useCompactViewport } from '@/shared/layout/useCompactViewport'
 
 import { watch } from 'vue'
@@ -9,6 +10,8 @@ const compact = useCompactViewport()
 const props = defineProps<{
   modelValue: BomItem[]
   factoryCode: string
+  productName: string
+  versionValue: string
   readonly?: boolean
   canSave?: boolean
   dirty?: boolean
@@ -71,6 +74,7 @@ function fieldError(index: number, field: 'part_name' | 'part_no' | 'pcs') {
   ) return '配件编号重复'
   return ''
 }
+function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factoryCode, product_name: props.productName, version_value: props.versionValue } }
 </script>
 
 <template>
@@ -93,21 +97,12 @@ function fieldError(index: number, field: 'part_name' | 'part_no' | 'pcs') {
     </div>
     <ElTable v-table-column-widths="'engineering.bom-editor'" :data="modelValue" table-layout="auto" :empty-text="readonly ? '当前版本暂无 BOM 明细' : '请新增至少一条 BOM 明细'">
       <ElTableColumn type="index" label="#" width="54" />
-      <ElTableColumn label="配件名称" min-width="170">
-        <template #default="{ row, $index }">
-          <span v-if="readonly" class="readonly-value">{{ row.part_name }}</span>
-          <ElFormItem v-else :error="fieldError($index, 'part_name')">
-            <ElInput
-              :model-value="row.part_name"
-              :disabled="readonly"
-              placeholder="例如：主体"
-              :aria-label="`第 ${$index + 1} 行配件名称`"
-              @update:model-value="update($index, 'part_name', $event)"
-            />
-          </ElFormItem>
+      <ElTableColumn v-if="readonly" v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          {{ materialIdentity(bomIdentity(materialRow))[field.key] }}
         </template>
       </ElTableColumn>
-      <ElTableColumn label="配件编号" min-width="170">
+      <ElTableColumn v-if="!readonly" label="厂编" min-width="170">
         <template #default="{ row, $index }">
           <span v-if="readonly" class="readonly-value">{{ row.part_no }}</span>
           <ElFormItem v-else :error="fieldError($index, 'part_no')">
@@ -121,6 +116,22 @@ function fieldError(index: number, field: 'part_name' | 'part_no' | 'pcs') {
           </ElFormItem>
         </template>
       </ElTableColumn>
+      <ElTableColumn v-if="!readonly" label="配件" min-width="260">
+        <template #default="{ row, $index }">
+          <span v-if="readonly" class="readonly-value">{{ row.part_name }}</span>
+          <ElFormItem v-else class="part-name-field" :error="fieldError($index, 'part_name')">
+            <span v-if="productName" class="product-name-prefix" :title="productName">{{ productName }}-</span>
+            <ElInput
+              :model-value="row.part_name"
+              :disabled="readonly"
+              placeholder="例如：主体"
+              :aria-label="`第 ${$index + 1} 行配件名称`"
+              @update:model-value="update($index, 'part_name', $event)"
+            />
+          </ElFormItem>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn v-if="!readonly" label="版本" width="90" show-overflow-tooltip><template #default>{{ versionValue || '—' }}</template></ElTableColumn>
       <ElTableColumn label="用量" width="140" align="right">
         <template #default="{ row, $index }">
           <span v-if="readonly" class="readonly-value numeric">{{ row.pcs }}</span>
@@ -163,6 +174,10 @@ function fieldError(index: number, field: 'part_name' | 'part_no' | 'pcs') {
 </template>
 
 <style scoped>
+.part-name-field :deep(.el-form-item__content) { flex-wrap: nowrap; gap: 4px; }
+.part-name-field :deep(.el-input) { min-width: 100px; flex: 1; }
+.product-name-prefix { max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 16px; }
 .heading-actions { display: flex; align-items: center; flex: none; gap: 8px; }
 .heading-actions :deep(.el-button + .el-button) { margin-left: 0; }

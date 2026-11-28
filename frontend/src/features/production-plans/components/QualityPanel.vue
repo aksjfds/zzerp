@@ -68,7 +68,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
 <template #actions><ElButton :loading="loading" @click="load">刷新</ElButton></template>
 
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
-    <div v-if="!error" v-loading="loading">
+    <div v-loading="loading">
       <ElEmpty v-if="!loading && !rows.length" description="暂无质检记录" />
       <ElCollapse v-model="expanded" class="quality-batches">
         <ElCollapseItem v-for="batch in batches" :key="batch.id" :name="batch.id">
@@ -100,7 +100,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
         </ElCollapseItem>
       </ElCollapse>
     </div>
-    <ElPagination v-model:current-page="page" :total="total" :page-size="20" layout="prev, pager, next, total" @current-change="load" />
+    <ElPagination v-model:current-page="page" :total="total" :page-size="20" layout="prev, pager, next, total"  />
     <ProductionDocumentPrintDialog v-if="printRecord" :document="{ kind: 'quality', record: printRecord }" @close="printRecord = undefined" />
 
 </DataTableCard>

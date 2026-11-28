@@ -14,7 +14,7 @@ const progressLabel = computed(() => incoming.value ? '入仓进度' : '出料�
 const progress = computed(() => quantityPercentage(outputQuantity.value, props.order.plan_quantity))
 </script>
 <template>
-  <article class="work-card" :class="{ 'is-row': compact || departmentView, 'is-tree': treeStyle, 'progress-tree-surface': treeStyle, 'progress-tree-motion': treeStyle }">
+  <article class="work-card card-motion" :class="{ 'is-row': compact || departmentView, 'is-tree': treeStyle, 'progress-tree-surface': treeStyle }">
     <ElProgress v-if="treeStyle" class="progress-tree-fill" :percentage="progress" :stroke-width="80" :show-text="false" color="var(--erp-success-soft)" aria-hidden="true" />
     <header v-if="!departmentView"><strong>{{ order.department_name }}</strong></header>
     <div v-if="!compact" class="identity"><p class="product">{{ order.factory_code }} · {{ order.product_name }}</p>

@@ -1,18 +1,13 @@
-"""Persist the version and exact completed route checkpoint of physical stock."""
+"""Persist the version and exact source route checkpoint of physical stock."""
 
-from sqlalchemy import select
-
-from modules.planning.persistence import DepartmentWorkOrder, ProductionPlanItem
-from modules.planning.snapshots import item_key, order_department_filter
+from modules.planning.persistence import ProductionPlanItem
+from modules.planning.snapshots import item_key
 
 
 def stock_source_labels(session, lots, names):
     lots = list(lots)
-    frozen_orders = {lot.warehouse_order_id for lot in lots if lot.frozen_issue_id is not None}
-    qc_orders = set(session.scalars(select(DepartmentWorkOrder.id).where(
-        DepartmentWorkOrder.id.in_(frozen_orders), order_department_filter('qc')))) if frozen_orders else set()
     return {lot.id: (f'{names.get(lot.source_department_code, "—")}QC'
-                    if (lot.frozen_issue_id is not None and lot.warehouse_order_id in qc_orders) or (lot.cleanup_handoff_id is not None and lot.completed_department_code == 'qc')
+                    if lot.completed_department_code == 'qc' and lot.source_department_code != 'qc'
                     else names.get(lot.source_department_code)) for lot in lots}
 
 

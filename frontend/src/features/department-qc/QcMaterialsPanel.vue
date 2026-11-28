@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
+import { computed as localComputed } from 'vue'
+import { localFilter } from '@/shared/table/localFilter'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
-import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
@@ -30,9 +32,9 @@ const selected = ref<TableRow[]>([])
 const issuing = ref<QcMaterial>()
 const batch = ref<QcMaterial[]>()
 const page = ref(1), total = ref(0), loading = ref(false), error = ref('')
-const keyword = ref(''), appliedKeyword = ref(''), planNo = ref(''), appliedPlanNo = ref('')
-function search() { appliedPlanNo.value = planNo.value.trim(); appliedKeyword.value = keyword.value.trim(); page.value = 1; refresh() }
-function resetSearch() { keyword.value = ''; planNo.value = ''; search() }
+const planNo = ref(''), appliedPlanNo = ref('')
+function search() { appliedPlanNo.value = planNo.value.trim(); page.value = 1; refresh() }
+function resetSearch() { planNo.value = ''; search() }
 let request: AbortController | undefined
 const rowKey = (row: TableRow) => row.key
 const canIssue = (row: QcMaterial) => canOperate.value && row.order.can_issue && ['confirmed', 'completed'].includes(row.order.plan_status)
@@ -45,7 +47,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const result = await queryQcMaterials(page.value, current.signal, props.scrap ? 'scrap' : 'good', appliedKeyword.value, appliedPlanNo.value)
+    const result = await queryQcMaterials(page.value, current.signal, props.scrap ? 'scrap' : 'good', '', '', { search: appliedPlanNo.value })
     if (current.signal.aborted) return
     if (!result.data.length && page.value > 1) {
       page.value = Math.max(1, Math.ceil(result.total / 50))
@@ -81,35 +83,38 @@ function changed() {
 defineExpose({ refresh })
 onMounted(load)
 onBeforeUnmount(() => request?.abort())
+
+const localRows = localComputed(() => localFilter(tableRows.value, planNo.value, ['plan_no', 'factory_code', 'product_name', 'part_name', 'part_no', 'material_name'], () => true))
+function qcMaterialIdentity(row: TableRow) { return row.assignment ? undefined : row.order }
 </script>
 
 <template>
-  <DataTableCard class="qc-materials">
+  <DataTableCard class="qc-materials" v-model:search="planNo" search-placeholder="计划号 / 产品 / 配件" @search="search" @reset-search="resetSearch" :search-loading="loading">
 <template #title>{{ scrap ? '报废物料' : '在部物料' }}</template>
 <template #actions><ElButton :loading="loading" @click="refresh">刷新</ElButton>
 <ElButton v-if="scrap && canOperate" type="primary" :disabled="loading || !!error || !selected.length" @click="openBatch">
           批量出料<span v-if="selected.length">（{{ selected.length }}）</span>
         </ElButton></template>
 
-<template #filters><SearchFilters @submit.prevent="search"><ElFormItem><ElInput v-model="planNo" placeholder="计划号" aria-label="计划号" clearable maxlength="200" /></ElFormItem>
-      <ElFormItem><ElInput v-model="keyword" clearable maxlength="100" placeholder="产品 / 配件" aria-label="搜索在部物料" /></ElFormItem>
-      <ElFormItem class="search-actions"><ElButton type="primary" native-type="submit">查询</ElButton><ElButton @click="resetSearch">重置</ElButton></ElFormItem>
-    </SearchFilters></template>
+
 
     <LoadErrorAlert :message="error" :loading="loading" @retry="refresh" />
-    <ElTable v-if="!error" ref="table" v-loading="loading" :data="tableRows" :row-key="rowKey" default-expand-all
+    <ElTable ref="table" v-loading="loading" :data="localRows" :row-key="rowKey" default-expand-all
       empty-text="暂无在部物料" @selection-change="selected = $event">
       <ElTableColumn v-if="scrap && canOperate" type="selection" width="48" :selectable="canSelect" reserve-selection />
-      <ElTableColumn label="产品" min-width="180"><template #default="{ row }">{{ row.assignment ? '' : `${row.order.factory_code} · ${row.order.product_name}` }}</template></ElTableColumn>
-      <ElTableColumn label="配件" min-width="170">
-        <template #default="{ row }">{{ row.assignment ? `派工单 QC-${String(row.assignment.id).padStart(8, '0')}` : row.order.part_name }}<span v-if="!row.assignment && row.order.department_occurrence > 1"> · 第{{ row.order.department_occurrence }}次</span></template>
+      <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          <template v-if="field.key === 'name'">{{ materialIdentity(qcMaterialIdentity(materialRow)).name }}<span v-if="materialRow.assignment">派工单 QC-{{ String(materialRow.assignment.id).padStart(8, '0') }}</span><span v-else-if="materialRow.order.department_occurrence > 1"> · 第{{ materialRow.order.department_occurrence }}次</span></template>
+          <template v-else>{{ materialIdentity(qcMaterialIdentity(materialRow))[field.key] }}</template>
+        </template>
       </ElTableColumn>
-      <ElTableColumn label="计划号" min-width="130"><template #default="{ row }">{{ row.assignment ? '' : row.order.plan_no }}</template></ElTableColumn>
+
+      <ElTableColumn label="计划号" width="160"><template #default="{ row }">{{ row.assignment ? '' : row.order.plan_no }}</template></ElTableColumn>
       <ElTableColumn label="上下游" min-width="175"><template #default="{ row }"><span v-if="row.assignment">工人{{ row.assignment.worker_name }}</span><span v-else>{{ row.order.upstream_departments.join('、') || '—' }} / {{ row.order.downstream_departments.join('、') || '—' }}</span></template></ElTableColumn>
       <ElTableColumn :label="scrap ? '报废数量' : '在部数量'" min-width="180" align="right">
         <template #default="{ row }"><span v-if="row.assignment">领料 {{ row.assignment.quantity }} · {{ row.assignment.inspected ? '已质检' : '待质检' }}</span><span v-else-if="!scrap">未派 {{ row.receipts.reduce((sum: bigint, receipt: QcReceipt) => sum + BigInt(receipt.available_quantity), 0n).toString() }} / 合格 </span><strong v-if="!row.assignment" :class="scrap ? 'scrap' : 'good'">{{ scrap ? row.available_scrap : row.available_good }}</strong></template>
       </ElTableColumn>
-      <ElTableColumn v-if="canOperate" label="操作" min-width="150">
+      <ElTableColumn v-if="canOperate" label="操作" width="150">
         <template #default="{ row }">
           <template v-if="row.assignment"><ElButton type="primary" link :disabled="loading || row.assignment.inspected || !['confirmed', 'completed'].includes(row.order.plan_status)" @click="assignments?.inspect(row.receipt, row.assignment)">质检</ElButton></template>
           <template v-else>
@@ -119,7 +124,7 @@ onBeforeUnmount(() => request?.abort())
         </template>
       </ElTableColumn>
     </ElTable>
-    <ElPagination v-if="!error" v-model:current-page="page" :total="total" :page-size="50" layout="prev, pager, next, total" @current-change="load" />
+    <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
     <QcAssignmentDialogs v-if="!scrap" ref="assignments" @changed="changed" />
     <DepartmentMovementDialog v-if="issuing" :order="issuing.order" direction="issue"
       initial-quality-status="good" lock-quality-status @changed="changed" @close="issuing = undefined" />

@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
+import { computed as localComputed } from 'vue'
+import { localFilter } from '@/shared/table/localFilter'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
-import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { service, getApiErrorDetail } from '@/api/request'
 import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
@@ -63,9 +65,9 @@ function outsource(row: TableRow) {
   if (row.repair && !row.dispatch) vendorRework.value = row.repair
   else outsourcing.value = row
 }
-const keyword = ref(''), appliedKeyword = ref(''), planNo = ref(''), appliedPlanNo = ref('')
-function search() { appliedPlanNo.value = planNo.value.trim(); appliedKeyword.value = keyword.value.trim(); page.value = 1; refresh() }
-function resetSearch() { keyword.value = ''; planNo.value = ''; search() }
+const planNo = ref(''), appliedPlanNo = ref('')
+function search() { appliedPlanNo.value = planNo.value.trim(); page.value = 1; refresh() }
+function resetSearch() { planNo.value = ''; search() }
 let request: AbortController | undefined
 function canOperate(row: TableRow) {
   return auth.user?.department_code === props.departmentCode && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)
@@ -80,7 +82,7 @@ async function refresh() {
   error.value = ''
   try {
     const { data } = await service.get<{ data: MaterialRow[]; total: number }>('/production-plans/department-materials', {
-      params: { page: page.value, keyword: appliedKeyword.value, plan_no: appliedPlanNo.value }, signal: current.signal,
+      params: { page: page.value, search: appliedPlanNo.value }, signal: current.signal,
     })
     if (current.signal.aborted) return
     const last = Math.max(1, Math.ceil(data.total / 50))
@@ -97,25 +99,31 @@ function changed() {
 defineExpose({ refresh })
 onMounted(refresh)
 onBeforeUnmount(() => request?.abort())
+
+const localRows = localComputed(() => localFilter(tableRows.value, planNo.value, ['plan_no', 'factory_code', 'product_name', 'part_name', 'part_no', 'material_name'], () => true))
+function heldMaterialIdentity(row: TableRow) {
+  if (row.assignment || row.dispatch) return undefined
+  if (row.component && row.order) return { ...row.order, part_no: row.component.part_no, part_name: row.component.part_name }
+  return row.order ?? row.repair
+}
 </script>
 <template>
-  <DataTableCard class="held-materials">
+  <DataTableCard class="held-materials" v-model:search="planNo" search-placeholder="计划号 / 产品 / 配件" @search="search" @reset-search="resetSearch" :search-loading="loading">
 <template #title>在部物料</template>
 <template #actions><ElButton :loading="loading" @click="refresh">刷新</ElButton></template>
 
-<template #filters><SearchFilters @submit.prevent="search"><ElFormItem><ElInput v-model="planNo" placeholder="计划号" aria-label="计划号" clearable maxlength="200" /></ElFormItem>
-      <ElFormItem><ElInput v-model="keyword" clearable maxlength="100" placeholder="产品 / 配件" aria-label="搜索在部物料" /></ElFormItem>
-      <ElFormItem class="search-actions"><ElButton type="primary" native-type="submit">查询</ElButton><ElButton @click="resetSearch">重置</ElButton></ElFormItem>
-    </SearchFilters></template>
+
 
     <LoadErrorAlert :message="error" :loading="loading" @retry="refresh" />
-    <ElTable v-loading="loading" :data="tableRows" row-key="key" default-expand-all empty-text="暂无在部物料">
-      <ElTableColumn label="产品" min-width="180"><template #default="{ row }">{{ row.assignment || row.component || row.dispatch ? '' : `${row.order?.factory_code || row.repair?.factory_code} · ${row.order?.product_name || row.repair?.product_name}` }}</template></ElTableColumn>
-      <ElTableColumn label="配件" min-width="165"><template #default="{ row }">
-        {{ row.dispatch ? `${row.repair ? '返修退货' : '外发'} #${row.dispatch.id}` : row.assignment ? `派工单 PG-${String(row.assignment.id).padStart(8, '0')}` : row.component?.part_name || row.order?.part_name || row.repair?.material_name }}
-        <span v-if="!row.dispatch && !row.assignment && !row.component && row.order && row.order.department_occurrence > 1"> · 第{{ row.order.department_occurrence }}次</span>
-      </template></ElTableColumn>
-      <ElTableColumn label="计划号" min-width="125"><template #default="{ row }">{{ row.assignment || row.component || row.dispatch ? '' : row.order?.plan_no || row.repair?.plan_no }}</template></ElTableColumn>
+    <ElTable v-loading="loading" :data="localRows" row-key="key" default-expand-all empty-text="暂无在部物料">
+      <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          <template v-if="field.key === 'name'">{{ materialIdentity(heldMaterialIdentity(materialRow)).name }}<span v-if="materialRow.dispatch">{{ materialRow.repair ? '返修退货' : '外发' }} #{{ materialRow.dispatch.id }}</span><span v-else-if="materialRow.assignment">派工单 PG-{{ String(materialRow.assignment.id).padStart(8, '0') }}</span><span v-else-if="!materialRow.component && materialRow.order && materialRow.order.department_occurrence > 1"> · 第{{ materialRow.order.department_occurrence }}次</span></template>
+          <template v-else>{{ materialIdentity(heldMaterialIdentity(materialRow))[field.key] }}</template>
+        </template>
+      </ElTableColumn>
+
+      <ElTableColumn label="计划号" width="160"><template #default="{ row }">{{ row.assignment || row.component || row.dispatch ? '' : row.order?.plan_no || row.repair?.plan_no }}</template></ElTableColumn>
       <ElTableColumn label="上下游" min-width="200"><template #default="{ row }">
         <span v-if="row.dispatch">{{ row.dispatch.process === 'etching' ? '蚀字' : '电镀' }}/{{ row.dispatch.vendor }}</span>
         <span v-else-if="row.assignment">工人{{ row.assignment.worker_name }} · 工艺{{ row.assignment.process_name }}</span>
@@ -124,19 +132,19 @@ onBeforeUnmount(() => request?.abort())
         <span v-else-if="row.repair">QC / QC（返修）</span>
         <span v-else>{{ row.order.upstream_departments.join('、') || '—' }} / {{ row.order.downstream_departments.join('、') || '—' }}</span>
       </template></ElTableColumn>
-      <ElTableColumn label="在部数量" min-width="170"><template #default="{ row }">
+      <ElTableColumn label="在部数量" width="90"><template #default="{ row }">
         <span v-if="row.dispatch" class="batch-quantity"><b>{{ row.dispatch.quantity }}</b><span>/</span><b class="completed">{{ row.dispatch.returned_quantity }}</b></span>
         <span v-else>{{ row.held_quantity }}<template v-if="row.component"> 件<span v-if="row.can_transfer_components"> · 可转仓 {{ row.component.transfer_quantity }} 件</span></template><template v-else-if="row.components?.length"> 套</template></span><ElTag v-if="row.can_transfer_components" type="warning" size="small">{{ row.order?.plan_status === 'completed' ? '计划已完成' : '已冻结' }}</ElTag>
       </template></ElTableColumn>
-      <ElTableColumn label="操作" min-width="190"><template #default="{ row }">
+      <ElTableColumn label="操作" width="190"><template #default="{ row }">
         <ElButton v-if="row.dispatch" link type="primary" :disabled="loading || !canOperate(row) || BigInt(row.dispatch.returned_quantity) >= BigInt(row.dispatch.quantity)" @click="outsource(row)">登记外发到料</ElButton>
         <ElButton v-else-if="departmentCode === 'outsource' && (row.order?.plan_status || row.repair?.plan_status) === 'confirmed'" link type="primary" :disabled="loading || !canOperate(row) || !canDispatch(row)" @click="outsource(row)">{{ row.repair ? '退货到原厂商' : '外发' }}</ElButton>
         <ElButton v-if="row.order && !row.component && !row.assignment && departmentCode === 'grinding' && row.order.plan_status === 'confirmed'" link type="primary" :disabled="loading || !canOperate(row)" @click="assigning = row.order">派工</ElButton>
         <ElButton v-if="!row.dispatch" link type="primary" :title="row.component && !row.can_transfer_components ? '计划产品冻结或计划完成后才可转入半成品仓' : undefined" :disabled="loading || !canOperate(row) || (row.repair ? !row.can_return : row.component ? !row.can_transfer_components || BigInt(row.held_quantity) <= 0n : !row.order?.can_issue)" @click="issue(row)">{{ row.repair ? (row.repair.plan_status === 'completed' || row.repair.frozen_product) ? '转入仓库' : '回交QC' : '出料' }}</ElButton>
       </template></ElTableColumn>
     </ElTable>
-    <ElPagination v-if="!error" v-model:current-page="page" :total="total" :page-size="50"
-      layout="prev, pager, next, total" @current-change="refresh" />
+    <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50"
+      layout="prev, pager, next, total"  />
     <OutsourceMaterialDialog v-if="outsourcing" :context="outsourceContext" :receipts="outsourcing.outsource_receipts || []" :dispatch="outsourcing.dispatch"
       @close="outsourcing = undefined" @saved="changed" />
     <OutsourceReworkDialog v-if="vendorRework" :ticket="vendorRework" @close="vendorRework = undefined" @changed="changed"

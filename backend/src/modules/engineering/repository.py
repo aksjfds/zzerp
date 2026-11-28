@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 from domain.models import BomItemCommand
+from query_filters import time_ordering
 from schemas.engineering import ProcessFlowPayload
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
@@ -24,7 +25,7 @@ class EngineeringProductRepository:
         offset: int = 0,
         limit: int = 50,
         keyword: str | None = None,
-        customer_id: int | None = None,
+        customer_id: int | None = None, table_filters=None,
     ) -> list[tuple[Product, int, str]]:
         condition = self._search_condition(keyword)
         statement = (
@@ -42,7 +43,7 @@ class EngineeringProductRepository:
                 else True,
             )
             .group_by(Product.id, ProductVersion.value)
-            .order_by(Product.updated_at.desc(), Product.id.desc())
+            .order_by(*time_ordering(table_filters, {'updated_at': Product.updated_at}, (Product.updated_at.desc(), Product.id.desc())))
             .offset(offset)
             .limit(limit)
         )

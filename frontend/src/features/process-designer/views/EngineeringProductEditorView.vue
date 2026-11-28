@@ -286,7 +286,7 @@ onScopeDispose(() => {
 
     <LoadErrorAlert :message="initializationError" :loading="initializing" @retry="initializeProduct" />
     <LoadErrorAlert :message="productError" :loading="loadingProduct" @retry="retryProductVersion" />
-    <div v-if="productId && (initializing || loadingProduct)" class="editor-loading" role="status">
+    <div v-if="productId && (initializing || loadingProduct)" class="editor-loading card-motion" role="status">
       <ElSkeleton :rows="6" animated />
       <p>正在加载产品资料与版本…</p>
     </div>
@@ -296,7 +296,7 @@ onScopeDispose(() => {
         <a href="#product-bom"><span>02</span><div>物料清单<small>{{ bomDirty ? '有未保存修改' : `${form.bom_items.length} 项配件` }}</small></div></a>
         <a href="#product-process"><span>03</span><div>工艺路线<small v-if="flowDirty">有未保存修改</small></div></a>
       </nav>
-      <section id="product-basics" class="editor-card basic-section">
+      <section id="product-basics" class="editor-card basic-section card-motion">
         <div class="section-heading">
           <div>
             <h2>产品基础信息</h2>
@@ -349,10 +349,12 @@ onScopeDispose(() => {
         </ElForm>
       </section>
 
-      <section id="product-bom" class="editor-card">
+      <section id="product-bom" class="editor-card card-motion">
         <BomEditor
           :model-value="form.bom_items"
           :factory-code="form.factory_code"
+          :product-name="form.product_name"
+          :version-value="form.version_value"
           :readonly="versionReadOnly"
           :can-save="Boolean(productId && !versionReadOnly)"
           :dirty="bomDirty"
@@ -362,7 +364,7 @@ onScopeDispose(() => {
         />
       </section>
 
-      <section id="product-process" class="editor-card process-section">
+      <section id="product-process" class="editor-card process-section card-motion">
         <ElAlert v-if="!productId" title="请先保存产品基础信息和 BOM，再配置工序流程" type="info" :closable="false" show-icon />
         <template v-else-if="editorReady">
           <ElAlert

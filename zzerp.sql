@@ -171,8 +171,6 @@ CREATE TABLE production_plan (
     CONSTRAINT ck_plan_source CHECK ((kind = 'order' AND customer_order_id IS NOT NULL AND customer_id IS NOT NULL)
         OR (kind = 'stock' AND customer_order_id IS NULL AND customer_id IS NULL)),
     plan_no TEXT NOT NULL,
-    order_date DATE,
-    delivery_date DATE,
     status TEXT NOT NULL DEFAULT 'draft',
     revision INT NOT NULL DEFAULT 1,
     confirmed_at TIMESTAMPTZ,
@@ -187,9 +185,6 @@ CREATE TABLE production_plan (
     CONSTRAINT ck_plan_preparation_type CHECK (
         (kind = 'order' AND preparation_type IS NULL)
         OR (kind = 'stock' AND preparation_type IS NOT NULL AND preparation_type IN ('finished', 'parts'))),
-    CONSTRAINT ck_production_plan_dates CHECK (
-        (kind = 'order' AND order_date IS NOT NULL AND delivery_date IS NOT NULL AND delivery_date >= order_date)
-        OR (kind = 'stock' AND order_date IS NULL AND delivery_date IS NULL)),
     CONSTRAINT ck_production_plan_status
         CHECK (status IN ('draft', 'confirmed', 'cancelled', 'completed')),
     CONSTRAINT ck_production_plan_confirmation CHECK (
@@ -223,7 +218,6 @@ CREATE TABLE production_plan_item (
     customer_order_id BIGINT,
     product_id BIGINT NOT NULL,
     customer_id BIGINT NOT NULL,
-    order_quantity INT NOT NULL,
     plan_quantity INT NOT NULL,
     freeze_note TEXT,
     version INT NOT NULL,
@@ -243,7 +237,6 @@ CREATE TABLE production_plan_item (
     CONSTRAINT ck_plan_item_preparation_parts CHECK (jsonb_typeof(preparation_parts) = 'array'),
     CONSTRAINT ck_plan_item_freeze_note CHECK (freeze_note IS NULL OR (length(freeze_note) <= 1000 AND freeze_note ~ '[^[:space:]]')),
     CONSTRAINT ck_plan_item_version_value CHECK (length(btrim(version_value)) BETWEEN 1 AND 100),
-    CONSTRAINT ck_production_plan_item_order_quantity CHECK (order_quantity > 0),
     CONSTRAINT ck_production_plan_item_plan_quantity CHECK (plan_quantity > 0)
 );
 CREATE INDEX idx_production_plan_item_product ON production_plan_item(product_id);
@@ -253,6 +246,11 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM production_plan plan WHERE plan.id = NEW.production_plan_id
         AND plan.customer_order_id IS NOT DISTINCT FROM NEW.customer_order_id) THEN
         RAISE EXCEPTION '计划明细来源必须与计划头一致' USING ERRCODE = '23514';
+    END IF;
+    IF NEW.customer_order_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM customer_order_item item WHERE item.order_id = NEW.customer_order_id
+            AND item.product_id = NEW.product_id AND item.version = NEW.version) THEN
+        RAISE EXCEPTION '生产计划产品版本必须与客户订单一致' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
@@ -507,11 +505,12 @@ CREATE TABLE qc_receipt (
     revoked_by BIGINT REFERENCES users(id),
     revoke_reason TEXT
 );
+ALTER TABLE qc_receipt ADD CONSTRAINT uq_qc_receipt_order UNIQUE (id, work_order_id);
 CREATE INDEX idx_qc_receipt_order ON qc_receipt(work_order_id, id);
 CREATE INDEX idx_qc_receipt_parent ON qc_receipt(handoff_id, id);
 CREATE TABLE qc_assignment (
     id BIGSERIAL PRIMARY KEY,
-    receipt_id BIGINT NOT NULL REFERENCES qc_receipt(id),
+    receipt_id BIGINT NOT NULL,
     work_order_id BIGINT NOT NULL REFERENCES department_work_order(id),
     worker_id BIGINT NOT NULL REFERENCES qc_worker(id),
     worker_name TEXT NOT NULL,
@@ -524,12 +523,14 @@ CREATE TABLE qc_assignment (
     revoked_by BIGINT REFERENCES users(id),
     revoke_reason TEXT
 );
+ALTER TABLE qc_assignment ADD CONSTRAINT uq_qc_assignment_order UNIQUE (id, work_order_id);
+ALTER TABLE qc_assignment ADD CONSTRAINT fk_qc_assignment_receipt_order FOREIGN KEY (receipt_id, work_order_id) REFERENCES qc_receipt(id, work_order_id);
 CREATE INDEX idx_qc_assignment_order ON qc_assignment(work_order_id, id);
 CREATE INDEX idx_qc_assignment_parent ON qc_assignment(receipt_id, id);
 CREATE UNIQUE INDEX uq_qc_receipt_source ON qc_receipt(handoff_id) WHERE revoked_at IS NULL;
 
 CREATE TABLE qc_inspection (
-    assignment_id BIGINT NOT NULL REFERENCES qc_assignment(id),
+    assignment_id BIGINT NOT NULL,
     revoked_at TIMESTAMPTZ,
     revoked_by BIGINT REFERENCES users(id),
     revoke_reason TEXT,
@@ -558,6 +559,10 @@ CREATE TABLE qc_inspection (
     CONSTRAINT ck_qc_inspection_repair CHECK ((rework_quantity > 0) = (repair_department_code IS NOT NULL))
 );
 
+ALTER TABLE qc_inspection ADD CONSTRAINT fk_qc_inspection_assignment_order FOREIGN KEY (assignment_id, work_order_id) REFERENCES qc_assignment(id, work_order_id);
+CREATE INDEX idx_qc_inspection_source_ticket_id ON qc_inspection(source_ticket_id, id) WHERE revoked_at IS NULL AND source_ticket_id IS NOT NULL;
+CREATE INDEX idx_qc_inspection_source_return_id ON qc_inspection(source_return_id, id) WHERE revoked_at IS NULL AND source_return_id IS NOT NULL;
+CREATE INDEX idx_qc_inspection_source_pick_id ON qc_inspection(source_pick_id, id) WHERE revoked_at IS NULL AND source_pick_id IS NOT NULL;
 CREATE INDEX idx_qc_inspection_order ON qc_inspection(work_order_id, id);
 CREATE INDEX idx_qc_inspection_repair ON qc_inspection(repair_department_code, id);
 CREATE UNIQUE INDEX uq_qc_inspection_assignment ON qc_inspection(assignment_id) WHERE revoked_at IS NULL;
@@ -614,8 +619,6 @@ CREATE TABLE warehouse_lot (
     source_department_code TEXT REFERENCES production_department(code),
     processing_status TEXT,
     stock_location TEXT NOT NULL DEFAULT 'transit',
-    finished_version INT,
-    finished_version_value TEXT NOT NULL DEFAULT '',
     scrap_issue_id BIGINT REFERENCES department_work_order_movement(id),
     frozen_issue_id BIGINT REFERENCES department_work_order_movement(id),
     warehouse_order_id BIGINT REFERENCES department_work_order(id),
@@ -626,8 +629,8 @@ CREATE TABLE warehouse_lot (
     quantity BIGINT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT ck_warehouse_lot_origin CHECK ((cleanup_handoff_id IS NULL AND ((num_nonnulls(receipt_movement_id, purchase_receipt_id, scrap_issue_id, frozen_issue_id) = 1 AND warehouse_order_id IS NOT NULL AND (request_id IS NOT NULL) = (frozen_issue_id IS NOT NULL)) OR (num_nonnulls(receipt_movement_id, purchase_receipt_id, scrap_issue_id, frozen_issue_id) = 0 AND warehouse_order_id IS NULL AND request_id IS NOT NULL AND actor_user_id IS NOT NULL AND note ~ '[^[:space:]]' AND product_label <> '' AND material_label <> ''))) OR (cleanup_handoff_id IS NOT NULL AND warehouse_order_id IS NOT NULL AND num_nonnulls(receipt_movement_id, purchase_receipt_id, scrap_issue_id, frozen_issue_id) = 0 AND request_id IS NOT NULL AND actor_user_id IS NOT NULL AND source_department_code IS NOT NULL AND processing_status ~ '[^[:space:]]')),
-    CONSTRAINT ck_warehouse_lot_finished_version CHECK ((stock_location = 'finished' AND finished_version IS NOT NULL AND finished_version > 0 AND length(btrim(finished_version_value)) BETWEEN 1 AND 100) OR (stock_location <> 'finished' AND finished_version IS NULL AND finished_version_value = '')),
     CONSTRAINT ck_warehouse_lot_manual_processing CHECK (request_id IS NULL OR (stock_location = 'finished' AND source_department_code IS NULL AND processing_status IS NULL) OR (stock_location <> 'finished' AND source_department_code IS NOT NULL AND processing_status IS NOT NULL AND processing_status ~ '[^[:space:]]')),
+    CONSTRAINT ck_warehouse_lot_version_label CHECK (version > 0 AND length(btrim(version_value)) BETWEEN 1 AND 100),
     CONSTRAINT ck_warehouse_lot_location CHECK (stock_location IN ('transit', 'finished', 'scrap')),
     CONSTRAINT uq_warehouse_lot_scrap_issue UNIQUE (scrap_issue_id),
     CONSTRAINT uq_warehouse_lot_purchase_receipt UNIQUE (purchase_receipt_id),
@@ -645,7 +648,7 @@ ALTER TABLE warehouse_lot ADD CONSTRAINT ck_warehouse_lot_checkpoint CHECK (
 CREATE UNIQUE INDEX uq_warehouse_cleanup ON warehouse_lot(cleanup_handoff_id) WHERE revoked_at IS NULL AND cleanup_handoff_id IS NOT NULL;
 CREATE INDEX idx_warehouse_lot_pool ON warehouse_lot(product_id, material_key, stock_location, id);
 CREATE UNIQUE INDEX uq_warehouse_lot_frozen_issue ON warehouse_lot(frozen_issue_id) WHERE revoked_at IS NULL AND frozen_issue_id IS NOT NULL;
-CREATE INDEX idx_warehouse_lot_finished ON warehouse_lot(product_id, finished_version, material_key, id) WHERE stock_location = 'finished';
+CREATE INDEX idx_warehouse_lot_finished ON warehouse_lot(product_id, version, material_key, id) WHERE stock_location = 'finished';
 
 
 
@@ -980,7 +983,7 @@ BEGIN
                   WHERE source_work.id = issue.work_order_id), route.department_code)
           AND (route.department_code <> 'finished' OR EXISTS (SELECT 1 FROM production_plan_item item
               WHERE item.production_plan_id = wo.production_plan_id AND item.product_id = wo.product_id
-                  AND item.version = NEW.finished_version AND item.version_value = NEW.finished_version_value))
+                  AND item.version = NEW.version AND item.version_value = NEW.version_value))
     ) THEN
         RAISE EXCEPTION '仓库批次必须来自对应物料的实际入库流水' USING ERRCODE = '23514';
     END IF;
@@ -1011,11 +1014,11 @@ BEGIN
         JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
             = (source.production_plan_id, source.product_id, source.material_node_id, source.department_node_id)
         WHERE lot.id = NEW.frozen_lot_id AND lot.revoked_at IS NULL AND lot.stock_location = 'transit'
-            AND plan.status = 'confirmed' AND item.freeze_note IS NULL AND item.version = lot.version
+            AND plan.status = 'confirmed' AND item.freeze_note IS NULL
             AND source.production_plan_id = target.production_plan_id AND source.product_id = target.product_id
             AND lot.product_id = target.product_id AND NEW.product_id = lot.product_id AND lot.material_key = NEW.material_key
             AND (route.department_code IN ('warehouse', 'purchase') OR route.department_code = lot.completed_department_code)) THEN
-        RAISE EXCEPTION '仓库出料来源、版本或目标计划不匹配' USING ERRCODE = '23514';
+        RAISE EXCEPTION '仓库出料来源或目标计划不匹配' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
@@ -1583,6 +1586,10 @@ BEGIN
         IF OLD.status IN ('pending', 'cancelled') THEN RETURN OLD; END IF;
         RAISE EXCEPTION '已确认交接单不得删除' USING ERRCODE = '23514';
     END IF;
+    IF (to_jsonb(NEW) - ARRAY['status', 'revision', 'confirmed_at', 'confirmed_by', 'received_at', 'received_by', 'issue_movement_id', 'warehouse_pick_id', 'rework_event_id']) IS DISTINCT FROM
+        (to_jsonb(OLD) - ARRAY['status', 'revision', 'confirmed_at', 'confirmed_by', 'received_at', 'received_by', 'issue_movement_id', 'warehouse_pick_id', 'rework_event_id']) THEN
+        RAISE EXCEPTION '交接单原始请求及派生票面不可修改，请取消后重新创建' USING ERRCODE = '23514';
+    END IF;
     IF OLD.status <> 'pending' AND
         (to_jsonb(NEW) - ARRAY['status', 'revision', 'received_at', 'received_by']) IS DISTINCT FROM
         (to_jsonb(OLD) - ARRAY['status', 'revision', 'received_at', 'received_by']) THEN
@@ -1605,7 +1612,7 @@ BEGIN
     SELECT order_quantity, version INTO order_limit, expected_version FROM customer_order_item
         WHERE order_id = NEW.customer_order_id AND product_id = NEW.sales_product_id;
     SELECT quantity INTO capacity FROM warehouse_lot lot WHERE lot.id = NEW.sales_lot_id
-        AND lot.product_id = NEW.sales_product_id AND lot.finished_version = expected_version
+        AND lot.product_id = NEW.sales_product_id AND lot.version = expected_version
         AND lot.stock_location = 'finished' AND lot.revoked_at IS NULL
         AND (lot.receipt_movement_id IS NULL OR EXISTS (SELECT 1 FROM department_work_order_movement receipt
             WHERE receipt.id = lot.receipt_movement_id AND receipt.revoked_at IS NULL)) FOR UPDATE;

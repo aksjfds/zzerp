@@ -14,16 +14,19 @@ from modules.planning.persistence import (
 )
 
 
-def matching_material_orders(keyword="", plan_no=""):
+def matching_material_orders(keyword="", plan_no="", *, search=""):
     order, item, route = DepartmentWorkOrder, ProductionPlanItem, PlanProductRoute
     term = keyword.strip()
-    return select(order.id).join(ProductionPlan, ProductionPlan.id == order.production_plan_id).join(
+    statement = select(order.id).join(ProductionPlan, ProductionPlan.id == order.production_plan_id).join(
         item, (item.production_plan_id == order.production_plan_id) & (item.product_id == order.product_id)
     ).join(route, (route.production_plan_id == order.production_plan_id) & (route.product_id == order.product_id)
         & (route.material_node_id == order.material_node_id) & (route.department_node_id == order.department_node_id)).where(or_(*[
         field.icontains(term, autoescape=True) for field in (
             item.factory_code, item.product_name, route.part_no, route.part_name)
     ]), ProductionPlan.plan_no.icontains(plan_no.strip(), autoescape=True)).correlate(None)
+    if search.strip():
+        statement = statement.where(or_(*[field.icontains(search.strip(), autoescape=True) for field in (ProductionPlan.plan_no, item.factory_code, item.product_name, route.part_no, route.part_name)]))
+    return statement
 
 
 def filter_dates(statement, column, first, last, *, timestamp=False):

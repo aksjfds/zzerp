@@ -41,6 +41,7 @@ class OutsourceDispatchRow(OutsourceReturnRow):
 
 
 class OutsourceReceiptRow(PlanningModel):
+    version_value: str
     id: int
     plan_no: str
     product: str
@@ -68,6 +69,7 @@ class OriginalVendor(PlanningModel):
 
 
 class OutsourceReworkInfo(PlanningModel):
+    version_value: str
     ticket_id: int
     quantity: str
     dispatched_quantity: str

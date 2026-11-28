@@ -1,6 +1,10 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
+import { computed as localComputed } from 'vue'
+import { localFilter } from '@/shared/table/localFilter'
+import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
+const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
-import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import type { MaterialHistoryFilters } from '../api/plans'
 import QcReworkDialog from './QcReworkDialog.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -74,19 +78,18 @@ function canReceive(row: HandoffTicket) {
   return !props.history && canRegisterReceipt.value && hasReceiptAction(row)
     && ['confirmed', 'completed'].includes(row.plan_status)
 }
-const planNo = ref(''), product = ref(''), dates = ref<[string, string]>()
+const planNo = ref('')
 const appliedFilters = ref<MaterialHistoryFilters>({})
 function search() {
-  if (dates.value && dates.value[0] > dates.value[1]) { error.value = '开始日期不能晚于结束日期'; return }
-  appliedFilters.value = { plan_no: planNo.value.trim(), product: product.value.trim(), date_from: dates.value?.[0], date_to: dates.value?.[1] }
+  appliedFilters.value = { search: planNo.value.trim() }
   page.value = 1; void load()
 }
-function resetSearch() { planNo.value = ''; product.value = ''; dates.value = undefined; search() }
+function resetSearch() { planNo.value = ''; search() }
 let active = true, revision = 0
 async function load() {
-  const current = ++revision; loading.value = true; error.value = ''; rows.value = []
+  const current = ++revision; loading.value = true; error.value = ''
   try {
-    const result = await queryHandoffFeed(page.value, !!props.history, props.departmentCode, appliedFilters.value)
+    const result = await queryHandoffFeed(page.value, !!props.history, props.departmentCode, { ...appliedFilters.value, ...timeQuery.value })
     if (!active || current !== revision) return
     if (!result.data.length && page.value > 1 && result.total <= (page.value-1)*50) { page.value = Math.max(1,Math.ceil(result.total/50)); await load(); return }
     rows.value = result.data; total.value = result.total
@@ -114,24 +117,21 @@ function changed() { reworkTicket.value = undefined; emit('changed') }
 defineExpose({ refresh })
 onMounted(load)
 onBeforeUnmount(() => { active = false; revision += 1 })
+
+const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['order_no', 'plan_no', 'factory_code', 'product_name', 'material_name', 'material_no'], () => true))
 </script>
 <template>
-  <DataTableCard class="ticket-panel">
+  <DataTableCard class="ticket-panel" :search="history ? planNo : undefined" @update:search="planNo = $event" search-placeholder="订单号 / 计划号 / 产品 / 配件" @search="search" @reset-search="resetSearch" :search-loading="loading">
 <template #title>{{ history ? '交接票历史' : '物料交接' }}</template>
 <template #actions><ElButton :loading="loading" @click="refresh">刷新</ElButton></template>
 <template #before-filters>
 
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     </template>
-<template #filters><SearchFilters v-if="history" @submit.prevent="search">
-      <ElFormItem><ElInput v-model="planNo" aria-label="订单号 / 计划号" placeholder="订单号 / 计划号" clearable maxlength="200" /></ElFormItem>
-      <ElFormItem><ElInput v-model="product" aria-label="产品" placeholder="产品 / 配件" clearable maxlength="200" /></ElFormItem>
-      <ElFormItem><ElDatePicker v-model="dates" aria-label="交接票创建日期" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" range-separator="至" clearable /></ElFormItem>
-      <ElFormItem class="search-actions"><ElButton type="primary" native-type="submit" :loading="loading">查询</ElButton><ElButton @click="resetSearch">重置</ElButton></ElFormItem>
-    </SearchFilters></template>
 
-    <ElTable v-if="!error" v-loading="loading || busy" :data="rows" :row-key="rowKey" empty-text="暂无符合条件的交接票">
-      <ElTableColumn label="类型" min-width="110"><template #default="{ row }"><ElTag effect="light">{{ ticketType(row) }}</ElTag></template></ElTableColumn>
+
+    <ElTable @sort-change="onTimeSort" v-loading="loading || busy" :data="localRows" :row-key="rowKey" empty-text="暂无符合条件的交接票">
+      <ElTableColumn label="类型" width="120"><template #default="{ row }"><ElTag effect="light">{{ ticketType(row) }}</ElTag></template></ElTableColumn>
       <ElTableColumn label="交接" min-width="190"><template #default="{ row }">
         <ElTooltip trigger="click" placement="top" effect="light" :hide-after="0">
           <template #content><div class="ticket-details"><strong>单号：{{ row.ticket_no }}</strong><span>状态：{{ readonlyLabel(row) }}</span>
@@ -146,15 +146,19 @@ onBeforeUnmount(() => { active = false; revision += 1 })
           <ElButton link type="primary" :aria-label="`查看交接单 ${row.ticket_no}`">{{ row.source_department }} → {{ row.target_department }}</ElButton>
         </ElTooltip>
       </template></ElTableColumn>
-      <ElTableColumn class-name="data-reference" label="订单号 / 计划号" min-width="150"><template #default="{ row }">{{ row.order_no || row.plan_no }}</template></ElTableColumn>
-      <ElTableColumn class-name="data-primary" label="产品" min-width="180"><template #default="{ row }">{{ row.factory_code }} · {{ row.product_name }}</template></ElTableColumn>
-      <ElTableColumn class-name="data-primary" label="配件" min-width="200"><template #default="{ row }">{{ row.material_name }}</template></ElTableColumn>
-      <ElTableColumn class-name="data-metric" label="数量" min-width="130" align="right"><template #default="{ row }">
+      <ElTableColumn class-name="data-reference" label="计划号" min-width="150"><template #default="{ row }">{{ row.plan_no || '—' }}</template></ElTableColumn>
+      <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          {{ materialIdentity(materialRow)[field.key] }}
+        </template>
+      </ElTableColumn>
+
+      <ElTableColumn class-name="data-metric" label="数量" width="90" align="right"><template #default="{ row }">
         <template v-if="history && row.receipt_applicable"><span>{{ row.quantity }}</span><span class="quantity-arrow"> → </span><strong :class="row.difference_quantity ? 'receipt-difference' : 'receipt-matched'">{{ row.receipt_quantity === null ? '待接收' : row.receipt_quantity }}</strong></template>
         <span v-else>{{ row.quantity }}</span>
       </template></ElTableColumn>
-      <ElTableColumn class-name="data-secondary" label="时间" min-width="180"><template #default="{ row }">{{ formatBusinessDateTime(row.created_at) }}</template></ElTableColumn>
-      <ElTableColumn label="操作" min-width="170"><template #default="{ row }">
+      <ElTableColumn sortable prop="created_at" class-name="data-secondary" label="时间" width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.created_at) }}</template></ElTableColumn>
+      <ElTableColumn label="操作" width="170"><template #default="{ row }">
         <template v-if="!history">
             <div class="ticket-actions">
           <template v-if="row.status === 'pending' && canConfirm(row)">
@@ -177,7 +181,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
       </template></ElTableColumn>
     </ElTable>
     <HandoffReceiptDialog v-if="frozenTicket" :ticket="frozenTicket" :qc="frozenTicket.action === 'qc_receive'" @close="frozenTicket = undefined" @saved="changed" />
-    <ElPagination v-model:current-page="page" :total="total" :page-size="50" layout="prev, pager, next, total" @current-change="load" />
+    <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
     <QcReworkDialog v-if="reworkTicket" :key="`${reworkTicket.id}:${reworkTicket.action}`" :ticket="reworkTicket" @close="reworkTicket = undefined" @saved="changed" />
     <DepartmentMovementDialog v-if="ticket && order" :order="order" direction="receipt" :ticket="ticket" @close="ticket = undefined; order = undefined" @changed="changed" />
 

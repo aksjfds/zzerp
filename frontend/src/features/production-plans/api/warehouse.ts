@@ -1,15 +1,16 @@
+import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import { service } from '@/api/request'
 
 export const stockLocationNames = { transit: '半成品仓', finished: '成品仓', scrap: '报废仓' } as const
 export type StockLocation = keyof typeof stockLocationNames
-export type WarehouseStock = { version_value: string; frozen_transfer: boolean; source_department: string | null; processing_status: string | null; finished_version_value: string; reserved_quantity: string; stock_location: StockLocation; id: number; arrival_date: string; product_id: number; material_key: string; product: string; material: string; available_quantity: string; completed_department: string | null }
+export type WarehouseStock = { version_value: string; frozen_transfer: boolean; source_department: string | null; processing_status: string | null; reserved_quantity: string; stock_location: StockLocation; id: number; arrival_date: string; product_id: number; material_key: string; product: string; material: string; available_quantity: string; completed_department: string | null }
 export type WarehousePick = {
   ticket_no: string
   id: number; plan_no: string; product: string; material: string; quantity: string
   department: string; actor_username: string; created_at: string; sources: string; note: string
 }
-export async function queryWarehouseStocks(page: number, keyword = '', stockLocation?: StockLocation, dates?: [string, string]) {
-  return (await service.get<{ data: WarehouseStock[]; total: number }>('/production-plans/warehouse/stocks', { params: { page, page_size: 50, keyword, stock_location: stockLocation, date_from: dates?.[0], date_to: dates?.[1] } })).data
+export async function queryWarehouseStocks(page: number, keyword = '', stockLocation?: StockLocation, dates?: [string, string], tableQuery: TableQuery = {}) {
+  return (await service.get<{ data: WarehouseStock[]; total: number }>('/production-plans/warehouse/stocks', { params: { page, page_size: 50, keyword, stock_location: stockLocation, ...tableQuery, date_from: dates?.[0], date_to: dates?.[1] } })).data
 }
 export async function queryWarehousePicks(page: number, pickId?: number) {
   return (await service.get<{ data: WarehousePick[]; total: number }>('/production-plans/warehouse/picks', { params: { page, page_size: 50, pick_id: pickId } })).data
@@ -31,13 +32,13 @@ export async function dispatchWarehouse(stock: WarehouseStock, target: Warehouse
   })).data
 }
 
-export async function queryDepartmentWarehouseStocks(page: number, departmentCode: string) {
+export async function queryDepartmentWarehouseStocks(page: number, departmentCode: string, tableQuery: TableQuery = {}) {
   return (await service.get<{ data: WarehouseStock[]; total: number }>('/production-plans/warehouse/department-stocks', {
-    params: { page, page_size: 50, department_code: departmentCode },
+    params: { page, page_size: 50, department_code: departmentCode, ...tableQuery },
   })).data
 }
 
-export type WarehouseCheckpoint = { material_key: string; material_node_id: string; department_node_id: string; department_code: string }
+export type WarehouseCheckpoint = { material_key: string; material_node_id: string; department_node_id: string; department_code: string; department_occurrence: number }
 export type WarehouseCatalog = {
   data: { id?: number; key?: string; label: string }[]
   departments: { code: string; name: string }[]
@@ -50,6 +51,6 @@ export async function queryManualStockChoices(keyword = '', productId?: number, 
     params: { keyword, product_id: productId, version: version }, signal,
   })).data
 }
-export async function recordManualStock(payload: { version: number; completed_material_node_id: string | null; completed_department_node_id: string | null; processing_status: string | null; finished_version: number | null; stock_location: StockLocation; product_id: number; material_key: string; quantity: number; note: string; request_id: string }) {
+export async function recordManualStock(payload: { version: number; completed_material_node_id: string | null; completed_department_node_id: string | null; processing_status: string | null; stock_location: StockLocation; product_id: number; material_key: string; quantity: number; note: string; request_id: string }) {
   return (await service.post<{ id: number }>('/production-plans/warehouse/manual-stock', payload)).data
 }

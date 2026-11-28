@@ -1,7 +1,7 @@
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from modules.department_qc.api import (
     assign_qc_material,
     inspect_material,
@@ -36,6 +36,7 @@ from schemas.quality import (
     QcWorkersEnvelope,
     QcWorkerWorkloadEnvelope,
 )
+from schemas.table_filters import TableFilters
 
 from routers.department_workspace import (
     MovementOperator,
@@ -79,8 +80,8 @@ def assignment_create(receipt_id: int, payload: QcAssignmentCreate, *, user: Mov
 
 @router.get('/materials', response_model=QcMaterialsEnvelope)
 def qc_materials(page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=100),
-                 quality_status: Literal['good', 'scrap'] | None = None, keyword: str = Query(default='', max_length=100), plan_no: str = Query(default='', max_length=200), *, user: WorkOrderReader):
-    data, total = list_qc_materials(page, page_size, department_scope=user['department_code'], quality_status=quality_status, keyword=keyword, plan_no=plan_no)
+                 quality_status: Literal['good', 'scrap'] | None = None, keyword: str = Query(default='', max_length=100), plan_no: str = Query(default='', max_length=200), *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader):
+    data, total = list_qc_materials(page, page_size, department_scope=user['department_code'], quality_status=quality_status, keyword=keyword, plan_no=plan_no, table_filters=table_filters)
     return {'data': data, 'total': total}
 
 
@@ -124,6 +125,6 @@ def worker_workload(page: int = Query(default=1, gt=0), page_size: int = Query(d
 @router.get('/workers/{worker_id}/assignments', response_model=QcWorkerAssignmentsEnvelope)
 def worker_assignments(worker_id: int, page: int = Query(default=1, gt=0),
                        page_size: int = Query(default=20, gt=0, le=100), plan_no: str = Query(default="", max_length=200), product: str = Query(default="", max_length=200),
-                       date_from: date | None = None, date_to: date | None = None, *, user: WorkOrderReader):
-    data, total = qc_worker_assignments(worker_id, page, page_size, department_scope=user['department_code'], plan_no=plan_no, product=product, date_from=date_from, date_to=date_to)
+                       date_from: date | None = None, date_to: date | None = None, *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader):
+    data, total = qc_worker_assignments(worker_id, page, page_size, department_scope=user['department_code'], plan_no=plan_no, product=product, date_from=date_from, date_to=date_to, table_filters=table_filters)
     return {'data': data, 'total': total}

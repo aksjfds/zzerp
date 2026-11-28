@@ -1,16 +1,20 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
+import { computed as localComputed } from 'vue'
+import { localFilter } from '@/shared/table/localFilter'
+import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
+const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { PLAN_PERMISSIONS } from '@/permission/constants'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
-import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import { getApiErrorDetail } from '@/api/request'
 import { queryPlans, changePlanStatus, deletePlan, changeProductFreeze, type PlanListFilters } from '../api/plans'
 import type { PlanStatus, ProductionPlan } from '../domain/types'
 import PlanEditor from './PlanEditor.vue'
-import ProductScheduleDrawer from './ProductScheduleDrawer.vue'
+import { useRouter } from 'vue-router'
 
 const props = withDefaults(defineProps<{ refreshVersion: number; focus?: { planId: number; productId: number }; kind?: 'order' | 'stock' }>(), { kind: 'order' })
 const title = computed(() => props.kind === 'stock' ? '备料计划' : '生产计划')
@@ -19,14 +23,13 @@ const auth = useAuthStore()
 const statusLabels: Record<PlanStatus, string> = { draft: '草稿', confirmed: '已确认', cancelled: '已取消', completed: '已完成' }
 const busy = ref(false), editorBusy = ref(false)
 const editing = ref<ProductionPlan>()
-const scheduling = ref<{ plan: ProductionPlan; product: ProductionPlan['items'][number] }>()
+const router = useRouter()
 let active = true
 const focused = ref<{ planId: number; productId: number }>()
 const card = ref<{ $el: HTMLElement }>()
 const plans = ref<ProductionPlan[]>([])
 const page = ref(1), total = ref(0), loading = ref(false), error = ref('')
-type DateRange = [string, string] | null
-const filters = reactive({ planNo: '', product: '', isCompleted: undefined as boolean | undefined, orderDates: null as DateRange, deliveryDates: null as DateRange })
+const filters = reactive({ planNo: '', isCompleted: undefined as boolean | undefined })
 let applied: PlanListFilters = {}
 let request: AbortController | undefined
 type PlanRow = { key: string; plan: ProductionPlan; product?: ProductionPlan['items'][number]; children?: PlanRow[] }
@@ -42,7 +45,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const result = await queryPlans(page.value, { ...applied, kind: props.kind }, current.signal)
+    const result = await queryPlans(page.value, { ...applied, ...timeQuery.value, kind: props.kind }, current.signal)
     if (current.signal.aborted) return
     const lastPage = Math.max(1, Math.ceil(result.total / 50))
     if (page.value > lastPage) { page.value = lastPage; await load(); return }
@@ -62,16 +65,14 @@ async function load() {
 function search() {
   focused.value = undefined
   applied = {
-    is_completed: filters.isCompleted, plan_no: filters.planNo.trim() || undefined, product_keyword: filters.product.trim() || undefined,
-    order_from: filters.orderDates?.[0], order_to: filters.orderDates?.[1],
-    delivery_from: filters.deliveryDates?.[0], delivery_to: filters.deliveryDates?.[1],
+    is_completed: filters.isCompleted, search: filters.planNo.trim() || undefined,
   }
   page.value = 1
   void load()
 }
 
 function reset() {
-  Object.assign(filters, { planNo: '', product: '', isCompleted: undefined as boolean | undefined, orderDates: null, deliveryDates: null })
+  Object.assign(filters, { planNo: '', isCompleted: undefined as boolean | undefined })
   search()
 }
 
@@ -100,6 +101,13 @@ async function act(plan: ProductionPlan, action: 'confirm' | 'unconfirm' | 'dele
   } finally { if (active) busy.value = false }
 }
 
+async function openSchedule(plan: ProductionPlan, product: ProductionPlan['items'][number]) {
+  if (busy.value || loading.value || plan.status !== 'confirmed' || product.freeze_note || !auth.hasPermission(PLAN_PERMISSIONS.edit)) return
+  await router.push({ name: 'department-work-orders', query: {
+    planId: String(plan.id), productId: String(product.product_id), schedule: crypto.randomUUID(),
+  } })
+}
+
 async function toggleFreeze(plan: ProductionPlan, product: ProductionPlan['items'][number]) {
   if (busy.value) return
   busy.value = true
@@ -126,7 +134,7 @@ watch(() => props.refreshVersion, load)
 function locatePlan() {
   if (!props.focus) return
   focused.value = props.focus
-  Object.assign(filters, { planNo: '', product: '', isCompleted: undefined as boolean | undefined, orderDates: null, deliveryDates: null })
+  Object.assign(filters, { planNo: '', isCompleted: undefined as boolean | undefined })
   applied = { plan_id: props.focus.planId }
   page.value = 1
   void load()
@@ -134,41 +142,39 @@ function locatePlan() {
 watch(() => props.focus, locatePlan)
 onMounted(() => { if (props.focus) locatePlan(); else void load() })
 onBeforeUnmount(() => { active = false; request?.abort() })
+
+const localRows = localComputed(() => localFilter(rows.value, filters.planNo, ['plan_no', 'product_name', 'factory_code', 'part_name', 'part_no'], row => filters.isCompleted === undefined || (row.plan.status === 'completed') === filters.isCompleted))
+function planProductIdentity(row: PlanRow) { return row.product }
 </script>
 
 <template>
-  <DataTableCard ref="card">
+  <DataTableCard ref="card" v-model:search="filters.planNo" search-placeholder="计划号 / 产品 / 配件" @search="search" @reset-search="reset" :search-loading="loading">
     <template #title>{{ title }}</template>
     <template #actions><ElButton :loading="loading" @click="load">刷新</ElButton><slot name="actions" /></template>
     <template #before-filters><LoadErrorAlert :message="error" :loading="loading" @retry="load" /></template>
-    <template #filters>
-      <SearchFilters @submit.prevent="search">
-        <ElFormItem><ElInput v-model="filters.planNo" placeholder="计划号" aria-label="计划号" maxlength="200" clearable /></ElFormItem>
-        <ElFormItem><ElInput v-model="filters.product" placeholder="产品 / 配件" aria-label="产品" maxlength="200" clearable /></ElFormItem>
-        <ElFormItem v-if="kind === 'order'" class="date-range-filter"><span class="date-range-label">下单</span><ElDatePicker v-model="filters.orderDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" range-separator="至" aria-label="下单日期范围" /></ElFormItem>
-        <ElFormItem v-if="kind === 'order'" class="date-range-filter"><span class="date-range-label">交货</span><ElDatePicker v-model="filters.deliveryDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" range-separator="至" aria-label="交货日期范围" /></ElFormItem>
-        <ElFormItem><ElSelect v-model="filters.isCompleted" placeholder="完成状态" clearable><ElOption label="未完成" :value="false" /><ElOption label="已完成" :value="true" /></ElSelect></ElFormItem>
-        <ElFormItem class="search-actions"><ElButton type="primary" native-type="submit" :loading="loading">查询</ElButton><ElButton @click="reset">重置</ElButton></ElFormItem>
-      </SearchFilters>
-    </template>
-    <ElTable :data="rows" row-key="key" v-loading="loading" :empty-text="`暂无${title}`" highlight-current-row
+    <template #filters><ElFormItem><ElSelect v-model="filters.isCompleted" placeholder="完成状态" clearable><ElOption label="未完成" :value="false" /><ElOption label="已完成" :value="true" /></ElSelect></ElFormItem></template>
+    <ElTable @sort-change="onTimeSort" :data="localRows" row-key="key" v-loading="loading" :empty-text="`暂无${title}`" highlight-current-row
       :expand-row-keys="focused ? [`plan:${focused.planId}`] : undefined"
       :current-row-key="focused ? `product:${focused.planId}:${focused.productId}` : undefined">
-      <ElTableColumn label="计划号 / 产品" min-width="280">
-        <template #default="{ row }"><template v-if="row.product">{{ row.product.factory_code }} · {{ row.product.product_name }} · {{ row.product.version_value }}<ElTag v-if="row.product.freeze_note" size="small" type="warning" class="product-freeze">已冻结</ElTag></template><span v-else class="plan-number">{{ row.plan.plan_no }}<ElTag :type="row.plan.status === 'completed' ? 'success' : row.plan.status === 'cancelled' ? 'info' : row.plan.status === 'confirmed' ? 'primary' : 'warning'">{{ statusLabels[row.plan.status as PlanStatus] }}</ElTag></span></template>
+      <ElTableColumn label="计划号" width="180"><template #default="{ row }"><span v-if="!row.product" class="plan-number">{{ row.plan.plan_no }}<ElTag :type="row.plan.status === 'completed' ? 'success' : row.plan.status === 'cancelled' ? 'info' : row.plan.status === 'confirmed' ? 'primary' : 'warning'">{{ statusLabels[row.plan.status as PlanStatus] }}</ElTag></span></template></ElTableColumn>
+      <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          <template v-if="field.key === 'name'">{{ materialIdentity(planProductIdentity(materialRow)).name }}<ElTag v-if="materialRow.product?.freeze_note" size="small" type="warning" class="product-freeze">已冻结</ElTag></template>
+          <template v-else>{{ materialIdentity(planProductIdentity(materialRow))[field.key] }}</template>
+        </template>
       </ElTableColumn>
-      <ElTableColumn v-if="kind === 'order'" label="订单号" min-width="180"><template #default="{ row }"><ElButton v-if="!row.product && row.plan.customer_order_id" link type="primary" @click="emit('showOrder', row.plan.customer_order_id)">{{ row.plan.order_no }}</ElButton></template></ElTableColumn>
-      <ElTableColumn v-if="kind === 'stock'" label="备料类型" min-width="110"><template #default="{ row }">{{ row.product ? '' : row.plan.preparation_type === 'parts' ? '生产配件' : '生产成品' }}</template></ElTableColumn>
-      <ElTableColumn v-if="kind === 'stock'" label="配件" min-width="240"><template #default="{ row }">
+      <ElTableColumn v-if="kind === 'order'" label="订单号" width="160"><template #default="{ row }"><ElButton v-if="!row.product && row.plan.customer_order_id" link type="primary" @click="emit('showOrder', row.plan.customer_order_id)">{{ row.plan.order_no }}</ElButton></template></ElTableColumn>
+      <ElTableColumn v-if="kind === 'stock'" label="备料类型" width="120"><template #default="{ row }">{{ row.product ? '' : row.plan.preparation_type === 'parts' ? '生产配件' : '生产成品' }}</template></ElTableColumn>
+      <ElTableColumn v-if="kind === 'stock'" label="备料明细" min-width="240"><template #default="{ row }">
         <div v-for="part in row.product?.preparation_parts || []" :key="part.part_node_id" class="preparation-detail">
-          <strong>{{ part.part_no }} · {{ part.part_name }} · 目标 {{ part.plan_quantity }} / 完成 {{ part.completed_quantity }}</strong>
+          <strong>{{ part.part_no }} · {{ row.product.product_name }}-{{ part.part_name }} · {{ row.product.version_value }} · 目标 {{ part.plan_quantity }} / 完成 {{ part.completed_quantity }}</strong>
           <span>{{ part.first_department_name }} → {{ part.first_department_code === 'qc' ? '' : 'QC → ' }}半成品仓</span>
         </div>
       </template></ElTableColumn>
-      <ElTableColumn label="完成数/计划数" min-width="160" align="right"><template #default="{ row }">{{ row.product ? `${row.product.completed_quantity} / ${row.product.plan_quantity}` : '' }}<span v-if="row.product && row.plan.preparation_type === 'parts'">（配件合计）</span></template></ElTableColumn>
-      <ElTableColumn v-if="kind === 'order'" label="下单日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.plan.order_date }}</template></ElTableColumn>
-      <ElTableColumn v-if="kind === 'order'" label="交货日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.plan.delivery_date }}</template></ElTableColumn>
-      <ElTableColumn label="操作" min-width="220">
+      <ElTableColumn label="完成数/计划数" width="154" align="right"><template #default="{ row }">{{ row.product ? `${row.product.completed_quantity} / ${row.product.plan_quantity}` : '' }}<span v-if="row.product && row.plan.preparation_type === 'parts'">（配件合计）</span></template></ElTableColumn>
+      <ElTableColumn sortable prop="plan.order_date" v-if="kind === 'order'" label="下单日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.plan.order_date }}</template></ElTableColumn>
+      <ElTableColumn sortable prop="plan.delivery_date" v-if="kind === 'order'" label="交货日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.plan.delivery_date }}</template></ElTableColumn>
+      <ElTableColumn label="操作" width="220">
         <template #default="{ row }">
           <div class="row-actions">
             <template v-if="!row.product">
@@ -179,27 +185,23 @@ onBeforeUnmount(() => { active = false; request?.abort() })
               <ElButton v-if="row.plan.can_unconfirm && auth.hasPermission(PLAN_PERMISSIONS.confirm)" link type="warning" :disabled="busy || loading" @click="act(row.plan, 'unconfirm')">取消</ElButton>
             </template>
             <template v-else-if="row.plan.status === 'confirmed' && auth.hasPermission(PLAN_PERMISSIONS.edit)">
-              <ElButton link type="primary" :disabled="busy || loading || !!row.product.freeze_note" @click="scheduling = { plan: row.plan, product: row.product }">排产</ElButton>
+              <ElButton link type="primary" :disabled="busy || loading || !!row.product.freeze_note" @click="openSchedule(row.plan, row.product)">排产</ElButton>
               <ElButton v-if="kind === 'order'" link :type="row.product.freeze_note ? 'primary' : 'warning'" :disabled="busy || loading" @click="toggleFreeze(row.plan, row.product)">{{ row.product.freeze_note ? '解冻' : '冻结' }}</ElButton>
             </template>
           </div>
         </template>
       </ElTableColumn>
     </ElTable>
-    <ElPagination v-if="!error" v-model:current-page="page" :page-size="50" :total="total" layout="prev, pager, next, total" @current-change="load" />
+    <ElPagination v-model:current-page="page" :page-size="50" :total="localRows.length" layout="prev, pager, next, total"  />
   </DataTableCard>
   <ElDialog :model-value="!!editing" :title="`编辑${title}`" width="min(640px, 94vw)" align-center destroy-on-close
     :show-close="!editorBusy" :close-on-click-modal="!editorBusy" :close-on-press-escape="!editorBusy" @close="editing = undefined">
     <PlanEditor v-if="editing" :key="editing.id" :plan="editing" fixed-kind @busy="editorBusy = $event" @saved="saved" />
   </ElDialog>
-  <ProductScheduleDrawer v-if="scheduling" :key="`${scheduling.plan.id}:${scheduling.product.product_id}`" :plan-id="scheduling.plan.id"
-    :plan-no="scheduling.plan.plan_no" :product-id="scheduling.product.product_id" :product-name="`${scheduling.product.factory_code} · ${scheduling.product.product_name}`" @close="scheduling = undefined" />
+
 </template>
 
 <style scoped>
-.date-range-filter :deep(.el-form-item__content) { flex-wrap: nowrap; }
-.date-range-filter :deep(.el-date-editor) { flex: 1; width: 0; }
-.date-range-label { flex-shrink: 0; color: var(--el-text-color-regular); }
 .plan-number, .row-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .row-actions :deep(.el-button) { margin: 0; }
 .product-freeze { margin-left: 8px; }

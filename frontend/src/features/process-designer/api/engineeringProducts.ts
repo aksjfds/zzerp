@@ -1,3 +1,4 @@
+import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import { service } from '@/api/request'
 import type {
   BomItem,
@@ -9,9 +10,9 @@ import type {
   ProductVersionChoice,
 } from '../domain/types'
 
-export async function queryProducts(page = 1, pageSize = 50, keyword?: string) {
+export async function queryProducts(page = 1, pageSize = 50, keyword?: string, tableQuery: TableQuery = {}) {
   const response = await service.get<{ data: ProductSummary[]; total: number }>('/products', {
-    params: { page, page_size: pageSize, keyword: keyword || undefined },
+    params: { page, page_size: pageSize, keyword: keyword || undefined, ...tableQuery },
   })
   return { items: response.data.data, total: response.data.total }
 }

@@ -26,7 +26,6 @@ class WarehouseStock(PlanningModel):
     source_department: str | None
     processing_status: str | None
     completed_department: str | None
-    finished_version_value: str
     reserved_quantity: str
     stock_location: Literal['transit', 'finished', 'scrap']
     id: int
@@ -91,7 +90,6 @@ class WarehouseManualCreate(PlanningModel):
     completed_material_node_id: str | None = Field(default=None, min_length=1)
     completed_department_node_id: str | None = Field(default=None, min_length=1)
     processing_status: str | None = Field(default=None, min_length=1, max_length=100)
-    finished_version: int | None = Field(default=None, gt=0)
     stock_location: Literal['transit', 'finished', 'scrap'] = 'transit'
     product_id: int = Field(gt=0)
     material_key: str = Field(pattern=r'^[0-9a-f]{64}$')
@@ -103,12 +101,10 @@ class WarehouseManualCreate(PlanningModel):
     @model_validator(mode='after')
     def validate_material_origin(self):
         if self.stock_location == 'finished':
-            if self.finished_version != self.version:
-                raise ValueError('成品版本必须与所选版本一致')
             if self.completed_material_node_id is not None or self.completed_department_node_id is not None or self.processing_status is not None:
                 raise ValueError('无来源成品入库不填写来源部门和加工状态')
-        elif self.finished_version is not None or not self.completed_material_node_id or not self.completed_department_node_id or not self.processing_status:
-            raise ValueError('配件须选择来源部门并填写加工状态，不填写成品版本')
+        elif not self.completed_material_node_id or not self.completed_department_node_id or not self.processing_status:
+            raise ValueError('配件须选择来源部门并填写加工状态')
         return self
 
 
@@ -137,6 +133,8 @@ class FrozenTransferReceipt(PlanningModel):
 
 
 class FrozenTransferRow(PlanningModel):
+    version_value: str
+    material_no: str
     id: int
     ticket_no: str
     plan_no: str

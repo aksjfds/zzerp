@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
+import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
+const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
 import { HandoffTraceDialog } from '@/features/handoff-documents'
 const traceNumber = ref<string>()
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
@@ -154,9 +157,8 @@ async function load() {
   const current = ++revision
   loading.value = true
   error.value = ''
-  rows.value = []
   try {
-    const result = await queryDepartmentMovements(props.order.id, page.value, props.component?.material_node_id, props.assignment?.id)
+    const result = await queryDepartmentMovements(props.order.id, page.value, props.component?.material_node_id, props.assignment?.id, timeQuery.value)
     if (!active || current !== revision) return
     rows.value = result.data
     total.value = result.total
@@ -192,7 +194,7 @@ async function save() {
     freeze_to_warehouse: freezeTransfer.value,
     source_department_code: requiresQualitySource.value ? qualitySource.value?.code ?? null : null,
     assignment_id: props.direction === 'issue' ? props.assignment?.id ?? null : null,
-    quality_status: qualityStatus.value, document_type: 'normal', worker_id: null, process_id: null,
+    quality_status: qualityStatus.value,
     direction: props.direction, quantity: quantity.value * sourceUnits.value, note: note.value.trim(),
     receipt_source: props.direction === 'receipt' ? (props.ticket?.kind === 'warehouse' ? 'warehouse' : 'ticket') : null,
     ticket_id: props.direction === 'receipt' && props.ticket?.kind !== 'warehouse' ? props.ticket?.id ?? null : null,
@@ -223,11 +225,12 @@ async function save() {
 function beforeClose(done: () => void) { if (!saving.value && !printing.value) done() }
 onMounted(() => { if (props.direction) void loadOptions(); else void load() })
 onBeforeUnmount(() => { active = false; revision += 1 })
+function movementIdentity(row: DepartmentMovement) { return { ...row, factory_code: props.order.factory_code, product_name: props.order.product_name } }
 </script>
 
 <template>
   <ElDialog :class="{ 'handoff-document-dialog': !!direction }" v-model="visible" :title="title" :width="direction ? 'min(760px, 96vw)' : 'min(1000px, 96vw)'" align-center :before-close="beforeClose" :close-on-click-modal="!saving && !printing" :close-on-press-escape="!saving && !printing" :show-close="!saving && !printing" @closed="emit('close')">
-<div v-if="!direction" class="movement-context"><span>当前工单</span><h3>{{ order.part_name }}</h3><p><strong>{{ order.plan_no }}</strong><span>{{ order.department_name }}</span></p></div>
+<div v-if="!direction" class="movement-context card-motion"><span>当前工单</span><h3>{{ order.part_name }}</h3><p><strong>{{ order.plan_no }}</strong><span>{{ order.department_name }}</span></p></div>
     <p v-if="assignment">派工单 PG-{{ String(assignment.id).padStart(8, '0') }} · 工人{{ assignment.worker_name }} · 工艺{{ assignment.process_name }}</p>
     <p v-if="component && !direction">配件：{{ component.part_no }} · {{ component.part_name }}</p>
     <template v-if="direction === 'issue'">
@@ -265,19 +268,23 @@ onBeforeUnmount(() => { active = false; revision += 1 })
     </ElForm>
     <DataTableCard v-if="!direction" embedded>
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
-    <ElTable v-if="!error" v-loading="loading" :data="rows" empty-text="暂无到料或出料流水">
+    <ElTable @sort-change="onTimeSort" v-loading="loading" :data="rows" empty-text="暂无到料或出料流水">
       <ElTableColumn label="类型" width="90"><template #default="{ row }">{{ row.direction === 'receipt' ? '到料' : '出料' }}</template></ElTableColumn>
-      <ElTableColumn label="来自/到达" min-width="140"><template #default="{ row }">{{ row.direction === 'receipt' ? (row.source_department || '无来源到料') : (row.target_department || '终端出料') }}</template></ElTableColumn>
-      <ElTableColumn prop="material_name" label="实际物料" min-width="150" />
+      <ElTableColumn label="交接" min-width="190"><template #default="{ row }">{{ row.direction === 'receipt' ? `${row.source_department || '无来源到料'} → ${order.department_name}` : `${order.department_name} → ${row.target_department || '终端出料'}` }}</template></ElTableColumn>
+      <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          {{ materialIdentity(movementIdentity(materialRow))[field.key] }}
+        </template>
+      </ElTableColumn>
       <ElTableColumn prop="display_quantity" label="数量" width="140" align="right" />
-      <ElTableColumn prop="actor_username" label="操作人" min-width="110" />
-      <ElTableColumn prop="created_at" label="时间" min-width="210"  :formatter="formatTimeCell" />
+      <ElTableColumn prop="actor_username" label="操作人" width="120" />
+      <ElTableColumn sortable prop="created_at" label="时间" width="160"  :formatter="formatTimeCell" />
       <ElTableColumn prop="note" label="备注" min-width="180" />
-      <ElTableColumn prop="version_value" label="版本" min-width="100" />
-      <ElTableColumn label="关联单号" min-width="160"><template #default="{ row }"><ElButton v-if="row.ticket_no" link type="primary" @click="traceNumber = row.ticket_no">{{ row.ticket_no }}</ElButton></template></ElTableColumn>
+
+      <ElTableColumn label="关联单号" width="180"><template #default="{ row }"><ElButton v-if="row.ticket_no" link type="primary" @click="traceNumber = row.ticket_no">{{ row.ticket_no }}</ElButton></template></ElTableColumn>
       <ElTableColumn label="操作" width="90"><template #default="{ row }"><ElButton v-if="row.direction === 'issue' && (row.ticket_no || row.quality_status === 'scrap')" link type="primary" @click="openPrint(row)">打印</ElButton></template></ElTableColumn>
     </ElTable>
-    <ElPagination v-if="!error" v-model:current-page="page" layout="prev, pager, next, total" :total="total" :page-size="50" @current-change="load" />
+    <ElPagination v-model:current-page="page" layout="prev, pager, next, total" :total="rows.length" :page-size="50"  />
     </DataTableCard>
     <template #footer><ElButton :disabled="saving || printing" @click="visible = false">关闭</ElButton><template v-if="direction === 'issue'"><ElButton :disabled="printing || optionLoading || !!optionError || !options || quantityMax <= 0" :loading="saving" @click="save()">创建交接票</ElButton><ElButton type="primary" :disabled="saving || optionLoading || !!optionError || !options" :loading="printing" @click="printDraft">打印</ElButton></template><ElButton v-if="direction === 'receipt'" type="primary" :disabled="saving || saved || optionLoading || !!optionError || !options || quantityMax <= 0" :loading="saving" @click="save()">登记到料</ElButton></template>
   </ElDialog>

@@ -1,6 +1,7 @@
 """Plan-paged, read-only production progress from real department orders."""
 
 from database import SessionLocal
+from query_filters import search_term
 from sqlalchemy import func, select
 
 from modules.errors import DomainError
@@ -63,7 +64,7 @@ def group_progress(orders, route_orders, product_ids, plan_quantities):
     return result
 
 
-def list_production_progress(page, page_size, *, department_scope, plan_no=None, product_keyword=None, plan_id=None):
+def list_production_progress(page, page_size, *, department_scope, plan_no=None, product_keyword=None, plan_id=None, table_filters=None):
     if department_scope is not None:
         raise DomainError("progress_access_denied", "生产账号仅可查看所属部门工单", status_code=403)
     with SessionLocal() as session:
@@ -75,6 +76,9 @@ def list_production_progress(page, page_size, *, department_scope, plan_no=None,
             conditions.append(ProductionPlan.plan_no.ilike(f"%{plan_no.strip()}%"))
         if plan_id is None and product_keyword:
             conditions.append(order_product_filter(product_keyword))
+        term = search_term(table_filters)
+        if term:
+            conditions.append(ProductionPlan.plan_no.icontains(term, autoescape=True) | order_product_filter(term))
         statement = select(ProductionPlan.id).where(*conditions)
         if plan_id is None:
             statement = statement.join(DepartmentWorkOrder, DepartmentWorkOrder.production_plan_id == ProductionPlan.id).distinct()

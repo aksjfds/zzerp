@@ -1,24 +1,27 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
+import { computed as localComputed } from 'vue'
+import { localFilter } from '@/shared/table/localFilter'
+import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
+const { timeQuery, onTimeSort } = useTableTimeSort(() => { detailPage.value = 1; void loadDetails() })
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
-import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { service, getApiErrorDetail } from '@/api/request'
 import { formatBusinessDateTime } from '@/shared/format/dateTime'
-import { labelName } from '@/shared/format/labelName'
 
 type Workload = { worker_id: number; worker_name: string; enabled: boolean; assigned_quantity: string; inspected_quantity: string; pending_quantity: string; good_quantity: string; scrap_quantity: string; rework_quantity: string; lost_quantity: string }
-type Assignment = { id: number; worker_name: string; plan_no: string; product: string; material: string; quantity: string; created_at: string; inspected_at: string | null; good_quantity: string | null; scrap_quantity: string | null; rework_quantity: string | null; lost_quantity: string | null }
+type Assignment = { version_value: string; id: number; worker_name: string; plan_no: string; product: string; material: string; quantity: string; created_at: string; inspected_at: string | null; good_quantity: string | null; scrap_quantity: string | null; rework_quantity: string | null; lost_quantity: string | null }
 const rows = ref<Workload[]>([]), name = ref(''), page = ref(1), total = ref(0), loading = ref(false), error = ref('')
-const detailOrder = ref(''), detailProduct = ref(''), detailDates = ref<[string, string]>()
+const detailOrder = ref('')
 function searchDetails() { detailPage.value = 1; void loadDetails() }
-function resetDetails() { detailOrder.value = ''; detailProduct.value = ''; detailDates.value = undefined; searchDetails() }
+function resetDetails() { detailOrder.value = ''; searchDetails() }
 const selected = ref<Workload>(), details = ref<Assignment[]>([]), detailPage = ref(1), detailTotal = ref(0), detailLoading = ref(false), detailError = ref('')
 let active = true, revision = 0, detailRevision = 0
 async function load() {
   const current = ++revision
-  loading.value = true; error.value = ''; rows.value = []
+  loading.value = true; error.value = ''
   try {
-    const { data } = await service.get<{ data: Workload[]; total: number }>('/departments/qc/worker-workload', { params: { page: page.value, name: name.value } })
+    const { data } = await service.get<{ data: Workload[]; total: number }>('/departments/qc/worker-workload', { params: { page: page.value, name: '' } })
     if (!active || current !== revision) return
     if (!data.data.length && page.value > 1 && data.total <= (page.value - 1) * 20) { page.value = Math.max(1, Math.ceil(data.total / 20)); await load(); return }
     rows.value = data.data; total.value = data.total
@@ -28,25 +31,28 @@ async function load() {
 async function loadDetails() {
   if (!selected.value) return
   const current = ++detailRevision
-  detailLoading.value = true; detailError.value = ''; details.value = []
+  detailLoading.value = true; detailError.value = ''
   try {
-    const { data } = await service.get<{ data: Assignment[]; total: number }>(`/departments/qc/workers/${selected.value.worker_id}/assignments`, { params: { page: detailPage.value, plan_no: detailOrder.value, product: detailProduct.value, date_from: detailDates.value?.[0], date_to: detailDates.value?.[1] } })
+    const { data } = await service.get<{ data: Assignment[]; total: number }>(`/departments/qc/workers/${selected.value.worker_id}/assignments`, { params: { page: detailPage.value, search: undefined, ...timeQuery.value } })
     if (!active || current !== detailRevision) return
     if (!data.data.length && detailPage.value > 1 && data.total <= (detailPage.value - 1) * 20) { detailPage.value = Math.max(1, Math.ceil(data.total / 20)); await loadDetails(); return }
     details.value = data.data; detailTotal.value = data.total
   } catch (cause) { if (active && current === detailRevision) detailError.value = getApiErrorDetail(cause)?.message || '派工明细加载失败' }
   finally { if (active && current === detailRevision) detailLoading.value = false }
 }
-function open(worker: Workload) { detailOrder.value = ''; detailProduct.value = ''; detailDates.value = undefined; selected.value = worker; detailPage.value = 1; detailTotal.value = 0; void loadDetails() }
+function open(worker: Workload) { if (selected.value?.worker_id !== worker.worker_id) details.value = []; detailOrder.value = ''; selected.value = worker; detailPage.value = 1; detailTotal.value = 0; void loadDetails() }
 function close() { selected.value = undefined; detailRevision += 1 }
 function resetSearch() { name.value = ''; search() }
 function search() { page.value = 1; void load() }
 onMounted(load)
 onBeforeUnmount(() => { active = false; revision += 1; detailRevision += 1 })
+
+const localRows = localComputed(() => localFilter(details.value, detailOrder.value, ['plan_no', 'product', 'material'], () => true))
+const localWorkers = localComputed(() => localFilter(rows.value, name.value, ['worker_name']))
 </script>
 
 <template>
-  <DataTableCard class="workload-panel">
+  <DataTableCard class="workload-panel" v-model:search="name" :search-maxlength="100" search-placeholder="工人" @search="search" @reset-search="resetSearch" :search-loading="loading">
 <template #title>QC工人工作情况</template>
 <template #actions><ElButton :loading="loading" @click="load">刷新</ElButton></template>
 
@@ -54,15 +60,12 @@ onBeforeUnmount(() => { active = false; revision += 1; detailRevision += 1 })
 
     <p class="scope">按有效派工统计，复检计入本次派工工人的工作量。</p>
     </template>
-<template #filters><SearchFilters @submit.prevent="search">
-      <ElFormItem><ElInput aria-label="工人姓名" v-model="name" clearable maxlength="100" placeholder="工人" /></ElFormItem>
-      <ElFormItem class="search-actions"><ElButton type="primary" native-type="submit">查询</ElButton><ElButton @click="resetSearch">重置</ElButton></ElFormItem>
-    </SearchFilters></template>
+
 
     <ElAlert v-if="error" :title="error" type="error" :closable="false" />
     <div v-loading="loading" class="workers">
       <ElEmpty v-if="!loading && !rows.length && !error" description="暂无工人" />
-      <article v-for="worker in rows" :key="worker.worker_id" class="worker-card">
+      <article v-for="worker in localWorkers" :key="worker.worker_id" class="worker-card card-motion">
         <header><div><strong>{{ worker.worker_name }}</strong><ElTag v-if="!worker.enabled" type="info">停用</ElTag></div><ElButton type="primary" link @click="open(worker)">派工明细</ElButton></header>
         <div class="metrics">
           <span>派工<b>{{ worker.assigned_quantity }}</b></span><span>已检<b>{{ worker.inspected_quantity }}</b></span><span class="pending">待检<b>{{ worker.pending_quantity }}</b></span>
@@ -70,9 +73,9 @@ onBeforeUnmount(() => { active = false; revision += 1; detailRevision += 1 })
         </div>
       </article>
     </div>
-    <ElPagination v-model:current-page="page" :page-size="20" :total="total" layout="prev, pager, next, total" @current-change="load" />
+    <ElPagination v-model:current-page="page" :page-size="20" :total="localWorkers.length" layout="prev, pager, next, total"  />
     <ElDialog :model-value="!!selected" :title="`${selected?.worker_name || ''} · 派工明细`" width="min(1100px, 96vw)" align-center @close="close">
-<DataTableCard embedded>
+<DataTableCard embedded v-model:search="detailOrder" search-placeholder="计划号 / 产品 / 配件" @search="searchDetails" @reset-search="resetDetails" :search-loading="detailLoading">
 <template #title>派工明细</template>
 <template #actions><ElButton :loading="detailLoading" @click="loadDetails">刷新</ElButton></template>
 
@@ -80,23 +83,22 @@ onBeforeUnmount(() => { active = false; revision += 1; detailRevision += 1 })
 
       <ElAlert v-if="detailError" :title="detailError" type="error" :closable="false" />
       </template>
-<template #filters><SearchFilters @submit.prevent="searchDetails">
-        <ElFormItem><ElInput v-model="detailOrder" aria-label="计划号" placeholder="计划号" clearable /></ElFormItem>
-        <ElFormItem><ElInput v-model="detailProduct" aria-label="产品 / 配件" placeholder="产品 / 配件" clearable /></ElFormItem>
-        <ElFormItem><ElDatePicker v-model="detailDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" range-separator="至" clearable /></ElFormItem>
-        <ElFormItem class="search-actions"><ElButton type="primary" native-type="submit">查询</ElButton><ElButton @click="resetDetails">重置</ElButton></ElFormItem>
-      </SearchFilters></template>
 
-      <ElTable :data="details" v-loading="detailLoading" row-key="id">
-        <ElTableColumn prop="product" label="产品" min-width="160" />
-        <ElTableColumn label="配件" min-width="140"><template #default="{ row }">{{ labelName(row.material) }}</template></ElTableColumn>
-        <ElTableColumn prop="plan_no" label="计划号" min-width="130" />
+
+      <ElTable @sort-change="onTimeSort" :data="localRows" v-loading="detailLoading" row-key="id">
+        <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          {{ materialIdentity(materialRow)[field.key] }}
+        </template>
+      </ElTableColumn>
+
+        <ElTableColumn prop="plan_no" label="计划号" width="160" />
         <ElTableColumn prop="quantity" label="派工数" width="95" align="right" />
-        <ElTableColumn label="合格/报废/返修/遗失" min-width="210"><template #default="{ row }"><template v-if="row.inspected_at"><b class="good">{{ row.good_quantity }}</b> / <b class="danger">{{ row.scrap_quantity }}</b> / <b class="pending">{{ row.rework_quantity }}</b> / <b class="danger">{{ row.lost_quantity }}</b></template><ElTag v-else type="warning">待质检</ElTag></template></ElTableColumn>
-        <ElTableColumn label="派工时间" min-width="155"><template #default="{ row }">{{ formatBusinessDateTime(row.created_at) }}</template></ElTableColumn>
-        <ElTableColumn label="质检时间" min-width="155"><template #default="{ row }">{{ row.inspected_at ? formatBusinessDateTime(row.inspected_at) : '—' }}</template></ElTableColumn>
+        <ElTableColumn label="合格/报废/返修/遗失" width="154"><template #default="{ row }"><template v-if="row.inspected_at"><b class="good">{{ row.good_quantity }}</b> / <b class="danger">{{ row.scrap_quantity }}</b> / <b class="pending">{{ row.rework_quantity }}</b> / <b class="danger">{{ row.lost_quantity }}</b></template><ElTag v-else type="warning">待质检</ElTag></template></ElTableColumn>
+        <ElTableColumn sortable prop="created_at" label="派工时间" width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.created_at) }}</template></ElTableColumn>
+        <ElTableColumn sortable prop="inspected_at" label="质检时间" width="160"><template #default="{ row }">{{ row.inspected_at ? formatBusinessDateTime(row.inspected_at) : '—' }}</template></ElTableColumn>
       </ElTable>
-      <ElPagination v-model:current-page="detailPage" :page-size="20" :total="detailTotal" layout="prev, pager, next, total" @current-change="loadDetails" />
+      <ElPagination v-model:current-page="detailPage" :page-size="20" :total="localRows.length" layout="prev, pager, next, total"  />
 
 </DataTableCard>
 

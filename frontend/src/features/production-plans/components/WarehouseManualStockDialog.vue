@@ -13,6 +13,11 @@ const stockLocation = ref<StockLocation>('transit'), processingStatus = ref(''),
 const isFinished = computed(() => !!finishedKey.value && materialKey.value === finishedKey.value)
 const materialChoices = computed(() => finishedKey.value ? [...materials.value, { key: finishedKey.value, label: '成品' }] : materials.value)
 const checkpointChoices = computed(() => checkpoints.value.filter(row => row.material_key === materialKey.value))
+function checkpointLabel(row: WarehouseCheckpoint) {
+  const name = departments.value.find(item => item.code === row.department_code)?.name || row.department_code
+  return checkpointChoices.value.filter(item => item.department_code === row.department_code).length > 1
+    ? `${name} · 第${row.department_occurrence}次` : name
+}
 const catalogLoading = ref(false), productLoading = ref(false), saving = ref(false), error = ref('')
 let active = true, productRevision = 0, catalogRevision = 0
 let productRequest: AbortController | undefined, catalogRequest: AbortController | undefined
@@ -61,7 +66,6 @@ async function save() {
     version: version.value, completed_material_node_id: isFinished.value ? null : checkpoint!.material_node_id,
     completed_department_node_id: isFinished.value ? null : checkpoint!.department_node_id,
     processing_status: isFinished.value ? null : processingStatus.value.trim(),
-    finished_version: isFinished.value ? version.value : null,
     stock_location: isFinished.value ? 'finished' as const : stockLocation.value,
     product_id: productId.value, material_key: materialKey.value, quantity: quantity.value, note: note.value.trim(),
   }
@@ -86,8 +90,8 @@ onBeforeUnmount(() => { active = false; productRevision += 1; catalogRevision +=
       <ElFormItem label="配件/成品" required><ElSelect v-model="materialKey" filterable clearable :loading="catalogLoading" :disabled="!version || catalogLoading" placeholder="选择配件或成品" @change="changeMaterial"><ElOption v-for="item in materialChoices" :key="item.key" :value="item.key!" :label="item.label" /></ElSelect></ElFormItem>
       <ElFormItem label="仓位" required><ElSelect v-model="stockLocation"><ElOption v-for="(label, code) in stockLocationNames" :key="code" :value="code" :label="label" :disabled="isFinished ? code !== 'finished' : code === 'finished'" /></ElSelect></ElFormItem>
       <template v-if="!isFinished">
-        <ElFormItem label="来源部门" required><ElSelect v-model="checkpointId" :disabled="catalogLoading || !materialKey" placeholder="选择来源部门"><ElOption v-for="row in checkpointChoices" :key="row.department_node_id" :value="row.department_node_id" :label="departments.find(item => item.code === row.department_code)?.name || row.department_code" /></ElSelect></ElFormItem>
-        <ElFormItem label="加工状态" required><ElInput v-model="processingStatus" placeholder="填写已完成的加工" maxlength="100" /></ElFormItem>
+        <ElFormItem label="来源部门" required><ElSelect v-model="checkpointId" :disabled="catalogLoading || !materialKey" placeholder="选择来源工序"><ElOption v-for="row in checkpointChoices" :key="row.department_node_id" :value="row.department_node_id" :label="checkpointLabel(row)" /></ElSelect></ElFormItem>
+        <ElFormItem label="加工状态" required><ElInput v-model="processingStatus" placeholder="填写当前加工状态" maxlength="100" /></ElFormItem>
       </template>
       <ElFormItem :label="isFinished ? '数量（件）' : '数量'" required><ElInputNumber v-model="quantity" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" /></ElFormItem>
       <ElFormItem label="备注" required><ElInput v-model="note" type="textarea" :rows="3" maxlength="1000" show-word-limit /></ElFormItem>

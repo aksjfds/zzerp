@@ -69,7 +69,6 @@ onBeforeUnmount(() => { active = false; revision += 1 })
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     <ElAlert v-if="!department && !loading && !error" type="error" title="生产部门不存在" :closable="false" show-icon />
     <template v-if="department">
-      <DepartmentTodoPanel v-if="!standalone && auth.user?.department_code === code" ref="todos" @navigate="navigateTodo" @changed="refreshOrders" />
       <slot v-if="standalone" />
       <section v-else class="department-execution" v-loading="loading">
         <ElTabs v-model="tab" class="workspace-tabs" @tab-change="refreshSelectedTab">
@@ -84,10 +83,13 @@ onBeforeUnmount(() => { active = false; revision += 1 })
           <ElTabPane v-if="splitMaterials" label="在部物料" name="materials" lazy>
             <DepartmentMaterialsPanel ref="materials" :key="operationRevision" :department-code="code" @changed="handoffs?.refresh(); orders?.refresh(); todos?.refresh()" />
           </ElTabPane>
+          <ElTabPane v-if="auth.user?.department_code === code" label="待办处理" name="todos">
+            <DepartmentTodoPanel ref="todos" @navigate="navigateTodo" @changed="refreshOrders" />
+          </ElTabPane>
           <ElTabPane v-if="auth.user?.department_code === code" label="仓库库存" name="stock" lazy><DepartmentStockPanel ref="stock" @changed="todos?.refresh()" /></ElTabPane>
           <slot name="tabs" :tab="tab" :revision="operationRevision" :refresh-orders="refreshOrders" />
           <ElTabPane label="部门流水" name="ledger" lazy :disabled="loading || !!error">
-            <DepartmentLedgerPanel v-if="!error" :department-code="code" :active="tab === 'ledger'" @changed="operationRevision++; todos?.refresh(); stock?.refresh()" />
+            <DepartmentLedgerPanel :department-code="code" :active="tab === 'ledger'" @changed="operationRevision++; todos?.refresh(); stock?.refresh()" />
           </ElTabPane>
         </ElTabs>
       </section>

@@ -19,12 +19,14 @@ const schedulable = computed(() => orders.value.filter(order => order.department
 const canSchedule = computed(() => !auth.user?.department_code && auth.hasPermission(PLAN_PERMISSIONS.edit) && !!schedulable.value.length && schedulable.value.every(order => order.plan_status === 'confirmed'))
 onBeforeUnmount(() => { active = false })
 function startScheduling() {
-  if (!canSchedule.value || saving.value) return
+  if (!canSchedule.value || saving.value || editing.value) return
   originals = schedulable.value.map(order => ({ id: order.id, scheduled_date: order.scheduled_date, expected_revision: order.schedule_revision }))
   draftDates.value = Object.fromEntries(originals.map(order => [order.id, order.scheduled_date]))
   editing.value = true
   if (!props.expanded) emit('toggle')
 }
+defineExpose({ startScheduling })
+
 function changeDate(id: number, date: string | null) {
   if (!editing.value || saving.value || !canSchedule.value) return
   const order = schedulable.value.find(item => item.id === id)
@@ -50,10 +52,10 @@ const status = computed(() => orders.value[0] ? statuses[orders.value[0].plan_st
 </script>
 
 <template>
-  <article class="product-tree progress-tree-surface" :class="{ 'is-expanded': expanded }">
+  <article class="product-tree progress-tree-surface card-motion" :class="{ 'is-expanded': expanded }">
     <header class="product-heading">
       <ElProgress class="progress-tree-fill" :percentage="percentage" :stroke-width="80" :show-text="false" color="var(--erp-success-soft)" aria-hidden="true" />
-      <h3><button type="button" class="product-toggle progress-tree-motion" :aria-expanded="expanded" :aria-controls="regionId" :aria-label="`${product.factory_code} ${product.product_name}，${completedLabel}${product.completed_quantity}件，目标${product.plan_quantity}件，进度${percentage}%`" @click="$emit('toggle')"><AppIcon name="arrow" class="toggle-icon" /><span class="product-identity"><strong>{{ product.factory_code }} · {{ product.product_name }}</strong><span><template v-if="!product.preparation_type">订单数 {{ product.order_quantity }}<span class="meta-divider">/</span></template>{{ product.preparation_type === 'parts' ? '计划数（配件合计）' : '计划数' }} {{ product.plan_quantity }}<span class="meta-divider">·</span>{{ product.materials.length }} 项物料<span class="meta-divider">·</span><span class="completed-quantity">{{ completedLabel }} {{ product.completed_quantity }} / {{ product.plan_quantity }}</span></span></span></button></h3>
+      <h3><button type="button" class="product-toggle" :aria-expanded="expanded" :aria-controls="regionId" :aria-label="`${product.factory_code} ${product.product_name}，${completedLabel}${product.completed_quantity}件，目标${product.plan_quantity}件，进度${percentage}%`" @click="$emit('toggle')"><AppIcon name="arrow" class="toggle-icon" /><span class="product-identity"><strong>{{ product.factory_code }} · {{ product.product_name }}</strong><span><template v-if="!product.preparation_type">订单数 {{ product.order_quantity }}<span class="meta-divider">/</span></template>{{ product.preparation_type === 'parts' ? '计划数（配件合计）' : '计划数' }} {{ product.plan_quantity }}<span class="meta-divider">·</span>{{ product.materials.length }} 项物料<span class="meta-divider">·</span><span class="completed-quantity">{{ completedLabel }} {{ product.completed_quantity }} / {{ product.plan_quantity }}</span></span></span></button></h3>
       <ElButton v-if="canSchedule" type="primary" :plain="!editing" :loading="saving" @click="editing ? saveSchedule() : startScheduling()">{{ editing ? '保存' : '排产' }}</ElButton>
       <ElTag class="plan-status" type="info" effect="plain">{{ status }}</ElTag>
     </header>
@@ -70,7 +72,6 @@ const status = computed(() => orders.value[0] ? statuses[orders.value[0].plan_st
 .is-expanded .product-heading { border-radius: 11px 11px 0 0; }
 h3 { min-width: 0; margin: 0; }
 .product-toggle { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 4px; border: 0; border-radius: 8px; color: var(--erp-text); background: transparent; text-align: left; font: inherit; cursor: pointer; }
-.product-toggle:focus-visible { outline: 2px solid var(--erp-focus); outline-offset: 2px; }
 .toggle-icon { color: var(--erp-primary); transition: transform 150ms ease-out; }.is-expanded .toggle-icon { transform: rotate(90deg); }
 .product-identity { display: grid; gap: 6px; min-width: 0; }.product-identity > strong { font-size: 16px; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }.product-identity > span { font-size: 12px; line-height: 1.5; color: var(--erp-text-secondary); font-weight: 400; font-variant-numeric: tabular-nums; }.meta-divider { margin: 0 8px; color: var(--erp-text-muted); }
 .completed-quantity { color: var(--erp-success-strong); font-weight: 600; overflow-wrap: anywhere; }

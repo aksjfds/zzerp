@@ -2,6 +2,7 @@ from datetime import date
 
 from database import SessionLocal
 from domain.time import business_iso, utc_now
+from query_filters import search_term, time_ordering
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
@@ -34,7 +35,7 @@ def serialize(session, orders):
 
 def list_orders(page, page_size, keyword='', *, product_keyword='', order_date_from: date | None = None,
                 order_date_to: date | None = None, delivery_date_from: date | None = None, delivery_date_to: date | None = None,
-                order_id: int | None = None, is_closed: bool | None = None):
+                order_id: int | None = None, is_closed: bool | None = None, table_filters=None):
     date_ranges = ((CustomerOrder.order_date, order_date_from, order_date_to),
                    (CustomerOrder.delivery_date, delivery_date_from, delivery_date_to))
     for _, start, end in date_ranges:
@@ -42,6 +43,10 @@ def list_orders(page, page_size, keyword='', *, product_keyword='', order_date_f
             raise DomainError('invalid_date_range', '开始日期不能晚于结束日期', status_code=422)
     with SessionLocal() as session:
         statement = select(CustomerOrder).where(CustomerOrder.order_no.icontains(keyword.strip(), autoescape=True))
+        term = search_term(table_filters)
+        if term:
+            product_matches = select(CustomerOrderItem.order_id).where(or_(CustomerOrderItem.product_name.icontains(term, autoescape=True), CustomerOrderItem.factory_code.icontains(term, autoescape=True)))
+            statement = statement.where(or_(CustomerOrder.order_no.icontains(term, autoescape=True), CustomerOrder.id.in_(product_matches)))
         if is_closed is not None:
             statement = statement.where(CustomerOrder.closed_at.is_not(None) if is_closed else CustomerOrder.closed_at.is_(None))
         if order_id is not None:
@@ -58,7 +63,7 @@ def list_orders(page, page_size, keyword='', *, product_keyword='', order_date_f
             if end:
                 statement = statement.where(column <= end)
         total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
-        rows = session.scalars(statement.order_by(CustomerOrder.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+        rows = session.scalars(statement.order_by(*time_ordering(table_filters, {'order_date': CustomerOrder.order_date, 'delivery_date': CustomerOrder.delivery_date}, (CustomerOrder.id.desc(),))).offset((page - 1) * page_size).limit(page_size)).all()
         return serialize(session, rows), total
 
 

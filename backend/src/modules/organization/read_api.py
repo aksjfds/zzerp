@@ -14,6 +14,10 @@ def allows_receipts(department_code: str) -> bool:
     return department_code not in RECEIPT_DISABLED_CODES
 
 
+def allows_warehouse_receipts(department_code: str) -> bool:
+    return department_code not in {'purchase', 'qc'}
+
+
 def allows_unreceived_issue(department_code: str) -> bool:
     return department_code == "stamp"
 

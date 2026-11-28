@@ -15,12 +15,12 @@ def list_products(
     page: int,
     page_size: int,
     keyword: str | None = None,
-    customer_id: int | None = None,
+    customer_id: int | None = None, table_filters=None,
 ) -> tuple[list[dict], int]:
     with SessionLocal() as session:
         repository = EngineeringProductRepository(session)
         products_with_counts = repository.list_with_bom_counts(
-            (page - 1) * page_size, page_size, keyword, customer_id
+            (page - 1) * page_size, page_size, keyword, customer_id, table_filters=table_filters
         )
         customer_names = customer_names_by_ids(
             session,

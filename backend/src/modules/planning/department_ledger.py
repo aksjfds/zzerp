@@ -3,6 +3,7 @@
 from database import SessionLocal
 from domain.time import BUSINESS_TIMEZONE
 from domain.warehouse import STOCK_LOCATIONS
+from query_filters import search_term, time_ordering
 from sqlalchemy import case, func, literal, or_, select, union_all
 
 from modules.errors import DomainError
@@ -145,7 +146,8 @@ def ledger_context(session, rows):
         DepartmentHandoffTicket.rework_event_id.in_(rework_ids),
         DepartmentHandoffTicket.repair_case_id.in_(case_ids),
         DepartmentHandoffTicket.issue_movement_id.in_({row.id for row in movements.values() if row.direction == 'issue'})))))
-    issues = load_records(session, DepartmentWorkOrderMovement, {row.issue_movement_id for row in tickets})
+    issues = load_records(session, DepartmentWorkOrderMovement, {row.issue_movement_id for row in tickets}
+        | {row.frozen_issue_id for row in records['frozen_receipt'].values()})
     dispatches = dict(records['outsource'])
     dispatches.update(load_records(session, OutsourceDispatch,
         {row.dispatch_id for row in records['outsource_return'].values()} - set(dispatches)))
@@ -155,6 +157,9 @@ def ledger_context(session, rows):
     orders = load_records(session, DepartmentWorkOrder, order_ids)
     refs = route_references(session, route_keys={route_key(order) for order in orders.values()})
     names = department_names(session)
+    repair_departments = dict(session.execute(select(QcRepairCase.id, QcInspection.repair_department_code)
+        .select_from(QcRepairCase).join(QcInspection, QcInspection.id == QcRepairCase.inspection_id)
+        .where(QcRepairCase.id.in_({row.ticket_id for row in records['rework'].values()}))).all()) if records['rework'] else {}
     order_departments = {order.id: names[refs[route_key(order)].department_code] for order in orders.values()}
     return_ids = {row.source_return_id for row in inspections.values() if row.source_return_id is not None}
     return_sources = dict(session.execute(select(QcReworkEvent.id, QcInspection.repair_department_code)
@@ -165,7 +170,7 @@ def ledger_context(session, rows):
     return {'assignment_receipts': assignment_receipts, 'records': records, 'tickets': {row.id: row for row in tickets},
         'by_issue': {row.issue_movement_id: row for row in tickets}, 'issues': issues,
         'dispatches': dispatches, 'orders': orders, 'departments': order_departments,
-        'names': names, 'return_sources': return_sources,
+        'names': names, 'return_sources': return_sources, 'repair_departments': repair_departments,
         'finished_orders': {order.id for order in orders.values() if refs[route_key(order)].department_code == 'finished'}}
 
 
@@ -229,6 +234,30 @@ def event_details(row, context):
     return counterpart, note
 
 
+def event_handoff(row, context, counterpart):
+    event = context['records'][row.kind][row.id]
+    department = context['departments'][row.order_id]
+    if row.kind in {'purchase', 'inspection'}:
+        return '—'
+    if row.kind == 'cleanup_receipt':
+        source, target = counterpart, context['names']['warehouse']
+    elif row.kind == 'frozen_receipt':
+        source = context['departments'][context['issues'][event.frozen_issue_id].work_order_id]
+        target = context['names']['warehouse']
+    elif row.kind == 'purchase_receipt':
+        source, target = context['names']['purchase'], context['names']['warehouse']
+    elif row.kind == 'rework':
+        repair_department = context['names'][context['repair_departments'][event.ticket_id]]
+        source, target = (context['names']['qc'], repair_department) if event.action == 'receive' else (repair_department, counterpart)
+    elif row.kind in {'outsource', 'outsource_return'}:
+        source, target = (counterpart, context['names']['outsource']) if row.kind == 'outsource_return' else (context['names']['outsource'], counterpart)
+    elif row.kind == 'qc_receipt' or (row.kind == 'movement' and event.direction == 'receipt'):
+        source, target = counterpart, department
+    else:
+        source, target = department, counterpart
+    return f'{source or "无来源"} → {target}'
+
+
 def timestamp(value):
     return value.astimezone(BUSINESS_TIMEZONE).strftime('%Y-%m-%d %H:%M:%S') if value else None
 
@@ -247,7 +276,7 @@ def operation_label(row, context):
     return row.label
 
 
-def list_department_movements(page, page_size, *, department_scope, department_code=None, work_order_id=None, plan_no="", product="", date_from=None, date_to=None):
+def list_department_movements(page, page_size, *, department_scope, department_code=None, work_order_id=None, plan_no="", product="", date_from=None, date_to=None, table_filters=None):
     if department_scope is not None and department_code not in {None, department_scope}:
         raise DomainError('department_access_denied', '只能查看本部门流水', status_code=403)
     scope = department_scope or department_code
@@ -259,23 +288,22 @@ def list_department_movements(page, page_size, *, department_scope, department_c
             load_scoped_order(session, work_order_id, scope)
             operations = select(operations).where(operations.c.order_id == work_order_id).subquery()
         query = select(operations)
-        if plan_no.strip() or product.strip():
+        if plan_no.strip() or product.strip() or search_term(table_filters):
             from modules.customer_orders.order_api import matching_shipment_orders
 
-            condition = operations.c.order_id.in_(matching_material_orders(product, plan_no))
+            condition = operations.c.order_id.in_(matching_material_orders(product, plan_no, search=search_term(table_filters)))
             sales_ids = select(DepartmentHandoffTicket.id).where(DepartmentHandoffTicket.kind == 'sales',
-                DepartmentHandoffTicket.customer_order_id.in_(matching_shipment_orders(plan_no, product)))
+                DepartmentHandoffTicket.customer_order_id.in_(matching_shipment_orders(plan_no, product, search=search_term(table_filters))))
             condition = condition | ((operations.c.kind == 'sales') & operations.c.id.in_(sales_ids))
             if not plan_no.strip():
                 manual_ids = select(WarehouseLot.id).where(or_(
-                    WarehouseLot.product_label.icontains(product.strip(), autoescape=True),
-                    WarehouseLot.material_label.icontains(product.strip(), autoescape=True)))
+                    WarehouseLot.product_label.icontains(search_term(table_filters) or product.strip(), autoescape=True),
+                    WarehouseLot.material_label.icontains(search_term(table_filters) or product.strip(), autoescape=True)))
                 condition = condition | ((operations.c.kind == 'manual_stock') & operations.c.id.in_(manual_ids))
             query = query.where(condition)
         operations = filter_dates(query, operations.c.created_at, date_from, date_to, timestamp=True).subquery()
         total = session.scalar(select(func.count()).select_from(operations)) or 0
-        rows = session.execute(select(operations).order_by(func.date_trunc('second', operations.c.created_at),
-            operations.c.id, operations.c.kind).offset((page-1)*page_size).limit(page_size)).all()
+        rows = session.execute(select(operations).order_by(*time_ordering(table_filters, {'created_at': operations.c.created_at}, (func.date_trunc('second', operations.c.created_at), operations.c.id, operations.c.kind))).offset((page-1)*page_size).limit(page_size)).all()
         if not rows:
             return [], total
         context = ledger_context(session, rows)
@@ -296,7 +324,7 @@ def list_department_movements(page, page_size, *, department_scope, department_c
                 result.append({'kind': 'sales', 'id': row.id, 'label': '销售出库', 'version_value': record.get('version_value', ''), 'ticket_nos': [record['ticket_no']], 'plan_no': '', 'order_no': record['order_no'],
                     'product': f"{record['factory_code']} · {record['product_name']}", 'material': '成品',
                     'quantity': str(row.quantity), 'created_at': timestamp(row.created_at), 'actor_username': users[row.actor_id],
-                    'note': row.note, 'counterpart': '客户', 'revoked_at': None, 'revoked_by': None, 'revoke_reason': None,
+                    'note': row.note, 'handoff': f'{context["names"]["warehouse"]} → 客户', 'revoked_at': None, 'revoked_by': None, 'revoke_reason': None,
                     'movement': None, 'can_revoke': False, 'revoke_blocker': '销售出库已完成'})
                 continue
             if row.kind == 'manual_stock':
@@ -305,7 +333,7 @@ def list_department_movements(page, page_size, *, department_scope, department_c
                 result.append({'kind': row.kind, 'id': row.id, 'label': '无来源入库',
                     'version_value': lot.version_value, 'ticket_nos': [], 'plan_no': '—', 'product': lot.product_label, 'material': lot.material_label,
                     'quantity': str(row.quantity), 'created_at': timestamp(row.created_at),
-                    'actor_username': users[row.actor_id], 'note': f'仓位：{STOCK_LOCATIONS[lot.stock_location]}' + (f' · {row.note}' if row.note else ''), 'counterpart': '无来源',
+                    'actor_username': users[row.actor_id], 'note': f'仓位：{STOCK_LOCATIONS[lot.stock_location]}' + (f' · {row.note}' if row.note else ''), 'handoff': f'无来源 → {context["names"]["warehouse"]}',
                     'revoked_at': timestamp(row.revoked_at), 'revoked_by': users.get(row.revoked_by),
                     'revoke_reason': row.revoke_reason, 'movement': None,
                     'can_revoke': blocker is None, 'revoke_blocker': blocker})
@@ -348,7 +376,7 @@ def list_department_movements(page, page_size, *, department_scope, department_c
             result.append({'kind': row.kind, 'id': row.id, 'label': operation_label(row, context),
                 'version_value': items[item_key(order)].version_value, 'ticket_nos': ledger_ticket_numbers(row, context), 'plan_no': label['plan_no'], 'product': label['product'], 'material': material,
                 'quantity': str(display_quantity), 'created_at': timestamp(row.created_at),
-                'actor_username': users[row.actor_id], 'note': note, 'counterpart': counterpart,
+                'actor_username': users[row.actor_id], 'note': note, 'handoff': event_handoff(row, context, counterpart),
                 'revoked_at': timestamp(row.revoked_at), 'revoked_by': users.get(row.revoked_by),
                 'revoke_reason': row.revoke_reason, 'movement': movement,
                 'can_revoke': blocker is None, 'revoke_blocker': blocker})

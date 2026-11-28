@@ -21,6 +21,7 @@ from schemas.engineering import (
     UpdateProcessFlowPayload,
     UpdateProductPayload,
 )
+from schemas.table_filters import TableFilters
 
 ProductViewer = Annotated[dict, Depends(require_any_permission(PRODUCT_VIEW, PLAN_VIEW))]
 ProductCreator = Annotated[dict, Depends(require_any_permission(PRODUCT_ADD, csrf=True))]
@@ -38,9 +39,9 @@ def product_list(
     page_size: int = Query(default=50, gt=0, le=200),
     keyword: str | None = Query(default=None, max_length=200),
     customer_id: int | None = Query(default=None, gt=0),
-    *, _user: OrderProductReader,
+    *, table_filters: Annotated[TableFilters, Depends()], _user: OrderProductReader,
 ):
-    data, total = list_products(page, page_size, keyword, customer_id)
+    data, total = list_products(page, page_size, keyword, customer_id, table_filters=table_filters)
     return {"data": data, "total": total}
 
 

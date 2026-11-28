@@ -31,7 +31,7 @@ class OperationRow(PlanningModel):
 class DepartmentLedgerRecord(OperationRow):
     version_value: str = ""
     ticket_nos: list[str] = Field(default_factory=list)
-    counterpart: str
+    handoff: str
     can_revoke: bool
     revoke_blocker: str | None
     movement: DepartmentLedgerMovement | None

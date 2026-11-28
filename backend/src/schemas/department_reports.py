@@ -4,9 +4,11 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from schemas.planning import PlanningModel
+from schemas.table_filters import TableFilters
 
 
 class DepartmentReportFilters(PlanningModel):
+    table_filters: TableFilters | None = None
     report_type: Literal['issues', 'grinding_workers', 'qc_workers', 'outsource']
     date_from: date | None = None
     date_to: date | None = None

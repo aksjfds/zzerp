@@ -2,6 +2,7 @@
 
 from database import SessionLocal
 from domain.time import business_iso
+from query_filters import time_ordering
 from sqlalchemy import func, select
 
 from modules.errors import DomainError
@@ -26,6 +27,8 @@ from modules.planning.snapshots import (
 )
 from modules.planning.work_orders import serialize_work_orders
 
+FROZEN_TRANSFER_NOTE = '生产计划已冻结，\n请将物料转到仓库'
+
 
 def frozen_repair_todos(session, scope):
     returned = select_current(QcReworkEvent.id).where(QcReworkEvent.ticket_id == QcRepairCase.id,
@@ -42,14 +45,15 @@ def frozen_repair_todos(session, scope):
     pending = set(session.scalars(select(DepartmentHandoffTicket.payload['ticket_id'].as_integer()).where(
         DepartmentHandoffTicket.kind == 'rework', DepartmentHandoffTicket.status == 'pending', DepartmentHandoffTicket.department_code == scope)))
     return [{'id': f'repair:{case.id}', 'kind': 'frozen', 'plan_no': plan.plan_no,
-        'product': f"{labels[order.id]['factory_code']} · {labels[order.id]['product_name']} · {labels[order.id]['version_value']}",
-        'material': labels[order.id]['material_name'], 'quantity': str(event.quantity),
-        'note': '冻结产品返修料，请记录修好/未修好数量后转入半成品仓；在外返修料先登记厂商回料',
+        'product': f"{labels[order.id]['factory_code']} · {labels[order.id]['product_name']}",
+        'material': labels[order.id]['material_name'], 'material_no': labels[order.id]['material_no'],
+        'version_value': labels[order.id]['version_value'], 'quantity': str(event.quantity),
+        'note': FROZEN_TRANSFER_NOTE,
         'ticket_no': None, 'created_at': business_iso(plan.updated_at), 'tab': 'handoffs' if case.id in pending else 'materials'}
         for event, case, order, plan in rows]
 
 
-def department_todos(page, page_size, *, department_scope):
+def department_todos(page, page_size, *, department_scope, table_filters=None):
     if department_scope is None:
         raise DomainError('todo_scope', '请使用所属部门账号查看待办', status_code=403)
     with SessionLocal() as session:
@@ -57,10 +61,10 @@ def department_todos(page, page_size, *, department_scope):
         if department_scope == 'warehouse':
             query = select(DepartmentHandoffTicket).where(DepartmentHandoffTicket.kind == 'sales', DepartmentHandoffTicket.status == 'pending')
             total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
-            tickets = list(session.scalars(query.order_by(DepartmentHandoffTicket.id).offset((page - 1) * page_size).limit(page_size)))
+            tickets = list(session.scalars(query.order_by(*time_ordering(table_filters, {'created_at': DepartmentHandoffTicket.created_at}, (DepartmentHandoffTicket.id,))).offset((page - 1) * page_size).limit(page_size)))
             sales = serialize_sales_tickets(session, [ticket.id for ticket in tickets])
             return [{'id': f"sales:{row['id']}", 'kind': 'sales', 'plan_no': row.get('order_no') or '',
-                'product': f"{row['factory_code']} · {row['product_name']}", 'material': '成品',
+                'product': f"{row['factory_code']} · {row['product_name']}", 'material': '成品', 'version_value': row['version_value'], 'material_no': row['factory_code'],
                 'quantity': str(row['quantity']), 'note': row['note'], 'ticket_no': row['ticket_no'],
                 'created_at': row['created_at'], 'tab': 'handoffs'} for row in sorted(sales, key=lambda row: row['id'])], total
         pairs = session.execute(select(DepartmentWorkOrder, ProductionPlan).join(ProductionPlan,
@@ -71,7 +75,7 @@ def department_todos(page, page_size, *, department_scope):
             order_department_filter(department_scope)).order_by(DepartmentWorkOrder.id)).all()
         repairs = frozen_repair_todos(session, department_scope)
         if not pairs:
-            return repairs[(page - 1) * page_size:page * page_size], len(repairs)
+            return sorted_todos(repairs, table_filters)[(page - 1) * page_size:page * page_size], len(repairs)
         ids = {order.id for order, _ in pairs}
         movement = DepartmentWorkOrderMovement
         incoming, issued, parts, quality_issued = {}, {}, {}, {}
@@ -109,11 +113,17 @@ def department_todos(page, page_size, *, department_scope):
                     continue
                 quantity = '、'.join(f"{context['materials'][part]} {count}" for part, count in components.items())
             result.append({'id': f'frozen:{order.id}', 'kind': 'frozen', 'plan_no': plan.plan_no,
-                'product': f"{label['factory_code']} · {label['product_name']} · {label['version_value']}",
-                'material': label['part_name'], 'quantity': quantity,
-                'note': '已有待确认交接票，请先处理' if order.id in pending_orders else (
-                    '产品已冻结：待检料先质检，合格料转半成品仓、报废料转报废仓' if department_scope == 'qc'
-                    else '产品已冻结，请将余料交接至半成品仓；派工或委外物料先完成必要收尾'),
+                'product': f"{label['factory_code']} · {label['product_name']}",
+                'material': label['part_name'], 'material_no': label['part_no'], 'version_value': label['version_value'], 'quantity': quantity,
+                'note': FROZEN_TRANSFER_NOTE,
                 'ticket_no': None, 'created_at': business_iso(plan.updated_at),
                 'tab': 'handoffs' if order.id in pending_orders else 'orders' if department_scope == 'stamp' else 'materials'})
-        return result[(page - 1) * page_size:page * page_size], len(result)
+        return sorted_todos(result, table_filters)[(page - 1) * page_size:page * page_size], len(result)
+
+
+def sorted_todos(rows, filters):
+    if not filters or not filters.time_field:
+        return rows
+    if filters.time_field != 'created_at':
+        raise DomainError('todo_sort_invalid', '不支持此时间字段排序', status_code=422)
+    return sorted(rows, key=lambda row: row['created_at'], reverse=filters.time_order == 'desc')

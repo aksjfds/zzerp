@@ -28,7 +28,7 @@ def sales_stock_choices(order_id, product_ids):
                 DepartmentHandoffTicket.status.in_(('pending', 'received'))).group_by(DepartmentHandoffTicket.sales_product_id)).all())
         return {'data': [{'id': lot.id, 'product_id': lot.product_id, 'version_value': lot.version_value,
             'available_quantity': int(available), 'arrival_date': business_iso(lot.created_at)} for lot, available in rows
-            if lot.finished_version == source['items'][lot.product_id]['version']],
+            if lot.version == source['items'][lot.product_id]['version']],
             'remaining': {product_id: max(source['items'][product_id]['order_quantity'] - int(usage.get(product_id, 0)), 0)
                 for product_id in product_ids}}
 
@@ -53,7 +53,7 @@ def create_sales_dispatch(order_id, payload, *, actor_user_id):
         quantities = {}
         for line in payload.lines:
             item, lot = source['items'].get(line.product_id), lots.get(line.lot_id)
-            if item is None or lot is None or lot.stock_location != 'finished' or (lot.product_id, lot.finished_version) != (line.product_id, item['version']):
+            if item is None or lot is None or lot.stock_location != 'finished' or (lot.product_id, lot.version) != (line.product_id, item['version']):
                 raise DomainError('sales_stock_mismatch', '请选择订单产品相同版本的有效成品库存', status_code=409)
             if line.quantity > available.get(lot.id, 0):
                 raise DomainError('sales_stock_insufficient', '所选成品可用库存不足，请刷新后重试', status_code=409)

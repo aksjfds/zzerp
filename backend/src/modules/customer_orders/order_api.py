@@ -36,14 +36,31 @@ def shipment_source(session, order_id, *, lock=False):
     } for item in items}}
 
 
-def matching_shipment_orders(order_no, product):
+def matching_shipment_orders(order_no, product, *, search=""):
     statement = select(CustomerOrder.id).join(CustomerOrderItem, CustomerOrderItem.order_id == CustomerOrder.id)
     if order_no.strip():
         statement = statement.where(CustomerOrder.order_no.icontains(order_no.strip(), autoescape=True))
     if product.strip():
         statement = statement.where(or_(CustomerOrderItem.factory_code.icontains(product.strip(), autoescape=True),
             CustomerOrderItem.product_name.icontains(product.strip(), autoescape=True)))
+    if search.strip():
+        statement = statement.where(or_(*[field.icontains(search.strip(), autoescape=True) for field in (CustomerOrder.order_no, CustomerOrderItem.factory_code, CustomerOrderItem.product_name)]))
     return statement
 
 
-__all__ = ['matching_shipment_orders', 'order_numbers', 'require_plan_source', 'shipment_source']
+__all__ = ['matching_shipment_orders', 'order_dates_projection', 'order_numbers', 'order_source_records', 'require_plan_source', 'shipment_source']
+
+
+def order_source_records(session, order_ids):
+    if not order_ids:
+        return {}
+    orders = session.scalars(select(CustomerOrder).where(CustomerOrder.id.in_(order_ids))).all()
+    items = session.scalars(select(CustomerOrderItem).where(CustomerOrderItem.order_id.in_(order_ids)))
+    result = {order.id: {'order_date': order.order_date, 'delivery_date': order.delivery_date, 'quantities': {}} for order in orders}
+    for item in items:
+        result[item.order_id]['quantities'][item.product_id] = item.order_quantity
+    return result
+
+
+def order_dates_projection():
+    return select(CustomerOrder.id, CustomerOrder.order_date, CustomerOrder.delivery_date).subquery('source_order_dates')

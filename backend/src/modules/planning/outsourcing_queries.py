@@ -2,6 +2,7 @@
 
 from database import SessionLocal
 from domain.time import BUSINESS_TIMEZONE
+from query_filters import time_ordering
 from sqlalchemy import func, or_
 
 from modules.errors import DomainError
@@ -24,7 +25,7 @@ def event_row(row, users):
             'created_at': row.created_at.astimezone(BUSINESS_TIMEZONE).strftime('%Y-%m-%d %H:%M:%S')}
 
 
-def outsource_receipts(page, page_size, *, department_scope, receipt_id=None):
+def outsource_receipts(page, page_size, *, department_scope, receipt_id=None, table_filters=None):
     if department_scope not in {None, 'outsource'}:
         raise DomainError('outsource_view_denied', '仅委外部门或业务可查看外发加工', status_code=403)
     with SessionLocal() as session:
@@ -34,7 +35,7 @@ def outsource_receipts(page, page_size, *, department_scope, receipt_id=None):
         if receipt_id is not None:
             query = query.where(DepartmentWorkOrderMovement.id == receipt_id)
         total = session.scalar(select_current(func.count()).select_from(query.subquery())) or 0
-        receipts = list(session.scalars(query.order_by(DepartmentWorkOrderMovement.id.desc())
+        receipts = list(session.scalars(query.order_by(*time_ordering(table_filters, {'created_at': DepartmentWorkOrderMovement.created_at}, (DepartmentWorkOrderMovement.id.desc(),)))
             .offset((page-1)*page_size).limit(page_size)))
         if not receipts:
             return [], total
@@ -71,7 +72,7 @@ def serialize_receipts(session, receipts):
     for row in receipts:
         label, material = labels[row.work_order_id], materials[row.id]
         batches = by_receipt.get(row.id, [])
-        result.append({'id': row.id, 'plan_no': label['plan_no'], 'product': label['product'],
+        result.append({'id': row.id, 'version_value': label['version_value'], 'plan_no': label['plan_no'], 'product': label['product'],
             'material': f"{material['material_no']} · {material['material_name']}", 'plan_status': label['plan_status'],
             'quantity': str(row.quantity), 'created_at': material['created_at'], 'dispatches': batches,
             'dispatched_quantity': str(sum(int(batch['quantity']) for batch in batches))})

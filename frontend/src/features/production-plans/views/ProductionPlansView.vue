@@ -43,9 +43,9 @@ async function loadLinks() {
   linksRequest?.abort()
   const current = new AbortController()
   linksRequest = current
-  planLinks.value = []; linksError.value = ''; linksLoading.value = true
+  linksError.value = ''; linksLoading.value = true
   try {
-    if (!visibleOrders.length) return
+    if (!visibleOrders.length) { planLinks.value = []; return }
     const result = await queryOrderPlanLinks(visibleOrders.map(order => order.id), current.signal)
     if (!current.signal.aborted) planLinks.value = result
   } catch (cause) {

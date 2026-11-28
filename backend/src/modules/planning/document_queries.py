@@ -1,6 +1,7 @@
 """Permission-scoped read-only references to shared handoff documents."""
 from database import SessionLocal
 from domain.time import business_iso
+from query_filters import time_ordering
 from sqlalchemy import func, literal, select, union_all
 
 from modules.errors import DomainError
@@ -26,13 +27,23 @@ def sales_summary(order_ids):
                 DepartmentHandoffTicket.customer_order_id, DepartmentHandoffTicket.sales_product_id))]
 
 
-def sales_documents(order_id, product_id, page):
+def sales_dispatch_records(page):
+    with SessionLocal() as session:
+        statement = select(DepartmentHandoffTicket.id).where(DepartmentHandoffTicket.kind == 'sales')
+        total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
+        ids = list(session.scalars(statement.order_by(DepartmentHandoffTicket.id.desc())
+            .offset((page - 1) * 50).limit(50)))
+        records = {row['id']: row for row in enrich_receipts(session, serialize_sales_tickets(session, ids))}
+        return {'data': [records[document_id] for document_id in ids], 'total': total}
+
+
+def sales_documents(order_id, product_id, page, table_filters=None):
     with SessionLocal() as session:
         statement = select(DepartmentHandoffTicket.id).where(DepartmentHandoffTicket.kind == 'sales',
             DepartmentHandoffTicket.status == 'received', DepartmentHandoffTicket.customer_order_id == order_id,
             DepartmentHandoffTicket.sales_product_id == product_id)
         total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
-        ids = list(session.scalars(statement.order_by(DepartmentHandoffTicket.id.desc()).offset((page - 1) * 50).limit(50)))
+        ids = list(session.scalars(statement.order_by(*time_ordering(table_filters, {'issued_at': DepartmentHandoffTicket.confirmed_at}, (DepartmentHandoffTicket.id.desc(),))).offset((page - 1) * 50).limit(50)))
         return {'data': enrich_receipts(session, serialize_sales_tickets(session, ids)), 'total': total}
 
 
@@ -70,7 +81,7 @@ def trace_document(number, *, department_scope, sales_only=False):
         return enrich_receipts(session, rows)[0]
 
 
-def issued_documents(page, *, department_scope, department_code=None):
+def issued_documents(page, *, department_scope, department_code=None, table_filters=None):
     scope = department_scope or department_code
     ordinary = handoff_statement(department_scope=department_scope, department_code=department_code, direction='outgoing').subquery()
     indexes = [select(ordinary.c.handoff_id.label('id'), ordinary.c.created_at, literal(False).label('sales'))]
@@ -80,7 +91,7 @@ def issued_documents(page, *, department_scope, department_code=None):
     index = union_all(*indexes).subquery()
     with SessionLocal() as session:
         total = session.scalar(select(func.count()).select_from(index)) or 0
-        selected = session.execute(select(index).order_by(index.c.created_at.desc(), index.c.id.desc()).offset((page - 1) * 50).limit(50)).all()
+        selected = session.execute(select(index).order_by(*time_ordering(table_filters, {'created_at': index.c.created_at}, (index.c.created_at.desc(), index.c.id.desc()))).offset((page - 1) * 50).limit(50)).all()
         ordinary_ids = {row.id for row in selected if not row.sales}
         documents = serialize_tickets(session, session.execute(select(ordinary).where(ordinary.c.handoff_id.in_(ordinary_ids))).all())
         documents.extend(serialize_sales_tickets(session, {row.id for row in selected if row.sales}))

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import { formatBusinessDateTime, formatTimeCell } from '@/shared/format/dateTime'
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
@@ -20,7 +21,7 @@ const limit = computed(() => !data.value ? 0 : returning.value
   ? Number(BigInt(returning.value.quantity) - BigInt(returning.value.returned_quantity))
   : Number(BigInt(data.value.quantity) - BigInt(data.value.dispatched_quantity)))
 const ready = computed(() => data.value && data.value.dispatched_quantity === data.value.returned_quantity && (data.value.plan_status === 'completed' || data.value.quantity === data.value.dispatched_quantity))
-const canOperate = computed(() => data.value?.plan_status === 'confirmed' || data.value?.plan_status === 'completed')
+const canOperate = computed(() => !loading.value && !error.value && (data.value?.plan_status === 'confirmed' || data.value?.plan_status === 'completed'))
 function processName(process: string) { return process === 'etching' ? '蚀字' : '电镀' }
 const fields = computed<[string, string | null, string?][]>(() => [
   ['产品', data.value?.product || ''], ['配件', data.value?.material || ''],
@@ -37,7 +38,7 @@ async function load() {
     data.value = result
     if (result.vendors.length === 1) selectedVendor.value = JSON.stringify([result.vendors[0]!.process, result.vendors[0]!.vendor])
     else if (!result.vendors.some(item => JSON.stringify([item.process, item.vendor]) === selectedVendor.value)) selectedVendor.value = undefined
-  } catch (cause) { if (active && current === revision) { data.value = undefined; error.value = getApiErrorDetail(cause)?.message || '返修退货加载失败' } }
+  } catch (cause) { if (active && current === revision) { error.value = getApiErrorDetail(cause)?.message || '返修退货加载失败' } }
   finally { if (active && current === revision) loading.value = false }
 }
 function beginReturn(row: OutsourceDispatch) { returning.value = row; quantity.value = undefined; note.value = ''; saveError.value = ''; pending = undefined }
@@ -90,8 +91,17 @@ onBeforeUnmount(() => { active = false; revision += 1 })
       </ElForm>
       <ElAlert v-if="saveError" :title="saveError" type="error" :closable="false" />
       <DataTableCard embedded>
-<ElTable :data="data.dispatches" row-key="id" empty-text="尚未退货厂商">
-        <ElTableColumn type="expand" width="44"><template #default="{ row }"><p>{{ row.actor_username }} · {{ formatBusinessDateTime(row.created_at) }} · {{ row.note }}</p><ElTable :data="row.returns" size="small" empty-text="等待厂商返修回料"><ElTableColumn prop="quantity" label="回料数量" width="110" /><ElTableColumn prop="actor_username" label="操作人" min-width="100" /><ElTableColumn prop="created_at" label="时间" min-width="180"  :formatter="formatTimeCell" /><ElTableColumn prop="note" label="备注" min-width="120" /></ElTable></template></ElTableColumn>
+<ElTable v-loading="loading" :data="data.dispatches" row-key="id" empty-text="尚未退货厂商">
+        <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default>
+          {{ materialIdentity(data)[field.key] }}
+        </template>
+      </ElTableColumn>
+        <ElTableColumn type="expand" width="44"><template #default="{ row }"><p>{{ row.actor_username }} · {{ formatBusinessDateTime(row.created_at) }} · {{ row.note }}</p><ElTable :data="row.returns" size="small" empty-text="等待厂商返修回料"><ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default>
+          {{ materialIdentity(data)[field.key] }}
+        </template>
+      </ElTableColumn><ElTableColumn prop="quantity" label="回料数量" width="110" /><ElTableColumn prop="actor_username" label="操作人" width="120" /><ElTableColumn sortable prop="created_at" label="时间" width="160"  :formatter="formatTimeCell" /><ElTableColumn prop="note" label="备注" min-width="120" /></ElTable></template></ElTableColumn>
         <ElTableColumn prop="vendor" label="原加工厂商" min-width="140" /><ElTableColumn label="工艺" width="80"><template #default="{ row }">{{ processName(row.process) }}</template></ElTableColumn><ElTableColumn prop="quantity" label="退货数量" width="110" align="right" /><ElTableColumn prop="returned_quantity" label="回料数量" width="110" align="right" /><ElTableColumn label="操作" width="120"><template #default="{ row }"><ElButton link type="primary" :disabled="saving || printing || !canOperate || BigInt(row.returned_quantity) >= BigInt(row.quantity)" @click="beginReturn(row)">登记返修回料</ElButton></template></ElTableColumn>
       </ElTable>
 </DataTableCard>

@@ -2,6 +2,7 @@
 :root .el-input__wrapper,
 :root .el-select__wrapper,
 :root .el-textarea__inner,
+:root .el-input-number,
 :root .el-checkbox__inner,
 :root .el-radio__inner,
 :root .el-switch__core {
@@ -16,6 +17,96 @@
 :root .el-tabs__active-bar {
   transition-duration: var(--erp-motion-control);
   transition-timing-function: var(--erp-motion-ease-enter);
+}
+
+:root .el-tabs__item:not(.is-disabled):focus-visible,
+:root .el-checkbox__original:not(:disabled):focus-visible + .el-checkbox__inner,
+:root .el-radio__original:not(:disabled):focus-visible + .el-radio__inner,
+:root .el-radio-button__original-radio:not(:disabled):focus-visible + .el-radio-button__inner,
+:root .el-switch__input:not(:disabled):focus-visible ~ .el-switch__core {
+  transform: translateY(-1px);
+  transition: transform 150ms ease-out, box-shadow 150ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :root :is(.el-input__wrapper, .el-select__wrapper, .el-textarea__inner, .el-input-number):where(:not(.is-disabled):not(:disabled):not(:has(:disabled))):hover,
+  :root button:where(:not(:disabled):not(.is-disabled):not(.is-loading):not(.card-motion)):hover {
+    transform: translateY(-1px);
+  }
+}
+
+:root :is(.el-input__wrapper, .el-select__wrapper, .el-textarea__inner, .el-input-number):where(:not(.is-disabled):not(:disabled):not(:has(:disabled))):focus-within,
+:root button:where(:not(:disabled):not(.is-disabled):not(.is-loading):not(.card-motion)):focus-visible {
+  transform: translateY(-1px);
+}
+
+:root :is(.el-input__wrapper, .el-select__wrapper, .el-textarea__inner, .el-input-number):where(:not(.is-disabled):not(:disabled):not(:has(:disabled))):active,
+:root button:where(:not(:disabled):not(.is-disabled):not(.is-loading):not(.card-motion)):active {
+  transform: scale(.98);
+}
+
+/* Numeric controls move as a unit, including their increase/decrease buttons. */
+:root .el-input-number .el-input__wrapper { transform: none; }
+
+:root .el-tabs__item,
+:root .el-radio-button__inner {
+  transition: transform 150ms ease-out, box-shadow 150ms ease-out;
+}
+
+/* Card lift persists while descendants are hovered or focused; presses stay isolated. */
+:root .card-motion:not(.is-embedded),
+:root .el-tabs__header {
+  transition: transform 150ms ease-out, box-shadow 150ms ease-out;
+}
+
+:root .el-table__body .el-table__row {
+  transition: transform 150ms ease-out, box-shadow 150ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :root .card-motion:not(.is-embedded):not(:disabled):not(.is-disabled):hover,
+  :root .el-tabs__header:hover {
+    transform: translateY(-1px);
+    border-color: var(--erp-primary);
+    box-shadow: var(--erp-shadow-md);
+  }
+  :root .el-table__body .el-table__row:hover:not(:active):not(:has(:is(.el-table__row, button, a, input, textarea, select, .el-input, .el-select, .el-cascader, .el-date-editor, .el-autocomplete, .el-input-number, .el-radio, .el-checkbox, .el-switch, [role="button"], [role="combobox"]):hover)) {
+    transform: translateY(-1px);
+    box-shadow: var(--erp-shadow-md);
+  }
+}
+
+:root .card-motion:not(.is-embedded):not(:disabled):not(.is-disabled):focus-within,
+:root .el-tabs__header:focus-within {
+  transform: translateY(-1px);
+  border-color: var(--erp-primary);
+  box-shadow: var(--erp-shadow-md);
+}
+
+:root .card-motion:not(.is-embedded):not(:disabled):not(.is-disabled):active:not(:has(.card-motion:active)):not(:has(:is(.el-tabs__header, .el-table__row, button, a, input, textarea, select, .el-input, .el-select, .el-cascader, .el-date-editor, .el-autocomplete, .el-input-number, .el-radio, .el-checkbox, .el-switch, [role="button"], [role="combobox"], [role="listbox"], [contenteditable="true"], .lf-graph):active)),
+:root .el-tabs__header:active:not(:has(:is(button, [role="button"], [role="tab"]):active)),
+:root .el-tabs__item:not(.is-disabled):active {
+  transform: scale(.98);
+  box-shadow: var(--erp-shadow-sm);
+}
+
+:root .el-table__body .el-table__row:active:not(:has(:is(.el-table__row, button, a, input, textarea, select, .el-input, .el-select, .el-cascader, .el-date-editor, .el-autocomplete, .el-input-number, .el-radio, .el-checkbox, .el-switch, [role="button"], [role="combobox"], [contenteditable="true"]):active)) {
+  transform: scale(.98);
+  box-shadow: var(--erp-shadow-sm);
+}
+
+/* Rows keep control presses isolated without cancelling their containing card lift. */
+:root .el-table__row:has(:is(button, a, .el-button, [role="button"], [role="combobox"]):is(:hover, :active)),
+:root .el-table__row:has(.el-button.is-loading) {
+  transform: none !important;
+  transition: none;
+}
+
+/* Unteleported overlays must keep the viewport as their fixed-position container. */
+:root .card-motion:has(.el-overlay:not([style*="display: none"])),
+:root .el-table__row:has(.el-overlay:not([style*="display: none"])) {
+  transform: none !important;
+  transition: none;
 }
 
 /* Native overlay transitions keep ownership of focus, ESC and unmount timing. */
@@ -109,6 +200,21 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  :root .el-table__body .el-table__row { transform: none !important; }
+  :root .card-motion,
+  :root .el-tabs__header,
+  :root .el-tabs__item { transform: none !important; }
+  :root :focus-visible,
+  :root .el-input__wrapper,
+  :root .el-input-number,
+  :root .el-select__wrapper,
+  :root .el-textarea__inner,
+  :root .el-range-editor,
+  :root .el-checkbox__inner,
+  :root .el-radio__inner,
+  :root .el-radio-button__inner,
+  :root .el-switch__core { transform: none !important; }
+
   *,
   *::before,
   *::after {
@@ -129,5 +235,26 @@
   .el-overlay.dialog-fade-enter-active .el-dialog,
   .el-overlay.dialog-fade-leave-active .el-dialog {
     transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  :root .el-table__body .el-table__row {
+    transform: none !important;
+    transition: none !important;
+    box-shadow: none !important;
+    outline: none !important;
+  }
+  :root .card-motion,
+  :root .el-tabs__header,
+  :root .el-tabs__item,
+  :root button,
+  :root .el-input__wrapper,
+  :root .el-select__wrapper,
+  :root .el-textarea__inner,
+  :root .el-input-number {
+    transform: none !important;
+    transition: none !important;
+    box-shadow: none !important;
   }
 }

@@ -22,11 +22,10 @@ async function changeSource() {
   sourceSequence++
   changeCustomer()
   sourceOrder.value = undefined
-  form.customer_id = undefined
   if (form.kind === 'stock' || !form.customer_order_id) { form.customer_order_id = null; void searchProducts(); return }
   const current = ++sourceSequence
   try { const order = await getOrder(form.customer_order_id); if (!active || current !== sourceSequence) return
-    sourceOrder.value = order; form.customer_id = order.customer_id; void searchProducts()
+    sourceOrder.value = order; void searchProducts()
   } catch (cause) { if (active && current === sourceSequence) productError.value = getApiErrorDetail(cause)?.message || '客户订单加载失败' }
 }
 const products = ref<PlanProduct[]>([])
@@ -48,13 +47,10 @@ const form = reactive({
   preparation_type: props.plan?.preparation_type || 'finished' as 'finished' | 'parts',
   kind: props.plan?.kind || props.initialKind || 'order' as 'order' | 'stock',
   customer_order_id: props.plan?.customer_order_id ?? null,
-  customer_id: props.plan?.customer_id ?? undefined,
   plan_no: props.plan?.plan_no || '',
-  order_date: props.plan?.order_date || '',
-  delivery_date: props.plan?.delivery_date || '',
   items: props.plan?.items.map(item => ({ product_id: item.product_id,
     preparation_parts: item.preparation_parts.map(part => ({ part_node_id: part.part_node_id, first_department_node_id: part.first_department_node_id, plan_quantity: part.plan_quantity })),
-    order_quantity: item.order_quantity, plan_quantity: item.plan_quantity, version: item.version })) ?? [] as ProductionPlanItemInput[],
+    plan_quantity: item.plan_quantity, version: item.version })) ?? [] as ProductionPlanItemInput[],
 })
 const isParts = computed(() => form.kind === 'stock' && form.preparation_type === 'parts')
 const selectedProducts = ref<PlanProduct[]>(props.plan?.items.map(item => ({
@@ -128,6 +124,7 @@ async function searchProducts(keyword = '') {
 }
 
 async function loadAppearanceVersions() {
+  if (form.kind === 'order') return
   const current = ++versionSequence
   versionLoading.value = true
   versionError.value = ''
@@ -154,7 +151,7 @@ function chooseProducts(ids: number[]) {
   const previous = new Map(form.items.map(item => [item.product_id, item]))
   selectedProducts.value = options.value.filter(item => ids.includes(item.id))
   form.items = ids.map(product_id => previous.get(product_id)
-    ?? { product_id, preparation_parts: [], order_quantity: 1, plan_quantity: 1, version: options.value.find(item => item.id === product_id)?.version })
+    ?? { product_id, preparation_parts: [], plan_quantity: 1, version: options.value.find(item => item.id === product_id)?.version })
   void loadAppearanceVersions()
   void loadPartOptions()
 }
@@ -164,7 +161,7 @@ function productLabel(id: number) {
 }
 
 function productVersionValue(id: number) {
-  return selectedProducts.value.find(item => item.id === id)?.version_value
+  return sourceOrder.value?.items.find(item => item.product_id === id)?.version_value || selectedProducts.value.find(item => item.id === id)?.version_value
 }
 
 async function save() {
@@ -175,25 +172,20 @@ async function save() {
     ElMessage.warning('请选择配件、填写实际件数，并为每个配件选择一个首步')
     return
   }
+  if (form.kind === 'order' && !sourceOrder.value) { ElMessage.warning('请等待关联订单加载完成'); return }
   const items = form.items.map(item => {
     const quantity = isParts.value ? (item.preparation_parts || []).reduce((sum, part) => sum + part.plan_quantity, 0) : item.plan_quantity
-    return { ...item, plan_quantity: quantity, preparation_parts: isParts.value ? item.preparation_parts || [] : [],
-      order_quantity: isParts.value || (form.kind === 'stock' && !props.plan) ? quantity : item.order_quantity }
+    return { ...item, version: form.kind === 'order' ? undefined : item.version, plan_quantity: quantity, preparation_parts: isParts.value ? item.preparation_parts || [] : [] }
   })
   if ((form.kind === 'order' && !form.customer_order_id) || (props.plan && !form.plan_no.trim()) || !items.length
-    || items.some(item => !Number.isInteger(item.order_quantity) || item.order_quantity < 1
-      || item.order_quantity > 2147483647 || !Number.isInteger(item.plan_quantity)
+    || items.some(item => !Number.isInteger(item.plan_quantity)
       || item.plan_quantity < 1 || item.plan_quantity > 2147483647
       )) {
-    ElMessage.warning(form.kind === 'stock' ? '请选择产品并填写有效的正整数计划数' : '请填写有效的正整数订单数和计划数')
+    ElMessage.warning(form.kind === 'stock' ? '请选择产品并填写有效的正整数计划数' : '请选择订单产品并填写有效的正整数计划数')
     return
   }
-  if (items.some(item => !appearanceVersions.value[item.product_id]?.some(version => version.version === item.version))) {
+  if (form.kind === 'stock' && items.some(item => !appearanceVersions.value[item.product_id]?.some(version => version.version === item.version))) {
     ElMessage.warning('请为每个产品选择版本')
-    return
-  }
-  if (form.kind === 'order' && (!form.order_date || !form.delivery_date || form.delivery_date < form.order_date)) {
-    ElMessage.warning('请填写下单日期和交货日期，交货日期不能早于下单日期')
     return
   }
   saving.value = true
@@ -201,8 +193,7 @@ async function save() {
   const input: ProductionPlanInput = {
     preparation_type: form.kind === 'stock' ? form.preparation_type : null,
     kind: form.kind, customer_order_id: form.kind === 'order' ? form.customer_order_id : null,
-    customer_id: form.kind === 'order' ? form.customer_id ?? null : null, plan_no: form.plan_no.trim(),
-    order_date: form.kind === 'stock' ? null : form.order_date, delivery_date: form.kind === 'stock' ? null : form.delivery_date,
+    plan_no: form.plan_no.trim(),
     items,
   }
   try {
@@ -240,24 +231,17 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
     <section class="form-section">
       <header class="form-section-heading"><span>01</span><div><h3>计划资料</h3></div></header>
     <div class="plan-form">
-      <ElFormItem v-if="!fixedKind" label="计划类型" required><ElSelect v-model="form.kind" @change="changeSource"><ElOption label="客户订单生产计划" value="order" /><ElOption label="备料计划" value="stock" /></ElSelect></ElFormItem>
+      <ElFormItem v-if="!fixedKind && !plan" label="计划类型" required><ElSelect v-model="form.kind" @change="changeSource"><ElOption label="客户订单生产计划" value="order" /><ElOption label="备料计划" value="stock" /></ElSelect></ElFormItem>
       <ElFormItem v-if="form.kind === 'stock'" label="备料类型" required>
         <ElRadioGroup v-model="form.preparation_type" @change="changePreparationType"><ElRadioButton value="finished">生产成品</ElRadioButton><ElRadioButton value="parts">生产配件</ElRadioButton></ElRadioGroup>
       </ElFormItem>
       <ElFormItem v-if="form.kind === 'order'" label="客户订单" required>
-        <ElSelect v-model="form.customer_order_id" filterable remote :remote-method="loadSourceOrders" @change="changeSource"><ElOption v-if="plan?.customer_order_id && !sourceOrders.some(item => item.id === plan!.customer_order_id)" :value="plan.customer_order_id" :label="plan.order_no || String(plan.customer_order_id)" /><ElOption v-for="item in sourceOrders" :key="item.id" :value="item.id" :label="`${item.order_no} · ${item.customer_name}`" /></ElSelect>
+        <span v-if="plan">{{ plan.order_no }}</span>
+        <ElSelect v-else v-model="form.customer_order_id" filterable remote :remote-method="loadSourceOrders" @change="changeSource"><ElOption v-for="item in sourceOrders" :key="item.id" :value="item.id" :label="`${item.order_no} · ${item.customer_name}`" /></ElSelect>
       </ElFormItem>
       <ElFormItem label="计划号" :required="!!plan">
         <span v-if="readonly">{{ form.plan_no }}</span>
         <ElInput v-else v-model="form.plan_no" maxlength="200" :placeholder="plan ? '填写计划号' : '留空则自动生成'" />
-      </ElFormItem>
-      <ElFormItem v-if="form.kind === 'order'" label="计划日期" required>
-        <span v-if="readonly">{{ form.order_date }}</span>
-        <ElDatePicker v-else v-model="form.order_date" type="date" value-format="YYYY-MM-DD" format="YYYY-MM-DD" placeholder="选择计划日期" />
-      </ElFormItem>
-      <ElFormItem v-if="form.kind === 'order'" label="交货日期" required>
-        <span v-if="readonly">{{ form.delivery_date }}</span>
-        <ElDatePicker v-else v-model="form.delivery_date" type="date" value-format="YYYY-MM-DD" format="YYYY-MM-DD" placeholder="选择交货日期" />
       </ElFormItem>
     </div>
     </section>
@@ -268,11 +252,11 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
         <ElOption v-for="item in options" :key="item.id" :label="`${item.factory_code} · ${item.product_name}`" :value="item.id" />
       </ElSelect>
     </ElFormItem>
-    <section v-for="(item, index) in form.items" :key="item.product_id" class="product-item">
+    <section v-for="(item, index) in form.items" :key="item.product_id" class="product-item card-motion">
       <span class="line-number">明细 {{ String(index + 1).padStart(2, '0') }}</span>
       <div v-if="readonly"><h3>{{ productLabel(item.product_id) }}</h3><button type="button" class="snapshot-link" @click="snapshotProductId = item.product_id">查看计划产品快照</button></div>
       <h3 v-else>{{ productLabel(item.product_id) }}</h3>
-      <ElFormItem v-if="!readonly" label="版本" required>
+      <ElFormItem v-if="!readonly && form.kind === 'stock'" label="版本" required>
         <ElSelect v-model="item.version" :loading="versionLoading" :disabled="versionLoading || !!versionError" placeholder="选择创建快照的版本" @change="changeVersion(item)">
           <ElOption v-for="version in appearanceVersions[item.product_id] || []" :key="version.version" :value="version.version" :label="version.value" />
         </ElSelect>
@@ -285,7 +269,7 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
             <ElOption v-for="part in partOptions[item.product_id] || []" :key="part.part_node_id" :value="part.part_node_id" :label="`${part.part_no} · ${part.part_name}`" :disabled="!part.first_departments.length" />
           </ElSelect>
         </ElFormItem>
-        <section v-for="part in item.preparation_parts || []" :key="part.part_node_id" class="preparation-part">
+        <section v-for="part in item.preparation_parts || []" :key="part.part_node_id" class="preparation-part card-motion">
           <h4>{{ partChoice(item.product_id, part)?.part_no }} · {{ partChoice(item.product_id, part)?.part_name }}</h4>
           <ElFormItem label="第一步" required><ElSelect v-model="part.first_department_node_id" placeholder="选择一个首步">
             <ElOption v-for="first in partChoice(item.product_id, part)?.first_departments || []" :key="first.id" :value="first.id" :label="first.name" />
@@ -294,10 +278,6 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
         </section>
       </template>
       <div v-else class="plan-form">
-        <ElFormItem v-if="form.kind === 'order'" label="订单数" required>
-          <span v-if="readonly">{{ item.order_quantity }}</span>
-          <ElInputNumber v-else v-model="item.order_quantity" :min="1" :max="2147483647" :precision="0" />
-        </ElFormItem>
         <ElFormItem label="计划数" required>
           <span v-if="readonly">{{ item.plan_quantity }}</span>
           <ElInputNumber v-else v-model="item.plan_quantity" :min="1" :max="2147483647" :precision="0" />

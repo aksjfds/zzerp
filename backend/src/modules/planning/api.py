@@ -17,6 +17,7 @@ from modules.planning.department_reports import (
 from modules.planning.department_todos import department_todos
 from modules.planning.document_queries import (
     issued_documents,
+    sales_dispatch_records,
     sales_documents,
     sales_summary,
     trace_document,
@@ -171,6 +172,7 @@ __all__ = [
     'return_outsource',
     'revoke_operation',
     'rework_outsource_info',
+    'sales_dispatch_records',
     'sales_documents',
     'sales_stock_choices',
     'sales_summary',

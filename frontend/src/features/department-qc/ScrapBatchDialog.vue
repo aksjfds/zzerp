@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed, ref } from 'vue'
 import { getApiErrorDetail } from '@/api/request'
 import { issueScrapBatch, type QcMaterial, type ScrapBatch } from './api'
@@ -38,6 +39,7 @@ async function save() {
     saving.value = false
   }
 }
+function scrapIdentity(row: QcMaterial) { return row.order }
 </script>
 
 <template>
@@ -45,8 +47,12 @@ async function save() {
     :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" @close="emit('close')">
     <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <ElTable :data="materials" max-height="420">
-      <ElTableColumn label="产品" min-width="150"><template #default="{ row }">{{ row.order.factory_code }} · {{ row.order.product_name }}</template></ElTableColumn>
-      <ElTableColumn label="配件" prop="order.part_name" min-width="120" />
+      <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          {{ materialIdentity(scrapIdentity(materialRow))[field.key] }}
+        </template>
+      </ElTableColumn>
+
       <ElTableColumn label="计划号" prop="order.plan_no" min-width="120" />
       <ElTableColumn label="可出报废" prop="available_scrap" min-width="100" align="right" />
       <ElTableColumn label="出料数量" min-width="150">

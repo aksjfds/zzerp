@@ -81,7 +81,7 @@ def rework_outsource_info(ticket_id, *, department_scope):
         sent, returned = rework_processing_totals(session, receipt.id)
         return {'ticket_id': ticket_id, 'quantity': str(receipt.quantity), 'dispatched_quantity': str(sent),
             'returned_quantity': str(returned), 'vendors': original_vendors(session, inspection),
-            'plan_status': plan.status, 'product': label['product'], 'material': label['material'],
+            'version_value': label['version_value'], 'plan_status': plan.status, 'product': label['product'], 'material': label['material'],
             'plan_no': label['plan_no'], 'dispatches': [event_row(row, users) | {'vendor': row.vendor,
                 'process': row.process, 'returns': by_dispatch.get(row.id, []),
                 'returned_quantity': str(sum(int(event['quantity']) for event in by_dispatch.get(row.id, [])))} for row in dispatches]}
