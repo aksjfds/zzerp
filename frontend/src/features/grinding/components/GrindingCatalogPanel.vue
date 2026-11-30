@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
@@ -52,11 +53,11 @@ const localRows = localComputed(() => localFilter(rows.value, keyword.value, ['n
 
 
     <ElAlert v-if="error" :title="error" type="error" :closable="false" /><ElButton v-if="error" @click="load">重新加载</ElButton>
-    <ElTable v-else v-loading="loading" :data="localRows" row-key="id" empty-text="暂无档案">
+    <ResizableTable :width-key="`grinding.catalog.${kind}`" v-else v-loading="loading" :data="localRows" row-key="id" empty-text="暂无档案">
       <ElTableColumn prop="name" :label="kind === 'workers' ? '工人姓名' : '工艺名称'" min-width="200" />
       <ElTableColumn label="状态" width="110"><template #default="{ row }"><ElTag :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</ElTag></template></ElTableColumn>
       <ElTableColumn v-if="canManage" label="操作" width="110"><template #default="{ row }"><ElButton link type="primary" @click="open(row)">编辑</ElButton></template></ElTableColumn>
-    </ElTable>
+    </ResizableTable>
     <ElPagination v-model:current-page="page" :page-size="20" :total="localRows.length" layout="prev, pager, next, total"  />
     <ElDialog v-model="editing" :title="`${recordId ? '编辑' : '新增'}${kind === 'workers' ? '工人' : '工艺'}`" width="min(460px, 94vw)" align-center :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving">
       <ElAlert v-if="saveError" :title="saveError" type="error" :closable="false" />

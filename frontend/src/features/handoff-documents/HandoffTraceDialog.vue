@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
 const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
@@ -32,7 +33,7 @@ onBeforeUnmount(() => { active = false; revision++ })
   <ElDialog :model-value="true" :title="number ? '关联交接单' : '已出库销售票'" width="min(900px, 94vw)" align-center @close="emit('close')">
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     <DataTableCard v-if="!number" embedded>
-      <ElTable @sort-change="onTimeSort" :data="rows" v-loading="loading" row-key="id">
+      <ResizableTable width-key="handoffs.trace" @sort-change="onTimeSort" :data="rows" v-loading="loading" row-key="id">
         <ElTableColumn label="单号" width="180"><template #default="{ row }"><ElButton link type="primary" @click="selected = row">{{ row.ticket_no }}</ElButton></template></ElTableColumn>
         <ElTableColumn prop="order_no" label="订单号" width="160" />
         <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
@@ -40,9 +41,9 @@ onBeforeUnmount(() => { active = false; revision++ })
           {{ materialIdentity(materialRow)[field.key] }}
         </template>
       </ElTableColumn>
-        <ElTableColumn prop="quantity" label="已出库" align="right" width="100" />
+        <ElTableColumn prop="quantity" label="已出库" width="100" />
         <ElTableColumn sortable prop="issued_at" label="出库时间" width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.issued_at) }}</template></ElTableColumn>
-      </ElTable>
+      </ResizableTable>
       <ElPagination v-model:current-page="page" :total="rows.length" :page-size="50" layout="prev, pager, next, total"  />
     </DataTableCard>
     <ElDescriptions v-if="selected" :title="selected.ticket_no" :column="1" border class="trace-details" v-loading="loading">

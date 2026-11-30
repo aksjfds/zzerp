@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
@@ -55,7 +56,7 @@ const localRows = localComputed(() => localFilter(stocks.value, keyword.value, [
 <template #filters><ElFormItem><ElSelect v-model="location" clearable placeholder="仓位" aria-label="筛选仓位" ><ElOption v-for="(name, code) in stockLocationNames" :key="code" :value="code" :label="name" /></ElSelect></ElFormItem></template>
 
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
-    <ElTable @sort-change="onTimeSort" v-loading="loading" :data="localRows" row-key="id" empty-text="暂无库存">
+    <ResizableTable width-key="warehouse.stocks" @sort-change="onTimeSort" v-loading="loading" :data="localRows" row-key="id" empty-text="暂无库存">
       <ElTableColumn label="仓位" width="120"><template #default="{ row }">{{ stockLocationNames[row.stock_location as keyof typeof stockLocationNames] }}</template></ElTableColumn>
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
@@ -65,15 +66,15 @@ const localRows = localComputed(() => localFilter(stocks.value, keyword.value, [
 
 
       <ElTableColumn label="来源部门/加工状态" min-width="200"><template #default="{ row }"><template v-if="row.stock_location === 'finished'">—</template><template v-else>{{ row.source_department || '—' }} / {{ row.processing_status || '—' }}</template></template></ElTableColumn>
-      <ElTableColumn class-name="data-metric" label="库存/待出占用" width="154" align="right"><template #default="{ row }"><strong class="stock-count">{{ (BigInt(row.available_quantity) + BigInt(row.reserved_quantity)).toString() }}</strong><span class="divider"> / </span><span class="reserved-count">{{ row.reserved_quantity }}</span></template></ElTableColumn>
+      <ElTableColumn class-name="data-metric" label="库存/待出占用" width="154"><template #default="{ row }"><strong class="stock-count">{{ (BigInt(row.available_quantity) + BigInt(row.reserved_quantity)).toString() }}</strong><span class="divider"> / </span><span class="reserved-count">{{ row.reserved_quantity }}</span></template></ElTableColumn>
       <ElTableColumn sortable prop="arrival_date" class-name="data-secondary" label="入库时间" width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.arrival_date) }}</template></ElTableColumn>
       <ElTableColumn label="操作" width="100"><template #default="{ row }">
         <ElButton v-if="props.canDispatch && row.stock_location === 'transit'" link type="primary" :disabled="loading" @click="dispatching = row">出料</ElButton>
         <span v-else>—</span>
       </template></ElTableColumn>
-    </ElTable>
+    </ResizableTable>
     <WarehouseManualStockDialog v-if="manualEntry && props.canDispatch" @close="manualEntry = false" @saved="manualSaved" />
-    <WarehouseDispatchDialog v-if="dispatching && props.canDispatch" :stocks="[dispatching]" @close="dispatching = undefined" @saved="dispatched" />
+    <WarehouseDispatchDialog v-if="dispatching && props.canDispatch" :stock="dispatching" @close="dispatching = undefined" @saved="dispatched" />
     <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
 
 </DataTableCard>

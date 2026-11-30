@@ -51,8 +51,13 @@ from modules.planning.outsourcing_rework import (
 )
 from modules.planning.preparation import preparation_options
 from modules.planning.progress import list_production_progress
+from modules.planning.purchase_dispatch import (
+    create_purchase_dispatch,
+    list_purchase_dispatch_targets,
+)
 from modules.planning.purchasing import (
     create_purchase,
+    purchase_materials,
     purchase_work_orders,
     receive_purchase,
 )
@@ -116,6 +121,7 @@ __all__ = [
     'create_movement_handoff',
     'create_plan',
     'create_purchase',
+    'create_purchase_dispatch',
     'create_rework_handoff',
     'create_sales_dispatch',
     'delete_plan',
@@ -145,6 +151,7 @@ __all__ = [
     'list_pending_handoffs',
     'list_plans',
     'list_production_progress',
+    'list_purchase_dispatch_targets',
     'list_qc_materials',
     'list_work_orders',
     'manual_stock_choices',
@@ -153,6 +160,7 @@ __all__ = [
     'plan_stocks',
     'preparation_options',
     'preview_department_report',
+    'purchase_materials',
     'purchase_work_orders',
     'qc_history',
     'qc_receipts',

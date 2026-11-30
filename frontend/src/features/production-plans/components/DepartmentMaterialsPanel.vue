@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
@@ -13,6 +14,7 @@ import GrindingAssignmentDialog from './GrindingAssignmentDialog.vue'
 import QcReworkDialog from './QcReworkDialog.vue'
 import OutsourceMaterialDialog from './OutsourceMaterialDialog.vue'
 import OutsourceReworkDialog from './OutsourceReworkDialog.vue'
+import WarehouseDispatchDialog from './WarehouseDispatchDialog.vue'
 import type { OutsourceReceipt, OutsourceDispatch } from '../api/outsourcing'
 import type { DepartmentWorkOrder, GrindingAssignment, HandoffTicket, WorkOrderComponent } from '../api/plans'
 
@@ -23,6 +25,7 @@ type MaterialRow = {
   order: DepartmentWorkOrder | null; held_quantity: string; repair?: HandoffTicket; can_return?: boolean
   can_transfer_components?: boolean; components?: HeldComponent[]
   can_outsource?: boolean; outsource_receipts?: OutsourceReceipt[]; outsource_dispatches?: OutsourceDispatch[]
+  available_quantity?: string
 }
 type TableRow = MaterialRow & {
   key: string; dispatch?: OutsourceDispatch; assignment?: GrindingAssignment; component?: HeldComponent; children?: TableRow[]
@@ -47,6 +50,7 @@ const tableRows = computed<TableRow[]>(() => rows.value.map(row => ({
 })))
 const page = ref(1), total = ref(0), loading = ref(false), error = ref('')
 const issuing = ref<TableRow>()
+const purchaseDispatch = ref<DepartmentWorkOrder>()
 const assigning = ref<DepartmentWorkOrder>()
 const returning = ref<HandoffTicket>()
 const outsourcing = ref<TableRow>()
@@ -70,10 +74,18 @@ function search() { appliedPlanNo.value = planNo.value.trim(); page.value = 1; r
 function resetSearch() { planNo.value = ''; search() }
 let request: AbortController | undefined
 function canOperate(row: TableRow) {
+  if (props.departmentCode === 'purchase') {
+    return auth.user?.department_code === 'warehouse' && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)
+  }
   return auth.user?.department_code === props.departmentCode && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)
     && ['confirmed', 'completed'].includes((row.order?.plan_status || row.repair?.plan_status) || '')
 }
-function issue(row: TableRow) { if (row.repair) returning.value = row.repair; else issuing.value = row }
+function issue(row: TableRow) {
+  if (props.departmentCode === 'purchase') {
+    if (row.order) purchaseDispatch.value = row.order
+  } else if (row.repair) returning.value = row.repair
+  else issuing.value = row
+}
 async function refresh() {
   request?.abort()
   const current = new AbortController()
@@ -81,7 +93,8 @@ async function refresh() {
   loading.value = true
   error.value = ''
   try {
-    const { data } = await service.get<{ data: MaterialRow[]; total: number }>('/production-plans/department-materials', {
+    const endpoint = props.departmentCode === 'purchase' ? '/production-plans/purchasing/materials' : '/production-plans/department-materials'
+    const { data } = await service.get<{ data: MaterialRow[]; total: number }>(endpoint, {
       params: { page: page.value, search: appliedPlanNo.value }, signal: current.signal,
     })
     if (current.signal.aborted) return
@@ -94,6 +107,7 @@ async function refresh() {
 }
 function changed() {
   assigning.value = undefined; returning.value = undefined; outsourcing.value = undefined; vendorRework.value = undefined
+  purchaseDispatch.value = undefined
   emit('changed'); void refresh()
 }
 defineExpose({ refresh })
@@ -109,13 +123,13 @@ function heldMaterialIdentity(row: TableRow) {
 </script>
 <template>
   <DataTableCard class="held-materials" v-model:search="planNo" search-placeholder="计划号 / 产品 / 配件" @search="search" @reset-search="resetSearch" :search-loading="loading">
-<template #title>在部物料</template>
+<template #title>{{ departmentCode === 'purchase' ? '外购在部物料' : '在部物料' }}</template>
 <template #actions><ElButton :loading="loading" @click="refresh">刷新</ElButton></template>
 
 
 
     <LoadErrorAlert :message="error" :loading="loading" @retry="refresh" />
-    <ElTable v-loading="loading" :data="localRows" row-key="key" default-expand-all empty-text="暂无在部物料">
+    <ResizableTable :width-key="`planning.department-materials.${departmentCode}`" v-loading="loading" :data="localRows" row-key="key" default-expand-all empty-text="暂无在部物料">
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
           <template v-if="field.key === 'name'">{{ materialIdentity(heldMaterialIdentity(materialRow)).name }}<span v-if="materialRow.dispatch">{{ materialRow.repair ? '返修退货' : '外发' }} #{{ materialRow.dispatch.id }}</span><span v-else-if="materialRow.assignment">派工单 PG-{{ String(materialRow.assignment.id).padStart(8, '0') }}</span><span v-else-if="!materialRow.component && materialRow.order && materialRow.order.department_occurrence > 1"> · 第{{ materialRow.order.department_occurrence }}次</span></template>
@@ -140,11 +154,16 @@ function heldMaterialIdentity(row: TableRow) {
         <ElButton v-if="row.dispatch" link type="primary" :disabled="loading || !canOperate(row) || BigInt(row.dispatch.returned_quantity) >= BigInt(row.dispatch.quantity)" @click="outsource(row)">登记外发到料</ElButton>
         <ElButton v-else-if="departmentCode === 'outsource' && (row.order?.plan_status || row.repair?.plan_status) === 'confirmed'" link type="primary" :disabled="loading || !canOperate(row) || !canDispatch(row)" @click="outsource(row)">{{ row.repair ? '退货到原厂商' : '外发' }}</ElButton>
         <ElButton v-if="row.order && !row.component && !row.assignment && departmentCode === 'grinding' && row.order.plan_status === 'confirmed'" link type="primary" :disabled="loading || !canOperate(row)" @click="assigning = row.order">派工</ElButton>
-        <ElButton v-if="!row.dispatch" link type="primary" :title="row.component && !row.can_transfer_components ? '计划产品冻结或计划完成后才可转入半成品仓' : undefined" :disabled="loading || !canOperate(row) || (row.repair ? !row.can_return : row.component ? !row.can_transfer_components || BigInt(row.held_quantity) <= 0n : !row.order?.can_issue)" @click="issue(row)">{{ row.repair ? (row.repair.plan_status === 'completed' || row.repair.frozen_product) ? '转入仓库' : '回交QC' : '出料' }}</ElButton>
+        <ElButton v-if="departmentCode === 'purchase'" link type="primary"
+          :disabled="loading || !canOperate(row) || row.order?.plan_status !== 'confirmed' || row.order.is_frozen || BigInt(row.available_quantity ?? '0') <= 0n"
+          @click="issue(row)">出料</ElButton>
+        <ElButton v-else-if="!row.dispatch" link type="primary" :title="row.component && !row.can_transfer_components ? '计划产品冻结或计划完成后才可转入半成品仓' : undefined" :disabled="loading || !canOperate(row) || (row.repair ? !row.can_return : row.component ? !row.can_transfer_components || BigInt(row.held_quantity) <= 0n : !row.order?.can_issue)" @click="issue(row)">{{ row.repair ? (row.repair.plan_status === 'completed' || row.repair.frozen_product) ? '转入仓库' : '回交QC' : '出料' }}</ElButton>
       </template></ElTableColumn>
-    </ElTable>
-    <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50"
+    </ResizableTable>
+    <ElPagination v-model:current-page="page" :total="departmentCode === 'purchase' ? total : localRows.length" :page-size="50"
+      @current-change="departmentCode === 'purchase' && refresh()"
       layout="prev, pager, next, total"  />
+    <WarehouseDispatchDialog v-if="purchaseDispatch" :purchase-order="purchaseDispatch" @close="purchaseDispatch = undefined" @saved="changed" />
     <OutsourceMaterialDialog v-if="outsourcing" :context="outsourceContext" :receipts="outsourcing.outsource_receipts || []" :dispatch="outsourcing.dispatch"
       @close="outsourcing = undefined" @saved="changed" />
     <OutsourceReworkDialog v-if="vendorRework" :ticket="vendorRework" @close="vendorRework = undefined" @changed="changed"

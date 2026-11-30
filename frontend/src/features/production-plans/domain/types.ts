@@ -14,7 +14,6 @@ export type ProductionPlanItemInput = {
 }
 
 export type ProductionPlanInput = {
-  preparation_type?: 'finished' | 'parts' | null
   kind: 'order' | 'stock'
   customer_order_id: number | null
   plan_no: string

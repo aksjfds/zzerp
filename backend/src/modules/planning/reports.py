@@ -127,7 +127,7 @@ def summary_rows(session, statement, product=""):
         for item in items:
             plan = by_plan[item.production_plan_id]
             done = completed.get((plan.id, item.product_id), 0)
-            plan_type = '配件备料' if plan.preparation_type == 'parts' else '成品备料' if plan.kind == 'stock' else '订单生产'
+            plan_type = '配件备料' if item.preparation_parts else '成品备料' if plan.kind == 'stock' else '订单生产'
             yield (f'{item.factory_code} · {item.product_name}', plan.plan_no, plan_type, customers.get(plan.customer_id, '跨客户备料'), item.version_value,
                 sources.get(plan.customer_order_id, {}).get('order_date'), sources.get(plan.customer_order_id, {}).get('delivery_date'), sources[plan.customer_order_id]['quantities'][item.product_id] if plan.kind == 'order' else None, item.plan_quantity, done, attainment(done, item.plan_quantity), STATUS_LABELS[plan.status])
 

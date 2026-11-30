@@ -163,7 +163,6 @@ CREATE INDEX idx_customer_order_item_version ON customer_order_item(product_id, 
 CREATE TABLE production_plan (
     id BIGSERIAL PRIMARY KEY,
     kind TEXT NOT NULL,
-    preparation_type TEXT,
     customer_order_id BIGINT,
     customer_id BIGINT REFERENCES customer(id),
     UNIQUE (id, customer_order_id),
@@ -182,9 +181,6 @@ CREATE TABLE production_plan (
     CONSTRAINT uq_production_plan_no UNIQUE (plan_no),
     CONSTRAINT uq_production_plan_customer UNIQUE (id, customer_id),
     CONSTRAINT ck_production_plan_revision CHECK (revision > 0),
-    CONSTRAINT ck_plan_preparation_type CHECK (
-        (kind = 'order' AND preparation_type IS NULL)
-        OR (kind = 'stock' AND preparation_type IS NOT NULL AND preparation_type IN ('finished', 'parts'))),
     CONSTRAINT ck_production_plan_status
         CHECK (status IN ('draft', 'confirmed', 'cancelled', 'completed')),
     CONSTRAINT ck_production_plan_confirmation CHECK (
@@ -235,6 +231,7 @@ CREATE TABLE production_plan_item (
     CONSTRAINT fk_production_plan_item_product FOREIGN KEY (product_id, customer_id) REFERENCES product(id, customer_id),
     CONSTRAINT ck_plan_item_version CHECK (version > 0),
     CONSTRAINT ck_plan_item_preparation_parts CHECK (jsonb_typeof(preparation_parts) = 'array'),
+    CONSTRAINT ck_plan_item_order_without_preparation CHECK (customer_order_id IS NULL OR preparation_parts = '[]'::jsonb),
     CONSTRAINT ck_plan_item_freeze_note CHECK (freeze_note IS NULL OR (length(freeze_note) <= 1000 AND freeze_note ~ '[^[:space:]]')),
     CONSTRAINT ck_plan_item_version_value CHECK (length(btrim(version_value)) BETWEEN 1 AND 100),
     CONSTRAINT ck_production_plan_item_plan_quantity CHECK (plan_quantity > 0)
@@ -696,6 +693,8 @@ ALTER TABLE qc_inspection ADD CONSTRAINT fk_qc_inspection_pick FOREIGN KEY (sour
 CREATE TABLE purchase_order (
     id BIGSERIAL PRIMARY KEY,
     work_order_id BIGINT NOT NULL REFERENCES department_work_order(id),
+    vendor TEXT NOT NULL,
+    purchase_no TEXT NOT NULL,
     quantity BIGINT NOT NULL,
     note TEXT NOT NULL DEFAULT '',
     request_id UUID NOT NULL,
@@ -705,12 +704,13 @@ CREATE TABLE purchase_order (
     revoked_by BIGINT REFERENCES users(id),
     revoke_reason TEXT,
     CONSTRAINT ck_purchase_order_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991),
+    CONSTRAINT ck_purchase_order_vendor CHECK (length(vendor) BETWEEN 1 AND 100 AND vendor ~ '[^[:space:]]'),
+    CONSTRAINT ck_purchase_order_number CHECK (length(purchase_no) BETWEEN 1 AND 100 AND purchase_no ~ '[^[:space:]]'),
     CONSTRAINT uq_purchase_order_request UNIQUE (request_id)
 );
 CREATE INDEX idx_purchase_order_work_order ON purchase_order(work_order_id, id);
 
 CREATE TABLE purchase_receipt (
-    processing_status TEXT NOT NULL CONSTRAINT ck_purchase_receipt_processing CHECK (length(processing_status) BETWEEN 1 AND 100 AND processing_status ~ '[^[:space:]]'),
     id BIGSERIAL PRIMARY KEY,
     purchase_order_id BIGINT NOT NULL REFERENCES purchase_order(id),
     quantity BIGINT NOT NULL,
@@ -724,7 +724,7 @@ CREATE TABLE purchase_receipt (
     CONSTRAINT ck_purchase_receipt_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991),
     CONSTRAINT uq_purchase_receipt_request UNIQUE (request_id)
 );
-CREATE UNIQUE INDEX uq_purchase_receipt_order ON purchase_receipt(purchase_order_id) WHERE revoked_at IS NULL;
+CREATE INDEX idx_purchase_receipt_active_order ON purchase_receipt(purchase_order_id) WHERE revoked_at IS NULL;
 ALTER TABLE warehouse_lot ADD CONSTRAINT fk_warehouse_lot_purchase_receipt FOREIGN KEY (purchase_receipt_id) REFERENCES purchase_receipt(id);
 
 CREATE TABLE outsource_dispatch (
@@ -814,17 +814,16 @@ CREATE TRIGGER trg_validate_purchase_order BEFORE INSERT ON purchase_order
 FOR EACH ROW EXECUTE FUNCTION validate_purchase_order();
 
 CREATE FUNCTION validate_purchase_receipt() RETURNS TRIGGER AS $$
-DECLARE purchased BIGINT;
+DECLARE purchased BIGINT; received NUMERIC;
 BEGIN
     PERFORM plan.id FROM production_plan plan JOIN department_work_order wo ON wo.production_plan_id = plan.id
         JOIN purchase_order purchase ON purchase.work_order_id = wo.id
         WHERE purchase.id = NEW.purchase_order_id FOR UPDATE OF plan;
     SELECT quantity INTO purchased FROM purchase_order WHERE id = NEW.purchase_order_id AND revoked_at IS NULL FOR UPDATE;
-    IF purchased IS NULL OR NEW.quantity > purchased THEN
+    SELECT COALESCE(SUM(quantity), 0) INTO received FROM purchase_receipt
+        WHERE purchase_order_id = NEW.purchase_order_id AND revoked_at IS NULL;
+    IF purchased IS NULL OR received + NEW.quantity > purchased THEN
         RAISE EXCEPTION '采购到料必须关联有效采购且不能超过采购数量' USING ERRCODE = '23514';
-    END IF;
-    IF NEW.quantity < purchased AND NEW.note !~ '[^[:space:]]' THEN
-        RAISE EXCEPTION '采购少到料必须备注' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
@@ -2074,7 +2073,7 @@ WHERE product.factory_code = 'Z8738' AND (
     OR route.material_node_id = 'assembly-final'
 );
 
--- 客户订单示例；不预置生产计划。
+-- Z8737 客户订单示例。
 INSERT INTO customer_order (customer_id, order_no, order_date, delivery_date)
 SELECT customer.id, seed.order_no, DATE '2026-11-18', DATE '2026-12-18' FROM customer
 CROSS JOIN (VALUES ('ORDER-Z8737-0001'), ('ORDER-Z8737-0002')) AS seed(order_no)
@@ -2169,6 +2168,60 @@ SELECT co.id, p.id, p.customer_id, 1000, p.product_name, p.factory_code, version
 FROM customer_order co JOIN product p ON p.customer_id = co.customer_id
 JOIN product_version version ON version.product_id = p.id AND version.version = p.version
 ON CONFLICT (order_id, product_id) DO NOTHING;
+
+-- Celine 的 Z8739 订单生产计划，预置确认后的产品快照与部门工单。
+DO $$
+DECLARE
+    source_order RECORD;
+    seed_plan_id BIGINT;
+BEGIN
+    SELECT co.id AS order_id, co.customer_id, item.product_id, item.version, item.version_value,
+        item.product_name, item.factory_code, product.customer_code, flow.flow_json
+    INTO STRICT source_order
+    FROM customer_order co
+    JOIN customer ON customer.id = co.customer_id
+    JOIN customer_order_item item ON item.order_id = co.id
+    JOIN product ON product.id = item.product_id
+    JOIN product_process_flow flow ON flow.product_id = item.product_id AND flow.product_version = item.version
+    WHERE co.order_no = 'ORDER-Z8739-0001' AND customer.customer_name = 'Celine'
+        AND item.factory_code = 'Z8739';
+
+    INSERT INTO production_plan (kind, customer_order_id, customer_id, plan_no, status, confirmed_at, confirmed_by)
+    VALUES ('order', source_order.order_id, source_order.customer_id, 'PL-Z8739-0001', 'confirmed', CURRENT_TIMESTAMP, 'pmc')
+    RETURNING id INTO seed_plan_id;
+
+    INSERT INTO production_plan_item (production_plan_id, customer_order_id, product_id, customer_id,
+        plan_quantity, version, version_value, product_name, factory_code, customer_code, bom_snapshot, process_flow_snapshot)
+    SELECT seed_plan_id, source_order.order_id, source_order.product_id, source_order.customer_id,
+        1000, source_order.version, source_order.version_value, source_order.product_name, source_order.factory_code,
+        source_order.customer_code, jsonb_agg(jsonb_build_object(
+            'id', bom.id, 'part_name', bom.part_name, 'part_no', bom.part_no,
+            'pcs', bom.pcs, 'remark', COALESCE(bom.remark, ''), 'sort_order', bom.sort_order
+        ) ORDER BY bom.sort_order), source_order.flow_json
+    FROM product_bom bom
+    WHERE bom.product_id = source_order.product_id AND bom.product_version = source_order.version;
+
+    INSERT INTO plan_product_route (production_plan_id, product_id, material_node_id, department_node_id,
+        department_code, part_no, part_name, unit_requirement)
+    SELECT seed_plan_id, route.product_id, route.material_node_id, route.department_node_id, route.department_code,
+        string_agg(bom.part_no, ' + ' ORDER BY bom.part_no),
+        CASE WHEN count(*) > 1 THEN '（' || string_agg(bom.part_name, '+' ORDER BY bom.part_no) || '）装配体'
+            ELSE min(bom.part_name) END,
+        CASE WHEN count(*) > 1 THEN 1 ELSE min(bom.pcs) END
+    FROM product_department_route route
+    JOIN product_route_component component USING (product_id, material_node_id, department_node_id)
+    JOIN product_bom bom ON bom.id = component.product_bom_id AND bom.product_version = source_order.version
+    WHERE route.product_id = source_order.product_id
+    GROUP BY route.product_id, route.material_node_id, route.department_node_id, route.department_code;
+
+    INSERT INTO department_work_order (production_plan_id, product_id, material_node_id, department_node_id, plan_quantity)
+    SELECT route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id,
+        CASE WHEN route.department_code = 'finished' THEN item.plan_quantity ELSE item.plan_quantity * route.unit_requirement END
+    FROM plan_product_route route
+    JOIN production_plan_item item USING (production_plan_id, product_id)
+    WHERE route.production_plan_id = seed_plan_id;
+END;
+$$;
 
 CREATE TABLE material_request (
     id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
@@ -85,16 +86,16 @@ function reportIdentity(row: DepartmentReportPage['data'][number]) {
       </template>
 
 
-      <ElTable @sort-change="onTimeSort" v-if="result && hasCurrentReport" v-loading="loading" :data="localRows" empty-text="筛选范围内暂无记录" stripe>
+      <ResizableTable :width-key="`reports.${departmentCode}.${reportType}`" @sort-change="onTimeSort" v-if="result && hasCurrentReport" v-loading="loading" :data="localRows" empty-text="筛选范围内暂无记录" stripe>
           <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
           {{ materialIdentity(reportIdentity(materialRow))[field.key] }}
         </template>
       </ElTableColumn>
-          <ElTableColumn v-for="column in detailColumns" :key="column.key" :prop="column.key" :sortable="/(?:_at|^time$)/.test(column.key) ? true : false" :label="column.label" :width="column.numeric ? 116 : /(?:_at|^time$)/.test(column.key) ? 160 : undefined" :min-width="column.numeric ? undefined : 165" :align="column.numeric ? 'right' : 'left'" :class-name="column.numeric ? 'report-number' : undefined">
+          <ElTableColumn v-for="column in detailColumns" :key="column.key" :prop="column.key" :sortable="/(?:_at|^time$)/.test(column.key) ? true : false" :label="column.label" :width="column.numeric ? 116 : /(?:_at|^time$)/.test(column.key) ? 160 : undefined" :min-width="column.numeric ? undefined : 165" :class-name="column.numeric ? 'report-number' : undefined">
             <template #default="{ row }">{{ row[column.key] ?? '—' }}</template>
           </ElTableColumn>
-        </ElTable>
+        </ResizableTable>
       <ElPagination v-if="result && hasCurrentReport" v-model:current-page="page" :page-size="50" :total="localRows.length" layout="prev, pager, next, total"  />
 
 </DataTableCard>

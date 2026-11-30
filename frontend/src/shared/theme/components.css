@@ -69,8 +69,20 @@
   font-variant-numeric: tabular-nums;
 }
 :root .el-table th.el-table__cell { padding: 11px 0; color: var(--erp-text-secondary); background: var(--erp-surface-muted); font-size: 13px; font-weight: 600; }
-:root .el-table th.el-table__cell > .cell { white-space: nowrap; }
-:root .el-table td.el-table__cell { padding: 9px 0; }
+/* Keep Element Plus's border mode for header dragging, with separators only in the header. */
+:root .el-table--border::before,
+:root .el-table--border::after,
+:root .el-table > .el-table__inner-wrapper::before { content: none; }
+:root .el-table .el-table__border-left-patch { display: none; }
+:root .el-table td.el-table__cell { padding: 9px 0; border-color: transparent !important; }
+:root .el-table :is(th, td).el-table__cell > .cell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root .el-table :is(th, td).el-table__cell { text-align: center; vertical-align: middle; }
+:root .el-table td.el-table__cell :is(.el-input__inner, .el-textarea__inner) { text-align: center; }
 :root .el-table .cell { line-height: 1.6; }
 /* Keep first/last row motion inside the existing table scroll viewport. */
 :root .el-table__body-wrapper .el-scrollbar__view { padding-block: 2px; }
@@ -79,7 +91,8 @@
 :root .el-table td.data-reference .cell { color: var(--erp-text-secondary); font-size: 13px; font-weight: 500; }
 :root .el-table td.data-secondary .cell { color: var(--erp-text-secondary); font-size: 13px; }
 :root .el-table--small td.el-table__cell { padding: 6px 0; }
-:root .el-table .el-button.is-link { margin-left: 0; margin-right: 8px; }
+:root .el-table .el-button.is-link { max-width: 100%; margin-left: 0; margin-right: 8px; }
+:root .el-table .el-button.is-link > span { overflow: hidden; text-overflow: ellipsis; }
 :root .el-table__empty-block { min-height: 120px; }
 :root .el-table__empty-text { width: auto; padding: 24px; line-height: 1.6; color: var(--erp-text-muted); }
 
@@ -140,6 +153,11 @@
 :root .el-message-box__btns .el-button { margin: 0; }
 
 :root .el-popper { max-width: calc(100vw - 24px); }
+:root .el-popper.erp-table-overflow {
+  max-width: min(480px, calc(100vw - 24px));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 :root .el-popper.is-light,
 :root .el-dropdown-menu,
 :root .el-select-dropdown,

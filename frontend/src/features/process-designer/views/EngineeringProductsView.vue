@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
 const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void loadProducts() })
@@ -57,7 +58,7 @@ onMounted(loadProducts)
 
 
       <LoadErrorAlert :message="productsError" :loading="loading" @retry="loadProducts" />
-      <ElTable @sort-change="onTimeSort" v-table-column-widths="'engineering.products'" v-loading="loading" :data="filteredProducts" table-layout="auto" :empty-text="loading ? '正在加载产品…' : appliedKeyword.trim() ? '当前页没有匹配的产品' : '暂无产品'">
+      <ResizableTable width-key="engineering.products" @sort-change="onTimeSort" v-loading="loading" :data="filteredProducts" :empty-text="loading ? '正在加载产品…' : appliedKeyword.trim() ? '当前页没有匹配的产品' : '暂无产品'">
         <ElTableColumn prop="customer_name" label="客户" min-width="150" />
         <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
@@ -95,7 +96,7 @@ onMounted(loadProducts)
             </div>
           </template>
         </ElTableColumn>
-      </ElTable>
+      </ResizableTable>
       <ElPagination
         v-model:current-page="page"
         class="pagination"
@@ -112,7 +113,8 @@ onMounted(loadProducts)
 <style scoped>
 .page-shell { padding: 32px; }
 
-.row-actions { display: flex; gap: 12px; } .row-actions :deep(.el-button) { margin: 0; }
+.row-actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 12px; }
+.row-actions :deep(.el-button) { margin: 0; }
 .readiness-cell { display: grid; justify-items: start; gap: 6px; }
 .readiness-cell > span:not(.el-tag) { color: var(--erp-text-muted); font-size: 12px; }
 .pagination { margin-top: 24px; }

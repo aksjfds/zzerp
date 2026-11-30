@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
@@ -68,7 +69,7 @@ const localRows = localComputed(() => localFilter(rows.value, keyword.value, ['p
       <template #title>仓库库存</template><template #actions><ElButton :loading="loading" @click="refresh">刷新</ElButton></template>
       <template #filters><ElFormItem><ElSelect v-model="plan" placeholder="计划号" filterable ><ElOption v-for="item in plans" :key="item.id" :value="item.id" :label="item.plan_no" /></ElSelect></ElFormItem></template>
       <LoadErrorAlert :message="error" :loading="loading" @retry="refresh" />
-      <ElTable :data="localRows" v-loading="loading" row-key="id" empty-text="当前计划暂无对应库存">
+      <ResizableTable width-key="planning.department-stocks" :data="localRows" v-loading="loading" row-key="id" empty-text="当前计划暂无对应库存">
         <ElTableColumn label="仓位" width="110"><template #default="{ row }">{{ row.stock_location === 'finished' ? '成品仓' : '半成品仓' }}</template></ElTableColumn>
         <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
@@ -76,9 +77,9 @@ const localRows = localComputed(() => localFilter(rows.value, keyword.value, ['p
         </template>
       </ElTableColumn>
         <ElTableColumn label="来源部门/加工状态" min-width="190"><template #default="{ row }">{{ row.source_department || '—' }} / {{ row.processing_status || '—' }}</template></ElTableColumn>
-        <ElTableColumn class-name="data-metric" label="库存" width="110" align="right"><template #default="{ row }">{{ (BigInt(row.available_quantity) + BigInt(row.reserved_quantity)).toString() }}</template></ElTableColumn>
+        <ElTableColumn class-name="data-metric" label="库存" width="110"><template #default="{ row }">{{ (BigInt(row.available_quantity) + BigInt(row.reserved_quantity)).toString() }}</template></ElTableColumn>
         <ElTableColumn label="操作" width="120"><template #default="{ row }"><ElButton v-if="auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)" link type="primary" :disabled="loading || saving || !row.targets.length || Number(row.available_quantity) <= 0" @click="open(row)">申请领料</ElButton><span v-else>—</span></template></ElTableColumn>
-      </ElTable>
+      </ResizableTable>
       <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
     </DataTableCard>
     <MaterialRequestsPanel ref="requests" @changed="load(); emit('changed')" />

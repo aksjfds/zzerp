@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
 const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
@@ -42,7 +43,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
 <template #actions><ElButton :loading="loading" @click="load">刷新</ElButton></template>
 
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
-    <ElTable @sort-change="onTimeSort" v-loading="loading" :data="rows" row-key="id" empty-text="暂无已登记的委外到料">
+    <ResizableTable width-key="outsource.orders" @sort-change="onTimeSort" v-loading="loading" :data="rows" row-key="id" empty-text="暂无已登记的委外到料">
       <ElTableColumn type="expand" width="44"><template #default="{ row }">
         <div class="processing-history">
           <ElEmpty v-if="!row.dispatches.length" description="尚未外发" :image-size="48" />
@@ -51,17 +52,17 @@ onBeforeUnmount(() => { active = false; revision += 1 })
               <span class="batch-quantities">外发 <b>{{ batch.quantity }}</b> / 回料 <b class="returned">{{ batch.returned_quantity }}</b></span>
             </div>
             <p class="event-meta">{{ batch.actor_username }} · {{ formatBusinessDateTime(batch.created_at) }}<span v-if="batch.note"> · {{ batch.note }}</span></p>
-            <ElTable :data="batch.returns" size="small" empty-text="等待厂商回料">
+            <ResizableTable width-key="outsource.returns" :data="batch.returns" size="small" empty-text="等待厂商回料">
               <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default>
           {{ materialIdentity(row)[field.key] }}
         </template>
       </ElTableColumn>
-              <ElTableColumn class-name="returned-cell" prop="quantity" label="回料数量" width="120" align="right" />
+              <ElTableColumn class-name="returned-cell" prop="quantity" label="回料数量" width="120" />
               <ElTableColumn prop="actor_username" label="操作人" width="120" />
               <ElTableColumn sortable prop="created_at" label="时间" width="160"  :formatter="formatTimeCell" />
               <ElTableColumn prop="note" label="备注" min-width="160" />
-            </ElTable>
+            </ResizableTable>
           </article>
         </div>
       </template></ElTableColumn>
@@ -72,11 +73,11 @@ onBeforeUnmount(() => { active = false; revision += 1 })
       </ElTableColumn>
 
       <ElTableColumn prop="plan_no" label="计划号" width="160" />
-      <ElTableColumn class-name="quantity-cell" prop="quantity" label="到料数量" width="120" align="right" />
-      <ElTableColumn class-name="quantity-cell" prop="dispatched_quantity" label="已外发" width="120" align="right" />
-      <ElTableColumn class-name="quantity-cell" label="待外发" width="120" align="right"><template #default="{ row }">{{ remaining(row.quantity, row.dispatched_quantity) }}</template></ElTableColumn>
+      <ElTableColumn class-name="quantity-cell" prop="quantity" label="到料数量" width="120" />
+      <ElTableColumn class-name="quantity-cell" prop="dispatched_quantity" label="已外发" width="120" />
+      <ElTableColumn class-name="quantity-cell" label="待外发" width="120"><template #default="{ row }">{{ remaining(row.quantity, row.dispatched_quantity) }}</template></ElTableColumn>
       <ElTableColumn sortable prop="created_at" label="到料时间" width="160"  :formatter="formatTimeCell" />
-    </ElTable>
+    </ResizableTable>
     <ElPagination v-model:current-page="page" :total="rows.length" :page-size="50" layout="prev, pager, next, total"  />
 
 </DataTableCard>

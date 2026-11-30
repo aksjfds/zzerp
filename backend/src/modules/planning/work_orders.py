@@ -56,9 +56,10 @@ def rebuild_work_orders(session, plan: ProductionPlan) -> None:
     for item in items:
         if item.product_id not in routes_by_product:
             raise DomainError("plan_snapshot_routes_missing", "计划产品快照缺少路线，不能确认计划", status_code=409)
+        part_quantities = {part['part_node_id']: part['plan_quantity'] for part in item.preparation_parts}
         for route in routes_by_product[item.product_id]:
-            if plan.preparation_type == 'parts':
-                quantity = next((part['plan_quantity'] for part in item.preparation_parts if part['part_node_id'] == route.material_node_id), 0)
+            if part_quantities:
+                quantity = part_quantities.get(route.material_node_id, 0)
             else:
                 quantity = item.plan_quantity if route.department_code == 'finished' else item.plan_quantity * route.unit_requirement
             if not 0 < quantity <= 2147483647:
@@ -200,7 +201,7 @@ def serialize_work_orders(session, rows, *, include_components=True, include_ass
             **neighbors[item_key(order)][(order.material_node_id, order.department_node_id)],
             "id": order.id, "production_plan_id": plan.id, "material_node_id": order.material_node_id, "department_node_id": order.department_node_id,
             "plan_no": plan.plan_no, "customer_name": customers.get(plan.customer_id, '跨客户备料'),
-            "preparation_type": plan.preparation_type,
+            "preparation_type": ('parts' if item.preparation_parts else 'finished') if plan.kind == 'stock' else None,
             "order_quantity": order_sources[plan.customer_order_id]['quantities'][order.product_id] if plan.kind == 'order' else None,
             "product_id": order.product_id, "factory_code": product.factory_code,
             "version_value": item.version_value, "product_name": product.product_name, "part_no": item.factory_code if route.department_code == 'finished' else material_number(contexts[item_key(order)], order.material_node_id),

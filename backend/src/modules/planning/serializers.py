@@ -3,7 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import load_only
 
 from modules.customer_orders.order_api import order_numbers, order_source_records
-from modules.planning.completion import completed_for_plans, completed_parts
+from modules.planning.completion import plan_completion
 from modules.planning.execution_history import plans_with_execution_history
 from modules.planning.persistence import (
     ProductionPlanItem,
@@ -24,8 +24,7 @@ def serialize_plans(session, plans) -> list[dict]:
         .order_by(ProductionPlanItem.product_id)))
     started = plans_with_execution_history(session, {plan.id for plan in plans})
     frozen_plans = {item.production_plan_id for item in items if item.freeze_note is not None}
-    completed = completed_for_plans(session, {plan.id for plan in plans if plan.confirmed_at is not None})
-    parts_completed = completed_parts(session, {plan.id for plan in plans})
+    completed, parts_completed = plan_completion(session, {plan.id for plan in plans if plan.confirmed_at is not None})
     order_sources = order_source_records(session, {plan.customer_order_id for plan in plans if plan.customer_order_id is not None})
     plan_orders = {plan.id: plan.customer_order_id for plan in plans}
     by_plan = {}
@@ -52,7 +51,6 @@ def serialize_plans(session, plans) -> list[dict]:
             "customer_id": plan.customer_id,
             "customer_name": customers.get(plan.customer_id, '跨客户备料'),
             "kind": plan.kind, "customer_order_id": plan.customer_order_id, "order_no": sources.get(plan.customer_order_id),
-            "preparation_type": plan.preparation_type,
             "plan_no": plan.plan_no,
             "order_date": order_sources[plan.customer_order_id]['order_date'].isoformat() if plan.customer_order_id else None,
             "delivery_date": order_sources[plan.customer_order_id]['delivery_date'].isoformat() if plan.customer_order_id else None,

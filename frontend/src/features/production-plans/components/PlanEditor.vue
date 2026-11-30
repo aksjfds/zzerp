@@ -43,16 +43,24 @@ const partsLoading = ref(false), partsError = ref('')
 let partsRevision = 0
 let active = true
 let searchSequence = 0
+type EditablePlanItem = ProductionPlanItemInput & { preparationType: 'finished' | 'parts' }
+const initialItems: EditablePlanItem[] = props.plan?.items.map(item => ({
+  product_id: item.product_id,
+  preparationType: item.preparation_parts.length ? 'parts' : 'finished',
+  preparation_parts: item.preparation_parts.map(({ part_node_id, first_department_node_id, plan_quantity }) =>
+    ({ part_node_id, first_department_node_id, plan_quantity })),
+  plan_quantity: item.preparation_parts.length ? 1 : item.plan_quantity,
+  version: item.version,
+})) ?? []
 const form = reactive({
-  preparation_type: props.plan?.preparation_type || 'finished' as 'finished' | 'parts',
   kind: props.plan?.kind || props.initialKind || 'order' as 'order' | 'stock',
   customer_order_id: props.plan?.customer_order_id ?? null,
   plan_no: props.plan?.plan_no || '',
-  items: props.plan?.items.map(item => ({ product_id: item.product_id,
-    preparation_parts: item.preparation_parts.map(part => ({ part_node_id: part.part_node_id, first_department_node_id: part.first_department_node_id, plan_quantity: part.plan_quantity })),
-    plan_quantity: item.plan_quantity, version: item.version })) ?? [] as ProductionPlanItemInput[],
+  items: initialItems,
 })
-const isParts = computed(() => form.kind === 'stock' && form.preparation_type === 'parts')
+function isParts(item: EditablePlanItem) {
+  return form.kind === 'stock' && item.preparationType === 'parts'
+}
 const selectedProducts = ref<PlanProduct[]>(props.plan?.items.map(item => ({
   id: item.product_id, customer_id: props.plan!.customer_id ?? 0, version: item.version,
   version_value: item.version_value,
@@ -73,10 +81,11 @@ function changeVersion(item: ProductionPlanItemInput) {
 async function loadPartOptions() {
   const current = ++partsRevision
   partsError.value = ''
-  if (!isParts.value) { partsLoading.value = false; return }
+  const items = form.items.filter(isParts)
+  if (!items.length) { partOptions.value = {}; partsLoading.value = false; return }
   partsLoading.value = true
   try {
-    const values = await Promise.all(form.items.map(async item => [item.product_id,
+    const values = await Promise.all(items.map(async item => [item.product_id,
       item.version ? await queryPreparationParts(item.product_id, item.version, props.plan?.id) : []] as const))
     if (active && current === partsRevision) partOptions.value = Object.fromEntries(values)
   } catch (cause) {
@@ -84,9 +93,8 @@ async function loadPartOptions() {
   } finally { if (active && current === partsRevision) partsLoading.value = false }
 }
 
-function changePreparationType() {
-  for (const item of form.items) item.preparation_parts = []
-  partOptions.value = {}
+function changePreparationType(item: EditablePlanItem) {
+  item.preparation_parts = []
   void loadPartOptions()
 }
 
@@ -151,7 +159,7 @@ function chooseProducts(ids: number[]) {
   const previous = new Map(form.items.map(item => [item.product_id, item]))
   selectedProducts.value = options.value.filter(item => ids.includes(item.id))
   form.items = ids.map(product_id => previous.get(product_id)
-    ?? { product_id, preparation_parts: [], plan_quantity: 1, version: options.value.find(item => item.id === product_id)?.version })
+    ?? { product_id, preparationType: 'finished', preparation_parts: [], plan_quantity: 1, version: options.value.find(item => item.id === product_id)?.version })
   void loadAppearanceVersions()
   void loadPartOptions()
 }
@@ -166,16 +174,21 @@ function productVersionValue(id: number) {
 
 async function save() {
   if (disabled.value || productLoading.value || versionLoading.value || partsLoading.value || productError.value || versionError.value || partsError.value) return
-  if (isParts.value && form.items.some(item => !item.preparation_parts?.length || item.preparation_parts.some(part =>
+  if (form.items.some(item => isParts(item) && (!item.preparation_parts?.length || item.preparation_parts.some(part =>
     !Number.isInteger(part.plan_quantity) || part.plan_quantity < 1 || part.plan_quantity > 2147483647
-    || !partChoice(item.product_id, part)?.first_departments.some(first => first.id === part.first_department_node_id)))) {
+    || !partChoice(item.product_id, part)?.first_departments.some(first => first.id === part.first_department_node_id))))) {
     ElMessage.warning('请选择配件、填写实际件数，并为每个配件选择一个首步')
     return
   }
   if (form.kind === 'order' && !sourceOrder.value) { ElMessage.warning('请等待关联订单加载完成'); return }
-  const items = form.items.map(item => {
-    const quantity = isParts.value ? (item.preparation_parts || []).reduce((sum, part) => sum + part.plan_quantity, 0) : item.plan_quantity
-    return { ...item, version: form.kind === 'order' ? undefined : item.version, plan_quantity: quantity, preparation_parts: isParts.value ? item.preparation_parts || [] : [] }
+  const items = form.items.map((item): ProductionPlanItemInput => {
+    const parts = isParts(item) ? item.preparation_parts || [] : []
+    return {
+      product_id: item.product_id,
+      version: form.kind === 'order' ? undefined : item.version,
+      plan_quantity: parts.length ? parts.reduce((sum, part) => sum + part.plan_quantity, 0) : item.plan_quantity,
+      preparation_parts: parts,
+    }
   })
   if ((form.kind === 'order' && !form.customer_order_id) || (props.plan && !form.plan_no.trim()) || !items.length
     || items.some(item => !Number.isInteger(item.plan_quantity)
@@ -191,7 +204,6 @@ async function save() {
   saving.value = true
   emit('busy', true)
   const input: ProductionPlanInput = {
-    preparation_type: form.kind === 'stock' ? form.preparation_type : null,
     kind: form.kind, customer_order_id: form.kind === 'order' ? form.customer_order_id : null,
     plan_no: form.plan_no.trim(),
     items,
@@ -232,9 +244,6 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
       <header class="form-section-heading"><span>01</span><div><h3>计划资料</h3></div></header>
     <div class="plan-form">
       <ElFormItem v-if="!fixedKind && !plan" label="计划类型" required><ElSelect v-model="form.kind" @change="changeSource"><ElOption label="客户订单生产计划" value="order" /><ElOption label="备料计划" value="stock" /></ElSelect></ElFormItem>
-      <ElFormItem v-if="form.kind === 'stock'" label="备料类型" required>
-        <ElRadioGroup v-model="form.preparation_type" @change="changePreparationType"><ElRadioButton value="finished">生产成品</ElRadioButton><ElRadioButton value="parts">生产配件</ElRadioButton></ElRadioGroup>
-      </ElFormItem>
       <ElFormItem v-if="form.kind === 'order'" label="客户订单" required>
         <span v-if="plan">{{ plan.order_no }}</span>
         <ElSelect v-else v-model="form.customer_order_id" filterable remote :remote-method="loadSourceOrders" @change="changeSource"><ElOption v-for="item in sourceOrders" :key="item.id" :value="item.id" :label="`${item.order_no} · ${item.customer_name}`" /></ElSelect>
@@ -262,7 +271,14 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
         </ElSelect>
       </ElFormItem>
       <p v-else class="snapshot-source">{{ productVersionValue(item.product_id) }}</p>
-      <template v-if="isParts">
+      <ElFormItem v-if="form.kind === 'stock'" label="备料类型" required>
+        <span v-if="readonly">{{ isParts(item) ? '生产配件' : '生产成品' }}</span>
+        <ElRadioGroup v-else v-model="item.preparationType" @change="changePreparationType(item)">
+          <ElRadioButton value="finished">生产成品</ElRadioButton>
+          <ElRadioButton value="parts">生产配件</ElRadioButton>
+        </ElRadioGroup>
+      </ElFormItem>
+      <template v-if="isParts(item)">
         <ElFormItem label="配件（可多选）" required>
           <ElSelect :model-value="(item.preparation_parts || []).map(part => part.part_node_id)" multiple filterable :loading="partsLoading" :disabled="partsLoading"
             placeholder="选择需要生产的配件" @change="(ids: string[]) => chooseParts(item, ids)">

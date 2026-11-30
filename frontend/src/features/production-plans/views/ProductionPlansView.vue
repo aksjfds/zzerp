@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { CustomerOrdersCard, type CustomerOrder, type OrderProduct } from '@/features/customer-orders'
+import { CustomerOrdersCard, type CustomerOrder } from '@/features/customer-orders'
 import { PLAN_PERMISSIONS } from '@/permission/constants'
 import { useAuthStore } from '@/stores/auth'
 import PageHeader from '@/shared/layout/PageHeader.vue'
@@ -13,9 +13,7 @@ import PlanEditor from '../components/PlanEditor.vue'
 
 const tab = ref('orders')
 const auth = useAuthStore()
-const selectingOrderId = ref<number>()
-const selectedProductIds = ref<number[]>([])
-const creating = ref<{ order: CustomerOrder; products: OrderProduct[] }>()
+const creating = ref<CustomerOrder>()
 const plansRefreshVersion = ref(0)
 const stockRefreshVersion = ref(0), stockCreating = ref(false), stockEditorBusy = ref(false)
 function stockCreated() {
@@ -54,7 +52,6 @@ async function loadLinks() {
 }
 
 function ordersLoaded(orders: CustomerOrder[]) {
-  cancelSelection()
   visibleOrders = orders
   void loadLinks()
 }
@@ -73,29 +70,9 @@ function planCreated() {
   plansRefreshVersion.value++
 }
 
-function cancelSelection() {
-  selectingOrderId.value = undefined
-  selectedProductIds.value = []
-}
-
-function selectOrder(order: CustomerOrder) {
-  if (order.is_closed) return
-  cancelSelection()
-  selectingOrderId.value = order.id
-}
-
-function selectProduct(productId: number, checked: boolean) {
-  selectedProductIds.value = checked
-    ? [...new Set([...selectedProductIds.value, productId])]
-    : selectedProductIds.value.filter(id => id !== productId)
-}
-
-function confirmSelection(order: CustomerOrder) {
-  if (order.is_closed || selectingOrderId.value !== order.id || !auth.hasPermission(PLAN_PERMISSIONS.add)) return
-  const products = order.items.filter(product => selectedProductIds.value.includes(product.product_id))
-  if (!products.length) return
-  creating.value = { order, products }
-  cancelSelection()
+function createPlan(order: CustomerOrder) {
+  if (order.is_closed || !auth.hasPermission(PLAN_PERMISSIONS.add)) return
+  creating.value = order
 }
 onBeforeUnmount(() => linksRequest?.abort())
 </script>
@@ -105,7 +82,7 @@ onBeforeUnmount(() => linksRequest?.abort())
     <PageHeader section-name="计划管理" page-title="生产计划" />
     <ElTabs v-model="tab" class="plan-tabs">
       <ElTabPane label="客户订单" name="orders">
-        <CustomerOrdersCard :expanded-order-id="selectingOrderId" :focus-order="focusOrder" :refresh-version="plansRefreshVersion" @loaded="ordersLoaded">
+        <CustomerOrdersCard :focus-order="focusOrder" :refresh-version="plansRefreshVersion" @loaded="ordersLoaded">
           <template #feedback><LoadErrorAlert :message="linksError" :loading="linksLoading" @retry="loadLinks" /></template>
           <template #product-plans="{ order, product }">
             <span v-if="linksLoading">加载中</span>
@@ -115,17 +92,8 @@ onBeforeUnmount(() => linksRequest?.abort())
               <span v-if="!linksByProduct.has(`${order.id}:${product.product_id}`)">—</span>
             </div>
           </template>
-          <template v-if="auth.hasPermission(PLAN_PERMISSIONS.add)" #product-prefix="{ order, product }">
-            <ElCheckbox v-if="selectingOrderId === order.id" class="product-checkbox"
-              :model-value="selectedProductIds.includes(product.product_id)" :aria-label="`选择${product.product_name}`"
-              @change="(value: boolean | string | number) => selectProduct(product.product_id, Boolean(value))" @click.stop />
-          </template>
           <template v-if="auth.hasPermission(PLAN_PERMISSIONS.add)" #order-actions="{ order }">
-            <template v-if="selectingOrderId === order.id">
-              <ElButton link type="primary" :disabled="!selectedProductIds.length" @click="confirmSelection(order)">确认</ElButton>
-              <ElButton link @click="cancelSelection">取消</ElButton>
-            </template>
-            <ElButton v-else link type="primary" :disabled="order.is_closed || selectingOrderId !== undefined" @click="selectOrder(order)">创建计划</ElButton>
+            <ElButton link type="primary" :disabled="order.is_closed" @click="createPlan(order)">创建计划</ElButton>
           </template>
         </CustomerOrdersCard>
       </ElTabPane>
@@ -136,7 +104,7 @@ onBeforeUnmount(() => linksRequest?.abort())
         </ProductionPlansCard>
       </ElTabPane>
     </ElTabs>
-    <OrderPlanCreateDialog v-if="creating" :order="creating.order" :products="creating.products"
+    <OrderPlanCreateDialog v-if="creating" :key="creating.id" :order="creating"
       @close="creating = undefined" @saved="planCreated" />
     <ElDialog v-model="stockCreating" title="创建备料计划" width="min(640px, 94vw)" align-center destroy-on-close
       :show-close="!stockEditorBusy" :close-on-click-modal="!stockEditorBusy" :close-on-press-escape="!stockEditorBusy">
@@ -150,8 +118,7 @@ onBeforeUnmount(() => linksRequest?.abort())
 .plan-tabs :deep(.el-tabs__header) { margin: 0 0 24px; padding: 0 16px; border: 1px solid var(--erp-border); border-radius: 12px; background: var(--erp-surface); }
 .plan-tabs :deep(.el-tabs__item) { height: 56px; }
 .plan-tabs :deep(.el-tabs__nav-wrap::after) { display: none; }
-.product-checkbox { margin-right: 8px; vertical-align: middle; }
-.plan-links { display: flex; flex-wrap: wrap; gap: 4px 12px; }
-.plan-links :deep(.el-button) { margin: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.plan-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px; }
+.plan-links :deep(.el-button) { margin: 0; }
 @media (max-width: 760px) { .plans-page { padding: 24px 16px; } }
 </style>

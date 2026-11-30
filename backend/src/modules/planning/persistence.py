@@ -83,11 +83,15 @@ class PurchaseOrder(Base):
     __tablename__ = 'purchase_order'
     __table_args__ = (
         CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_purchase_order_quantity'),
+        CheckConstraint("length(vendor) BETWEEN 1 AND 100 AND vendor ~ '[^[:space:]]'", name='ck_purchase_order_vendor'),
+        CheckConstraint("length(purchase_no) BETWEEN 1 AND 100 AND purchase_no ~ '[^[:space:]]'", name='ck_purchase_order_number'),
         UniqueConstraint('request_id', name='uq_purchase_order_request'),
         Index('idx_purchase_order_work_order', 'work_order_id', 'id'),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     work_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order.id'), nullable=False)
+    vendor: Mapped[str] = mapped_column(Text, nullable=False)
+    purchase_no: Mapped[str] = mapped_column(Text, nullable=False)
     quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     note: Mapped[str] = mapped_column(Text, nullable=False, default='')
     request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
@@ -101,14 +105,12 @@ class PurchaseOrder(Base):
 class PurchaseReceipt(Base):
     __tablename__ = 'purchase_receipt'
     __table_args__ = (
-        CheckConstraint("length(processing_status) BETWEEN 1 AND 100 AND processing_status ~ '[^[:space:]]'", name='ck_purchase_receipt_processing'),
         CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_purchase_receipt_quantity'),
         UniqueConstraint('request_id', name='uq_purchase_receipt_request'),
-        Index('uq_purchase_receipt_order', 'purchase_order_id', unique=True, postgresql_where=text('revoked_at IS NULL')),
+        Index('idx_purchase_receipt_active_order', 'purchase_order_id', postgresql_where=text('revoked_at IS NULL')),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     purchase_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('purchase_order.id'), nullable=False)
-    processing_status: Mapped[str] = mapped_column(Text, nullable=False)
     quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     note: Mapped[str] = mapped_column(Text, nullable=False, default='')
     request_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
@@ -173,7 +175,6 @@ class ProductionPlan(Base):
         UniqueConstraint("plan_no", name="uq_production_plan_no"),
         UniqueConstraint("id", "customer_id", name="uq_production_plan_customer"),
         CheckConstraint("revision > 0", name="ck_production_plan_revision"),
-        CheckConstraint("(kind = 'order' AND preparation_type IS NULL) OR (kind = 'stock' AND preparation_type IS NOT NULL AND preparation_type IN ('finished', 'parts'))", name='ck_plan_preparation_type'),
         CheckConstraint(
             "status IN ('draft', 'confirmed', 'cancelled', 'completed')",
             name="ck_production_plan_status",
@@ -196,7 +197,6 @@ class ProductionPlan(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, Sequence('production_plan_id_seq'), primary_key=True)
     kind: Mapped[str] = mapped_column(Text, nullable=False)
-    preparation_type: Mapped[str | None] = mapped_column(Text, nullable=True)
     customer_order_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     customer_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("customer.id"), nullable=True)
     plan_no: Mapped[str] = mapped_column(Text, nullable=False)
@@ -220,6 +220,7 @@ class ProductionPlanItem(Base):
         ForeignKeyConstraint(['customer_order_id', 'product_id'], ['customer_order_item.order_id', 'customer_order_item.product_id']),
         CheckConstraint("version > 0", name="ck_plan_item_version"),
         CheckConstraint("jsonb_typeof(preparation_parts) = 'array'", name='ck_plan_item_preparation_parts'),
+        CheckConstraint("customer_order_id IS NULL OR preparation_parts = '[]'::jsonb", name='ck_plan_item_order_without_preparation'),
         CheckConstraint("freeze_note IS NULL OR (length(freeze_note) <= 1000 AND freeze_note ~ '[^[:space:]]')", name="ck_plan_item_freeze_note"),
         CheckConstraint("length(btrim(version_value)) BETWEEN 1 AND 100", name="ck_plan_item_version_value"),
         CheckConstraint("plan_quantity > 0", name="ck_production_plan_item_plan_quantity"),

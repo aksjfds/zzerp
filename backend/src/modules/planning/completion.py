@@ -6,7 +6,7 @@ from modules.planning.current_records import select_current
 from modules.planning.persistence import (
     DepartmentWorkOrder,
     DepartmentWorkOrderMovement,
-    ProductionPlan,
+    ProductionPlanItem,
 )
 from modules.planning.snapshots import order_department_filter
 
@@ -28,31 +28,25 @@ def completed_quantities(session, orders):
     return result
 
 
-def completed_for_plans(session, plan_ids):
+def plan_completion(session, plan_ids):
     if not plan_ids:
-        return {}
+        return {}, {}
     order, movement = DepartmentWorkOrder, DepartmentWorkOrderMovement
-    statement = select_current(order.production_plan_id, order.product_id, ProductionPlan.preparation_type, order.plan_quantity, func.sum(movement.quantity)
-        ).select_from(order).join(movement, movement.work_order_id == order.id
-        ).join(ProductionPlan, ProductionPlan.id == order.production_plan_id
-        ).where(order.production_plan_id.in_(plan_ids), or_(order_department_filter('finished'),
-            and_(ProductionPlan.preparation_type == 'parts', order_department_filter('warehouse'))),
-                movement.direction == 'receipt').group_by(order.production_plan_id, order.product_id, order.id, ProductionPlan.preparation_type, order.plan_quantity)
-    result = {}
-    for plan_id, product_id, preparation_type, target, quantity in session.execute(statement):
+    item = ProductionPlanItem
+    parts = func.jsonb_array_length(item.preparation_parts) > 0
+    statement = (select_current(order.production_plan_id, order.product_id, order.material_node_id, parts,
+        order.plan_quantity, func.sum(movement.quantity)).select_from(order)
+        .join(movement, movement.work_order_id == order.id)
+        .join(item, and_(item.production_plan_id == order.production_plan_id, item.product_id == order.product_id))
+        .where(order.production_plan_id.in_(plan_ids), movement.direction == 'receipt',
+            or_(order_department_filter('finished'), and_(parts, order_department_filter('warehouse'))))
+        .group_by(order.id, order.production_plan_id, order.product_id, order.material_node_id, parts, order.plan_quantity))
+    completed, completed_parts = {}, {}
+    for plan_id, product_id, material, is_parts, target, quantity in session.execute(statement):
         key = (plan_id, product_id)
-        completed = min(int(quantity), target) if preparation_type == 'parts' else int(quantity)
-        result[key] = result.get(key, 0) + completed
-    return result
-
-
-def completed_parts(session, plan_ids):
-    if not plan_ids:
-        return {}
-    order, movement = DepartmentWorkOrder, DepartmentWorkOrderMovement
-    rows = session.execute(select_current(order.production_plan_id, order.product_id, order.material_node_id,
-        order.plan_quantity, func.sum(movement.quantity)).join(movement, movement.work_order_id == order.id)
-        .join(ProductionPlan, ProductionPlan.id == order.production_plan_id).where(order.production_plan_id.in_(plan_ids),
-            ProductionPlan.preparation_type == 'parts', order_department_filter('warehouse'), movement.direction == 'receipt')
-        .group_by(order.id, order.production_plan_id, order.product_id, order.material_node_id, order.plan_quantity))
-    return {(plan, product, material): min(int(quantity), target) for plan, product, material, target, quantity in rows}
+        done = int(quantity)
+        if is_parts:
+            done = min(done, target)
+            completed_parts[(*key, material)] = done
+        completed[key] = completed.get(key, 0) + done
+    return completed, completed_parts

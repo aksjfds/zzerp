@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
 const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
@@ -37,7 +38,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
   <ElDialog :model-value="true" title="交接单据" width="min(1000px, 96vw)" @close="emit('close')">
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     <DataTableCard embedded>
-<ElTable @sort-change="onTimeSort" v-loading="loading" :data="rows" :row-key="rowKey" empty-text="暂无已出料交接单据">
+<ResizableTable width-key="handoffs.issued-documents" @sort-change="onTimeSort" v-loading="loading" :data="rows" :row-key="rowKey" empty-text="暂无已出料交接单据">
       <ElTableColumn prop="ticket_no" label="单据编号" width="180" />
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
@@ -50,7 +51,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
       <ElTableColumn label="交接" min-width="220"><template #default="{ row }">{{ row.source_department }} -&gt; {{ row.target_department }}，{{ row.quantity }}</template></ElTableColumn>
       <ElTableColumn sortable class-name="data-secondary" prop="created_at" label="时间" width="160"  :formatter="formatTimeCell" />
       <ElTableColumn label="操作" width="80"><template #default="{ row }"><ElButton link type="primary" @click="selected = row">打印</ElButton></template></ElTableColumn>
-    </ElTable>
+    </ResizableTable>
     <ElPagination v-model:current-page="page" :total="rows.length" :page-size="50" layout="prev, pager, next, total"  />
 </DataTableCard>
   </ElDialog>

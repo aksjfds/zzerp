@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import { formatBusinessDateTime, formatTimeCell } from '@/shared/format/dateTime'
@@ -91,19 +92,19 @@ onBeforeUnmount(() => { active = false; revision += 1 })
       </ElForm>
       <ElAlert v-if="saveError" :title="saveError" type="error" :closable="false" />
       <DataTableCard embedded>
-<ElTable v-loading="loading" :data="data.dispatches" row-key="id" empty-text="尚未退货厂商">
+<ResizableTable width-key="outsource.rework" v-loading="loading" :data="data.dispatches" row-key="id" empty-text="尚未退货厂商">
         <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default>
           {{ materialIdentity(data)[field.key] }}
         </template>
       </ElTableColumn>
-        <ElTableColumn type="expand" width="44"><template #default="{ row }"><p>{{ row.actor_username }} · {{ formatBusinessDateTime(row.created_at) }} · {{ row.note }}</p><ElTable :data="row.returns" size="small" empty-text="等待厂商返修回料"><ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <ElTableColumn type="expand" width="44"><template #default="{ row }"><p>{{ row.actor_username }} · {{ formatBusinessDateTime(row.created_at) }} · {{ row.note }}</p><ResizableTable width-key="outsource.rework-returns" :data="row.returns" size="small" empty-text="等待厂商返修回料"><ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default>
           {{ materialIdentity(data)[field.key] }}
         </template>
-      </ElTableColumn><ElTableColumn prop="quantity" label="回料数量" width="110" /><ElTableColumn prop="actor_username" label="操作人" width="120" /><ElTableColumn sortable prop="created_at" label="时间" width="160"  :formatter="formatTimeCell" /><ElTableColumn prop="note" label="备注" min-width="120" /></ElTable></template></ElTableColumn>
-        <ElTableColumn prop="vendor" label="原加工厂商" min-width="140" /><ElTableColumn label="工艺" width="80"><template #default="{ row }">{{ processName(row.process) }}</template></ElTableColumn><ElTableColumn prop="quantity" label="退货数量" width="110" align="right" /><ElTableColumn prop="returned_quantity" label="回料数量" width="110" align="right" /><ElTableColumn label="操作" width="120"><template #default="{ row }"><ElButton link type="primary" :disabled="saving || printing || !canOperate || BigInt(row.returned_quantity) >= BigInt(row.quantity)" @click="beginReturn(row)">登记返修回料</ElButton></template></ElTableColumn>
-      </ElTable>
+      </ElTableColumn><ElTableColumn prop="quantity" label="回料数量" width="110" /><ElTableColumn prop="actor_username" label="操作人" width="120" /><ElTableColumn sortable prop="created_at" label="时间" width="160"  :formatter="formatTimeCell" /><ElTableColumn prop="note" label="备注" min-width="120" /></ResizableTable></template></ElTableColumn>
+        <ElTableColumn prop="vendor" label="原加工厂商" min-width="140" /><ElTableColumn label="工艺" width="80"><template #default="{ row }">{{ processName(row.process) }}</template></ElTableColumn><ElTableColumn prop="quantity" label="退货数量" width="110" /><ElTableColumn prop="returned_quantity" label="回料数量" width="110" /><ElTableColumn label="操作" width="120"><template #default="{ row }"><ElButton link type="primary" :disabled="saving || printing || !canOperate || BigInt(row.returned_quantity) >= BigInt(row.quantity)" @click="beginReturn(row)">登记返修回料</ElButton></template></ElTableColumn>
+      </ResizableTable>
 </DataTableCard>
       <div hidden><ProductionDocumentSheet ref="sheet" title="委外返修退货单" number="未退货" :fields="draftFields" /></div>
     </template>

@@ -3,18 +3,27 @@
 from database import SessionLocal
 from domain.time import BUSINESS_TIMEZONE
 from domain.warehouse import material_stock_key
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from modules.errors import DomainError
 from modules.identity.read_api import usernames_by_ids
 from modules.planning.current_records import require_effective, select_current
 from modules.planning.handoffs import order_context
-from modules.planning.persistence import PurchaseOrder, PurchaseReceipt, WarehouseLot
+from modules.planning.material_search import matching_material_orders
+from modules.planning.persistence import (
+    DepartmentWorkOrder,
+    ProductionPlan,
+    PurchaseOrder,
+    PurchaseReceipt,
+    WarehouseLot,
+)
 from modules.planning.queries import load_plan
+from modules.planning.snapshots import order_department_filter
 from modules.planning.stock_metadata import stock_metadata
+from modules.planning.warehouse_stock import lot_balances
 from modules.planning.work_order_access import load_scoped_order
-from modules.planning.work_orders import list_work_orders
+from modules.planning.work_orders import list_work_orders, serialize_work_orders
 
 
 def require_purchase_scope(department_scope, *, writing=False):
@@ -42,7 +51,7 @@ def check_purchase_retry(previous, values):
 
 def create_purchase(work_order_id, payload, *, department_scope, actor_user_id):
     require_purchase_scope(department_scope, writing=True)
-    values = payload.model_dump(exclude={'processing_status'}) | {'work_order_id': work_order_id, 'actor_user_id': actor_user_id}
+    values = payload.model_dump() | {'work_order_id': work_order_id, 'actor_user_id': actor_user_id}
     try:
         with SessionLocal.begin() as session:
             order, plan = locked_purchase_order(session, work_order_id)
@@ -62,8 +71,6 @@ def create_purchase(work_order_id, payload, *, department_scope, actor_user_id):
 
 def receive_purchase(purchase_id, payload, *, department_scope, actor_user_id):
     require_purchase_scope(department_scope, writing=True)
-    if not payload.processing_status:
-        raise DomainError('purchase_processing_required', '请填写到料加工状态', path='processing_status')
     values = payload.model_dump() | {'purchase_order_id': purchase_id, 'actor_user_id': actor_user_id}
     try:
         with SessionLocal.begin() as session:
@@ -78,19 +85,18 @@ def receive_purchase(purchase_id, payload, *, department_scope, actor_user_id):
             if previous is not None:
                 return check_purchase_retry(previous, values)
             require_open_purchase(plan, receiving=True)
-            if session.scalar(select_current(PurchaseReceipt.id).where(PurchaseReceipt.purchase_order_id == purchase_id)) is not None:
-                raise DomainError('purchase_already_received', '此采购记录已登记到料，不能重复登记', status_code=409)
-            if payload.quantity > purchase.quantity:
-                raise DomainError('purchase_receipt_exceeded', '到料不能超过采购数量', path='quantity')
-            if payload.quantity < purchase.quantity and not payload.note.strip():
-                raise DomainError('purchase_receipt_note_required', '到料少于采购数量时必须填写备注', path='note')
+            received = session.scalar(select_current(func.sum(PurchaseReceipt.quantity))
+                .where(PurchaseReceipt.purchase_order_id == purchase_id, PurchaseReceipt.revoked_at.is_(None))) or 0
+            remaining = purchase.quantity - received
+            if payload.quantity > remaining:
+                raise DomainError('purchase_receipt_exceeded', f'本次到货不能超过剩余数量 {remaining}', path='quantity', status_code=409)
             row = PurchaseReceipt(**values)
             session.add(row)
             session.flush()
             context, _ = order_context(session, order)
             session.add(WarehouseLot(warehouse_order_id=order.id, purchase_receipt_id=row.id,
                 **stock_metadata(session, order, context),
-                source_department_code='purchase', processing_status=row.processing_status,
+                source_department_code='purchase',
                 product_id=order.product_id, material_key=material_stock_key(context, order.material_node_id), quantity=row.quantity))
             session.flush()
             return {'id': row.id}
@@ -104,17 +110,45 @@ def purchase_work_orders(page, page_size, *, department_scope):
     with SessionLocal() as session:
         purchases = list(session.scalars(select_current(PurchaseOrder).where(
             PurchaseOrder.work_order_id.in_({row['id'] for row in data})).order_by(PurchaseOrder.id))) if data else []
-        received = {row.purchase_order_id: row for row in session.scalars(select_current(PurchaseReceipt).where(
-            PurchaseReceipt.purchase_order_id.in_({row.id for row in purchases})))} if purchases else {}
+        received = dict(session.execute(select_current(PurchaseReceipt.purchase_order_id, func.sum(PurchaseReceipt.quantity))
+            .where(PurchaseReceipt.purchase_order_id.in_({row.id for row in purchases}), PurchaseReceipt.revoked_at.is_(None))
+            .group_by(PurchaseReceipt.purchase_order_id)).all()) if purchases else {}
         users = usernames_by_ids(session, {row.actor_user_id for row in purchases})
         by_order = {}
         for row in purchases:
-            receipt = received.get(row.id)
+            quantity = received.get(row.id, 0)
             by_order.setdefault(row.work_order_id, []).append({'id': row.id, 'quantity': str(row.quantity),
+                'vendor': row.vendor, 'purchase_no': row.purchase_no,
                 'note': row.note, 'actor_username': users[row.actor_user_id],
                 'created_at': row.created_at.astimezone(BUSINESS_TIMEZONE).strftime('%Y-%m-%d %H:%M:%S'),
-                'received': receipt is not None, 'received_quantity': str(receipt.quantity if receipt else 0)})
+                'received_quantity': str(quantity), 'remaining_quantity': str(row.quantity - quantity)})
         for row in data:
             row['purchases'] = by_order.get(row['id'], [])
             row['can_issue'] = False
         return data, total
+
+
+def purchase_materials(page, page_size, *, department_scope, search=''):
+    require_purchase_scope(department_scope)
+    with SessionLocal() as session:
+        session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+        balance = lot_balances()
+        batches = select_current(balance).join(WarehouseLot, WarehouseLot.id == balance.c.lot_id).where(
+            WarehouseLot.purchase_receipt_id.is_not(None), balance.c.available + balance.c.reserved_quantity > 0).subquery()
+        holdings = select(batches.c.order_id, func.sum(batches.c.available + batches.c.reserved_quantity).label('quantity'),
+            func.sum(batches.c.available).label('available')
+            ).group_by(batches.c.order_id).subquery()
+        order = DepartmentWorkOrder
+        query = select(order, ProductionPlan, holdings.c.quantity, holdings.c.available).join(ProductionPlan,
+            ProductionPlan.id == order.production_plan_id).join(holdings, holdings.c.order_id == order.id
+            ).where(order_department_filter('purchase'), ProductionPlan.confirmed_at.is_not(None), ProductionPlan.status != 'draft')
+        if search:
+            query = query.where(order.id.in_(matching_material_orders(search=search)))
+        total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+        rows = session.execute(query.order_by(order.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+        if not rows:
+            return [], total
+        orders = serialize_work_orders(session, [(order, plan) for order, plan, _, _ in rows],
+            include_components=False, include_assignments=False)
+        return [{'order': order, 'held_quantity': str(int(held)), 'available_quantity': str(int(available))}
+            for order, (_, _, held, available) in zip(orders, rows, strict=True)], total

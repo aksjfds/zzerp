@@ -109,8 +109,9 @@ def check_dependencies(session, kind, row, order, *, lock_lots=True):
         statement = select(WarehouseLot).where(WarehouseLot.purchase_receipt_id == row.id).order_by(WarehouseLot.id)
         if lock_lots:
             statement = statement.with_for_update()
-        lots = list(session.scalars(statement))
-        reject_dependency(session.scalar(select_current(WarehouseAllocation.id).where(WarehouseAllocation.lot_id.in_({lot.id for lot in lots})).limit(1)) is not None, '采购到料已出料，请先撤回相关出料')
+        lot_ids = {lot.id for lot in session.scalars(statement)}
+        reject_dependency(has_stock_commitments(session, lot_ids), '采购到货已被交接票占用，请先处理后续交接')
+        reject_dependency(session.scalar(select_current(WarehouseAllocation.id).where(WarehouseAllocation.lot_id.in_(lot_ids)).limit(1)) is not None, '采购到料已出料，请先撤回相关出料')
     elif kind == 'movement' and row.direction == 'issue':
         if row.freeze_to_warehouse:
             reject_dependency(exists(session, WarehouseLot, WarehouseLot.frozen_issue_id == row.id),

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
@@ -99,7 +100,7 @@ function qcMaterialIdentity(row: TableRow) { return row.assignment ? undefined :
 
 
     <LoadErrorAlert :message="error" :loading="loading" @retry="refresh" />
-    <ElTable ref="table" v-loading="loading" :data="localRows" :row-key="rowKey" default-expand-all
+    <ResizableTable :width-key="`qc.materials.${scrap ? 'scrap' : 'good'}`" ref="table" v-loading="loading" :data="localRows" :row-key="rowKey" default-expand-all
       empty-text="暂无在部物料" @selection-change="selected = $event">
       <ElTableColumn v-if="scrap && canOperate" type="selection" width="48" :selectable="canSelect" reserve-selection />
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
@@ -111,7 +112,7 @@ function qcMaterialIdentity(row: TableRow) { return row.assignment ? undefined :
 
       <ElTableColumn label="计划号" width="160"><template #default="{ row }">{{ row.assignment ? '' : row.order.plan_no }}</template></ElTableColumn>
       <ElTableColumn label="上下游" min-width="175"><template #default="{ row }"><span v-if="row.assignment">工人{{ row.assignment.worker_name }}</span><span v-else>{{ row.order.upstream_departments.join('、') || '—' }} / {{ row.order.downstream_departments.join('、') || '—' }}</span></template></ElTableColumn>
-      <ElTableColumn :label="scrap ? '报废数量' : '在部数量'" min-width="180" align="right">
+      <ElTableColumn :label="scrap ? '报废数量' : '在部数量'" min-width="180">
         <template #default="{ row }"><span v-if="row.assignment">领料 {{ row.assignment.quantity }} · {{ row.assignment.inspected ? '已质检' : '待质检' }}</span><span v-else-if="!scrap">未派 {{ row.receipts.reduce((sum: bigint, receipt: QcReceipt) => sum + BigInt(receipt.available_quantity), 0n).toString() }} / 合格 </span><strong v-if="!row.assignment" :class="scrap ? 'scrap' : 'good'">{{ scrap ? row.available_scrap : row.available_good }}</strong></template>
       </ElTableColumn>
       <ElTableColumn v-if="canOperate" label="操作" width="150">
@@ -123,7 +124,7 @@ function qcMaterialIdentity(row: TableRow) { return row.assignment ? undefined :
           </template>
         </template>
       </ElTableColumn>
-    </ElTable>
+    </ResizableTable>
     <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
     <QcAssignmentDialogs v-if="!scrap" ref="assignments" @changed="changed" />
     <DepartmentMovementDialog v-if="issuing" :order="issuing.order" direction="issue"

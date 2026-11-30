@@ -7,7 +7,6 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import { setupPermission } from './permission'
 import router from './router'
-import { setupTableColumnWidthPersistence } from './shared/table/columnWidthPersistence'
 import { useAuthStore } from './stores/auth'
 import { erpMotionStyles } from './shared/motion/tokens'
 import './shared/motion/motion.css'
@@ -22,7 +21,6 @@ const pinia = createPinia()
 app.use(pinia)
 app.use(router)
 setupPermission(app)
-setupTableColumnWidthPersistence(app)
 
 const authStore = useAuthStore(pinia)
 window.addEventListener('zzerp:unauthorized', () => {

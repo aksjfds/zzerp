@@ -2,22 +2,28 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
-import type { CustomerOrder, OrderProduct } from '@/features/customer-orders'
+import type { CustomerOrder } from '@/features/customer-orders'
 import { savePlan } from '../api/plans'
 
-const props = defineProps<{ order: CustomerOrder; products: OrderProduct[] }>()
+const props = defineProps<{ order: CustomerOrder }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const planNo = ref('')
-const items = ref(props.products.map(product => ({ ...product, planQuantity: 1 })))
+const items = ref(props.order.items.map(product => ({
+  ...product,
+  planQuantity: undefined as number | null | undefined,
+})))
 const saving = ref(false)
 const error = ref('')
 let active = true
 
 async function save() {
   if (saving.value) return
-  if (!items.value.length || items.value.some(item => !Number.isInteger(item.planQuantity)
-    || item.planQuantity < 1 || item.planQuantity > 2147483647)) {
-    error.value = '请为每个产品填写有效的正整数计划数'
+  const planItems = items.value.flatMap(item => item.planQuantity == null ? [] : [
+    { product_id: item.product_id, plan_quantity: item.planQuantity },
+  ])
+  if (!planItems.length || planItems.some(item => !Number.isInteger(item.plan_quantity)
+    || item.plan_quantity < 1 || item.plan_quantity > 2147483647)) {
+    error.value = '请至少为一个产品填写有效的正整数计划数'
     return
   }
   saving.value = true
@@ -26,7 +32,7 @@ async function save() {
     const plan = await savePlan({
       kind: 'order', customer_order_id: props.order.id,
       plan_no: planNo.value.trim(),
-      items: items.value.map(item => ({ product_id: item.product_id, plan_quantity: item.planQuantity })),
+      items: planItems,
     })
     if (!active) return
     ElMessage.success(`生产计划 ${plan.plan_no} 已创建`)
@@ -45,10 +51,13 @@ onBeforeUnmount(() => { active = false })
   <ElDialog :model-value="true" title="创建生产计划" width="min(640px, 94vw)" align-center
     :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @close="emit('close')">
     <ElForm label-position="top" :disabled="saving" @submit.prevent="save">
+      <ElFormItem label="订单号">{{ order.order_no }}</ElFormItem>
       <ElFormItem label="计划号"><ElInput v-model="planNo" placeholder="留空则自动生成" maxlength="200" clearable /></ElFormItem>
-      <ElFormItem v-for="item in items" :key="item.product_id" :label="`${item.factory_code} · ${item.product_name} · 计划数`" required>
-        <span class="product-version">{{ item.version_value }}</span>
-        <ElInputNumber v-model="item.planQuantity" :min="1" :max="2147483647" :precision="0" :aria-label="`${item.product_name}计划数`" />
+      <p class="quantity-hint">填写要排产产品的计划数，留空的产品不纳入计划。</p>
+      <ElFormItem v-for="item in items" :key="item.product_id"
+        :label="`${item.factory_code} · ${item.product_name} · ${item.version_value}`">
+        <ElInputNumber v-model="item.planQuantity" :min="1" :max="2147483647" :precision="0"
+          :value-on-clear="null" placeholder="计划数" :aria-label="`${item.product_name}计划数`" />
       </ElFormItem>
       <ElAlert v-if="error" :title="error" type="error" :closable="false" />
     </ElForm>
@@ -60,5 +69,5 @@ onBeforeUnmount(() => { active = false })
 </template>
 
 <style scoped>
-.product-version { width: 180px; margin-right: 12px; }
+.quantity-hint { margin: 0 0 12px; color: var(--erp-text-secondary); }
 </style>

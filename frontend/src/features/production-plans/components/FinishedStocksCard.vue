@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
@@ -43,17 +44,17 @@ const localRows = localComputed(() => localFilter(rows.value, product.value, ['p
     <template #actions><ElButton :loading="loading" @click="load">刷新</ElButton></template>
     <template #before-filters><LoadErrorAlert :message="error" :loading="loading" @retry="load" /></template>
 
-    <ElTable @sort-change="onTimeSort" :data="localRows" row-key="id" v-loading="loading">
+    <ResizableTable width-key="sales.finished-stocks" @sort-change="onTimeSort" :data="localRows" row-key="id" v-loading="loading">
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
           {{ materialIdentity(materialRow)[field.key] }}
         </template>
       </ElTableColumn>
 
-      <ElTableColumn label="库存 / 占用" width="154" align="right"><template #default="{ row }"><strong class="stock-count">{{ Number(row.available_quantity) + Number(row.reserved_quantity) }}</strong><span class="divider"> / </span><span class="reserved-count">{{ row.reserved_quantity }}</span></template></ElTableColumn>
-      <ElTableColumn class-name="data-metric" prop="available_quantity" label="可用库存" width="90" align="right" />
+      <ElTableColumn label="库存 / 占用" width="154"><template #default="{ row }"><strong class="stock-count">{{ Number(row.available_quantity) + Number(row.reserved_quantity) }}</strong><span class="divider"> / </span><span class="reserved-count">{{ row.reserved_quantity }}</span></template></ElTableColumn>
+      <ElTableColumn class-name="data-metric" prop="available_quantity" label="可用库存" width="90" />
       <ElTableColumn sortable prop="arrival_date" class-name="data-secondary" label="入库时间" width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.arrival_date) }}</template></ElTableColumn>
-    </ElTable>
+    </ResizableTable>
     <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
   </DataTableCard>
 </template>

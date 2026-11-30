@@ -114,8 +114,10 @@ def warehouse_dispatched(session, order_ids):
         .where(WarehouseLot.warehouse_order_id.in_(order_ids)).group_by(WarehouseLot.warehouse_order_id))}
 
 
-def lock_available_lots(session, product_id, material_key, *, frozen_lot_id=None, exclude_request_id=None):
+def lock_available_lots(session, product_id, material_key, *, frozen_lot_id=None, exclude_request_id=None, purchase_work_order_id=None):
     eligible = WarehouseLot.frozen_issue_id.is_(None) if frozen_lot_id is None else WarehouseLot.id == frozen_lot_id
+    if purchase_work_order_id is not None:
+        eligible = eligible & (WarehouseLot.warehouse_order_id == purchase_work_order_id) & WarehouseLot.purchase_receipt_id.is_not(None)
     lots = list(session.scalars(select_current(WarehouseLot).where(WarehouseLot.product_id == product_id,
         WarehouseLot.material_key == material_key, WarehouseLot.stock_location == 'transit', eligible).order_by(WarehouseLot.id).with_for_update()))
     by_id = {lot.id: lot for lot in lots}

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
+import ResizableTable from '@/shared/table/ResizableTable.vue'
+import { materialIdentity } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
 import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
@@ -133,7 +134,10 @@ watch(() => props.refreshVersion, load)
 onBeforeUnmount(() => { active = false; revision++; productRevision++; versionRevision++ })
 
 const localRows = localComputed(() => localFilter(tableRows.value, keyword.value, ['order_no', 'product_name', 'factory_code'], row => closedFilter.value === undefined || row.order.is_closed === closedFilter.value))
-function orderProductIdentity(row: OrderRow) { return row.product }
+function productLabel(product: OrderProduct) {
+  const { factoryCode, name, version } = materialIdentity(product)
+  return [factoryCode, name, version].join(' · ')
+}
 </script>
 <template>
     <DataTableCard ref="card" v-model:search="keyword" search-placeholder="订单号 / 产品名称 / 厂编" @search="search" @reset-search="reset" :search-loading="loading">
@@ -141,23 +145,31 @@ function orderProductIdentity(row: OrderRow) { return row.product }
       <template #actions><ElButton :loading="loading" @click="load">刷新</ElButton><ElButton v-if="auth.hasPermission('order:add')" type="primary" @click="open">录入订单</ElButton></template>
       <template #before-filters><LoadErrorAlert :message="error" :loading="loading" @retry="load" /><slot name="feedback" /></template>
       <template #filters><ElFormItem><ElSelect v-model="closedFilter" placeholder="结单状态" clearable><ElOption label="未结单" :value="false" /><ElOption label="已结单" :value="true" /></ElSelect></ElFormItem></template>
-      <ElTable @sort-change="onTimeSort" :data="localRows" row-key="key" :expand-row-keys="expandedOrderId || focusedOrderId ? [`order:${expandedOrderId || focusedOrderId}`] : undefined"
+      <ResizableTable width-key="sales.customer-orders" @sort-change="onTimeSort" :data="localRows" row-key="key" :expand-row-keys="expandedOrderId || focusedOrderId ? [`order:${expandedOrderId || focusedOrderId}`] : undefined"
         highlight-current-row :current-row-key="focusedOrderId ? `order:${focusedOrderId}` : undefined" v-loading="loading">
-        <ElTableColumn label="订单号" width="180"><template #default="{ row }"><template v-if="!row.product">{{ row.order.order_no }}<ElTag v-if="row.order.is_closed" type="info" size="small">已结单</ElTag></template></template></ElTableColumn>
-        <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
-        <template #default="{ row: materialRow }">
-          <template v-if="field.key === 'name'"><slot v-if="materialRow.product" name="product-prefix" :order="materialRow.order" :product="materialRow.product" />{{ materialIdentity(orderProductIdentity(materialRow)).name }}</template>
-          <template v-else>{{ materialIdentity(orderProductIdentity(materialRow))[field.key] }}</template>
-        </template>
-      </ElTableColumn>
-        <ElTableColumn label="客户 / 客编" min-width="190"><template #default="{ row }"><span v-if="row.product">{{ row.order.customer_name }} · {{ row.product.customer_code }}</span></template></ElTableColumn>
-        <ElTableColumn label="已交货/订单数" width="154" align="right"><template #default="{ row }"><span v-if="row.product" class="delivery-quantity"><ElButton link type="primary" :aria-label="`查看${row.product.product_name}已交货销售票`" @click="shippingProduct = { orderId: row.order.id, productId: row.product.product_id }">{{ shipped[`${row.order.id}:${row.product.product_id}`] || 0 }}</ElButton><span>/ {{ row.product.order_quantity }}</span></span></template></ElTableColumn>
+        <ElTableColumn label="订单号" width="180">
+          <template #default="{ row }">
+            <slot v-if="row.product" name="product-plans" :order="row.order" :product="row.product" />
+            <template v-else>{{ row.order.order_no }}<ElTag v-if="row.order.is_closed" type="info" size="small">已结单</ElTag></template>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="客户/客编" min-width="190">
+          <template #default="{ row }">{{ row.product ? row.product.customer_code : row.order.customer_name }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="厂编/配件/版本" min-width="300" class-name="data-primary">
+          <template #default="{ row }">
+            <template v-if="row.product">
+              <slot name="product-prefix" :order="row.order" :product="row.product" />
+              {{ productLabel(row.product) }}
+            </template>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="已交货/订单数" width="154"><template #default="{ row }"><span v-if="row.product" class="delivery-quantity"><ElButton link type="primary" :aria-label="`查看${row.product.product_name}已交货销售票`" @click="shippingProduct = { orderId: row.order.id, productId: row.product.product_id }">{{ shipped[`${row.order.id}:${row.product.product_id}`] || 0 }}</ElButton><span>/ {{ row.product.order_quantity }}</span></span></template></ElTableColumn>
         <ElTableColumn sortable prop="order.order_date" label="下单日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.order.order_date }}</template></ElTableColumn>
         <ElTableColumn sortable prop="order.delivery_date" label="交货日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.order.delivery_date }}</template></ElTableColumn>
         <ElTableColumn label="备注" min-width="160"><template #default="{ row }">{{ row.product ? '' : row.order.note }}</template></ElTableColumn>
-        <ElTableColumn v-if="$slots['product-plans']" label="生产计划" min-width="200"><template #default="{ row }"><slot v-if="row.product" name="product-plans" :order="row.order" :product="row.product" /></template></ElTableColumn>
         <ElTableColumn v-if="$slots['order-actions'] || auth.hasPermission('order:add')" label="操作" width="160"><template #default="{ row }"><template v-if="!row.product"><slot name="order-actions" :order="row.order" /><ElButton v-if="auth.hasPermission('order:add') && !row.order.is_closed" link type="warning" :disabled="closing || loading" @click="close(row.order)">结单</ElButton></template></template></ElTableColumn>
-      </ElTable>
+      </ResizableTable>
       <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
     </DataTableCard>
     <HandoffTraceDialog v-if="shippingProduct" :key="`${shippingProduct.orderId}:${shippingProduct.productId}`" v-bind="shippingProduct" @close="shippingProduct = undefined" />

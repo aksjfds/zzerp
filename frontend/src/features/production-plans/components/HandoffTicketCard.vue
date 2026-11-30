@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
@@ -130,7 +131,7 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
     </template>
 
 
-    <ElTable @sort-change="onTimeSort" v-loading="loading || busy" :data="localRows" :row-key="rowKey" empty-text="暂无符合条件的交接票">
+    <ResizableTable :width-key="`handoffs.${history ? 'history' : 'pending'}`" @sort-change="onTimeSort" v-loading="loading || busy" :data="localRows" :row-key="rowKey" empty-text="暂无符合条件的交接票">
       <ElTableColumn label="类型" width="120"><template #default="{ row }"><ElTag effect="light">{{ ticketType(row) }}</ElTag></template></ElTableColumn>
       <ElTableColumn label="交接" min-width="190"><template #default="{ row }">
         <ElTooltip trigger="click" placement="top" effect="light" :hide-after="0">
@@ -153,7 +154,7 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
         </template>
       </ElTableColumn>
 
-      <ElTableColumn class-name="data-metric" label="数量" width="90" align="right"><template #default="{ row }">
+      <ElTableColumn class-name="data-metric" label="数量" width="90"><template #default="{ row }">
         <template v-if="history && row.receipt_applicable"><span>{{ row.quantity }}</span><span class="quantity-arrow"> → </span><strong :class="row.difference_quantity ? 'receipt-difference' : 'receipt-matched'">{{ row.receipt_quantity === null ? '待接收' : row.receipt_quantity }}</strong></template>
         <span v-else>{{ row.quantity }}</span>
       </template></ElTableColumn>
@@ -179,7 +180,7 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
           <ElButton link type="primary" :aria-label="`查看 ${row.ticket_no} 的备注`">查看备注</ElButton>
         </ElTooltip><span v-else>—</span>
       </template></ElTableColumn>
-    </ElTable>
+    </ResizableTable>
     <HandoffReceiptDialog v-if="frozenTicket" :ticket="frozenTicket" :qc="frozenTicket.action === 'qc_receive'" @close="frozenTicket = undefined" @saved="changed" />
     <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
     <QcReworkDialog v-if="reworkTicket" :key="`${reworkTicket.id}:${reworkTicket.action}`" :ticket="reworkTicket" @close="reworkTicket = undefined" @saved="changed" />
@@ -197,7 +198,7 @@ p { color: var(--erp-text-secondary); font-size: 14px; }
 .receipt-matched { color: var(--erp-success-strong); }
 .receipt-difference { color: var(--erp-warning-strong); font-weight: 700; }
 .quantity-arrow { color: var(--erp-text-muted); font-weight: 400; }
-.ticket-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ticket-actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; }
 .el-pagination { margin-top: 14px; }
 
 </style>

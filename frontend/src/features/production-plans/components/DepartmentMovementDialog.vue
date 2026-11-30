@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
 const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
@@ -268,7 +269,7 @@ function movementIdentity(row: DepartmentMovement) { return { ...row, factory_co
     </ElForm>
     <DataTableCard v-if="!direction" embedded>
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
-    <ElTable @sort-change="onTimeSort" v-loading="loading" :data="rows" empty-text="暂无到料或出料流水">
+    <ResizableTable width-key="planning.work-order-movements" @sort-change="onTimeSort" v-loading="loading" :data="rows" empty-text="暂无到料或出料流水">
       <ElTableColumn label="类型" width="90"><template #default="{ row }">{{ row.direction === 'receipt' ? '到料' : '出料' }}</template></ElTableColumn>
       <ElTableColumn label="交接" min-width="190"><template #default="{ row }">{{ row.direction === 'receipt' ? `${row.source_department || '无来源到料'} → ${order.department_name}` : `${order.department_name} → ${row.target_department || '终端出料'}` }}</template></ElTableColumn>
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
@@ -276,14 +277,14 @@ function movementIdentity(row: DepartmentMovement) { return { ...row, factory_co
           {{ materialIdentity(movementIdentity(materialRow))[field.key] }}
         </template>
       </ElTableColumn>
-      <ElTableColumn prop="display_quantity" label="数量" width="140" align="right" />
+      <ElTableColumn prop="display_quantity" label="数量" width="140" />
       <ElTableColumn prop="actor_username" label="操作人" width="120" />
       <ElTableColumn sortable prop="created_at" label="时间" width="160"  :formatter="formatTimeCell" />
       <ElTableColumn prop="note" label="备注" min-width="180" />
 
       <ElTableColumn label="关联单号" width="180"><template #default="{ row }"><ElButton v-if="row.ticket_no" link type="primary" @click="traceNumber = row.ticket_no">{{ row.ticket_no }}</ElButton></template></ElTableColumn>
       <ElTableColumn label="操作" width="90"><template #default="{ row }"><ElButton v-if="row.direction === 'issue' && (row.ticket_no || row.quality_status === 'scrap')" link type="primary" @click="openPrint(row)">打印</ElButton></template></ElTableColumn>
-    </ElTable>
+    </ResizableTable>
     <ElPagination v-model:current-page="page" layout="prev, pager, next, total" :total="rows.length" :page-size="50"  />
     </DataTableCard>
     <template #footer><ElButton :disabled="saving || printing" @click="visible = false">关闭</ElButton><template v-if="direction === 'issue'"><ElButton :disabled="printing || optionLoading || !!optionError || !options || quantityMax <= 0" :loading="saving" @click="save()">创建交接票</ElButton><ElButton type="primary" :disabled="saving || optionLoading || !!optionError || !options" :loading="printing" @click="printDraft">打印</ElButton></template><ElButton v-if="direction === 'receipt'" type="primary" :disabled="saving || saved || optionLoading || !!optionError || !options || quantityMax <= 0" :loading="saving" @click="save()">登记到料</ElButton></template>

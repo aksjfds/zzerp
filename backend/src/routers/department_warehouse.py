@@ -4,12 +4,15 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from modules.department_warehouse.api import (
     create_purchase,
+    create_purchase_dispatch,
     dispatch_plans,
     dispatch_targets,
     dispatch_warehouse,
     list_ledger,
+    list_purchase_dispatch_targets,
     manual_stock_choices,
     pending_transfers,
+    purchase_materials,
     purchase_work_orders,
     receive_frozen_transfer,
     receive_purchase,
@@ -18,8 +21,12 @@ from modules.department_warehouse.api import (
     warehouse_stocks,
 )
 from schemas.purchasing import (
+    PurchaseCommand,
     PurchaseCommandEnvelope,
     PurchaseCreate,
+    PurchaseDispatchCreate,
+    PurchaseDispatchEnvelope,
+    PurchaseMaterialsEnvelope,
     PurchaseWorkOrderEnvelope,
 )
 from schemas.revocations import DepartmentLedgerEnvelope
@@ -72,13 +79,30 @@ def purchasing_orders(page: int = Query(default=1, gt=0), page_size: int = Query
     return {'data': data, 'total': total}
 
 
+@operations.get('/purchasing/materials', response_model=PurchaseMaterialsEnvelope)
+def purchasing_materials(*, user: WorkOrderReader, page: int = Query(default=1, gt=0),
+                         search: str = Query(default='', max_length=200)):
+    data, total = purchase_materials(page, 50, department_scope=user['department_code'], search=search.strip())
+    return {'data': data, 'total': total}
+
+
+@operations.get('/purchasing/work-orders/{work_order_id}/dispatch-targets', response_model=WarehouseDispatchTargetsEnvelope)
+def purchase_dispatch_targets(work_order_id: int, *, user: WorkOrderReader):
+    return {'data': list_purchase_dispatch_targets(work_order_id, department_scope=user['department_code'])}
+
+
+@operations.post('/purchasing/work-orders/{work_order_id}/dispatch', response_model=PurchaseDispatchEnvelope)
+def purchase_dispatch(work_order_id: int, payload: PurchaseDispatchCreate, *, user: MovementOperator):
+    return create_purchase_dispatch(work_order_id, payload, department_scope=user['department_code'], actor_user_id=user['id'])
+
+
 @operations.post('/purchasing/work-orders/{work_order_id}', response_model=PurchaseCommandEnvelope)
 def purchasing_create(work_order_id: int, payload: PurchaseCreate, *, user: MovementOperator):
     return create_purchase(work_order_id, payload, department_scope=user['department_code'], actor_user_id=user['id'])
 
 
 @operations.post('/purchasing/{purchase_id}/receipts', response_model=PurchaseCommandEnvelope)
-def purchasing_receive(purchase_id: int, payload: PurchaseCreate, *, user: MovementOperator):
+def purchasing_receive(purchase_id: int, payload: PurchaseCommand, *, user: MovementOperator):
     return receive_purchase(purchase_id, payload, department_scope=user['department_code'], actor_user_id=user['id'])
 
 

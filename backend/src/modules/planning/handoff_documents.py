@@ -141,11 +141,13 @@ def create_warehouse_handoff(order_id, payload, *, department_scope, actor_user_
         return create_warehouse_handoff_in_session(session, order_id, payload, actor_user_id=actor_user_id)
 
 
-def create_warehouse_handoff_in_session(session, order_id, payload, *, actor_user_id):
+def create_warehouse_handoff_in_session(session, order_id, payload, *, actor_user_id, purchase_dispatch=None):
     target = load_scoped_order(session, order_id, None)
     plan = load_plan(session, target.production_plan_id, for_update=True)
     target = load_scoped_order(session, order_id, None)
     data = {'target_order_id': target.id, 'command': payload.model_dump(mode='json')}
+    if purchase_dispatch is not None:
+        data['purchase_dispatch'] = purchase_dispatch
     previous = previous_handoff(session, payload.request_id, 'warehouse', payload.warehouse_order_id, data, actor_user_id)
     if previous is not None:
         return handoff_summary(previous)

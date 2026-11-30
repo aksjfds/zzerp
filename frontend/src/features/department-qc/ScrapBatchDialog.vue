@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed, ref } from 'vue'
 import { getApiErrorDetail } from '@/api/request'
@@ -46,7 +47,7 @@ function scrapIdentity(row: QcMaterial) { return row.order }
   <ElDialog :model-value="true" title="统一报废出料 · 报废仓" width="min(820px, 94vw)" align-center
     :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" @close="emit('close')">
     <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
-    <ElTable :data="materials" max-height="420">
+    <ResizableTable width-key="qc.scrap-batch" :data="materials" max-height="420">
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
           {{ materialIdentity(scrapIdentity(materialRow))[field.key] }}
@@ -54,12 +55,12 @@ function scrapIdentity(row: QcMaterial) { return row.order }
       </ElTableColumn>
 
       <ElTableColumn label="计划号" prop="order.plan_no" min-width="120" />
-      <ElTableColumn label="可出报废" prop="available_scrap" min-width="100" align="right" />
+      <ElTableColumn label="可出报废" prop="available_scrap" min-width="100" />
       <ElTableColumn label="出料数量" min-width="150">
         <template #default="{ row }"><ElInputNumber v-model="amounts[row.order.id]" :disabled="saving"
           :min="1" :max="limit(row)" :precision="0" :aria-label="`${row.order.plan_no} ${row.order.part_name}出料数量`" /></template>
       </ElTableColumn>
-    </ElTable>
+    </ResizableTable>
     <ElForm label-position="top" class="batch-note" :disabled="saving">
       <ElFormItem label="备注"><ElInput v-model="note" type="textarea" :rows="2" maxlength="1000" /></ElFormItem>
     </ElForm>

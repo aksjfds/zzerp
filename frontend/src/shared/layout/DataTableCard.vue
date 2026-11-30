@@ -35,7 +35,6 @@ h2 { margin: 0; color: var(--erp-text); font-size: 20px; font-weight: 700; line-
 .data-table-card__filters :deep(.el-select__wrapper) { min-height: var(--el-component-size); }
 .data-table-card__body :deep(.el-table .cell) { padding-inline: 10px; line-height: 1.5; }
 .data-table-card__body :deep(.el-table__cell) { padding-block: 8px; }
-.data-table-card__body :deep(.el-table th .cell) { white-space: normal; word-break: normal; }
 @media (max-width: 600px) { .data-table-card__filters > .el-input { flex-basis: 100%; min-width: 0; }.data-table-card__search-actions { margin-left: 0; } }
 .data-table-card__body > :deep(.el-pagination) { margin-top: 20px; max-width: 100%; overflow-x: auto; }
 .data-table-card.is-embedded { padding: 0; border: 0; border-radius: 0; background: transparent; }

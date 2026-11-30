@@ -54,7 +54,6 @@ class ProductionPlanItemCreate(PlanningModel):
 
 
 class ProductionPlanCreate(PlanningModel):
-    preparation_type: Literal['finished', 'parts'] | None = None
     kind: Literal['order', 'stock']
     customer_order_id: int | None = Field(default=None, gt=0)
     plan_no: str = Field(default='', max_length=200)
@@ -62,18 +61,15 @@ class ProductionPlanCreate(PlanningModel):
 
     @model_validator(mode="after")
     def unique_products(self):
-        if self.kind == 'stock' and self.preparation_type is None:
-            raise ValueError('请选择生产成品或配件备料')
-        if self.kind == 'order' and self.preparation_type is not None:
-            raise ValueError('客户订单生产计划不设置备料类型')
         for item in self.items:
-            if self.preparation_type == 'parts':
-                if not item.preparation_parts or len({part.part_node_id for part in item.preparation_parts}) != len(item.preparation_parts):
-                    raise ValueError('请选择不重复的备料配件')
-                if sum(part.plan_quantity for part in item.preparation_parts) != item.plan_quantity:
-                    raise ValueError('配件备料的计划数应等于所选配件件数合计')
-            elif item.preparation_parts:
-                raise ValueError('仅配件备料可以选择配件及首步')
+            if not item.preparation_parts:
+                continue
+            if self.kind != 'stock':
+                raise ValueError('仅备料计划可以选择配件及首步')
+            if len({part.part_node_id for part in item.preparation_parts}) != len(item.preparation_parts):
+                raise ValueError('请选择不重复的备料配件')
+            if sum(part.plan_quantity for part in item.preparation_parts) != item.plan_quantity:
+                raise ValueError('配件备料的计划数应等于所选配件件数合计')
         if (self.kind == 'order') != (self.customer_order_id is not None):
             raise ValueError('生产计划必须选择客户订单，备料计划不关联客户订单')
         if self.kind == 'order' and any(item.version is not None for item in self.items):
@@ -103,7 +99,6 @@ class ProductionPlanItemResponse(PlanningModel):
 
 
 class ProductionPlanResponse(PlanningModel):
-    preparation_type: Literal['finished', 'parts'] | None
     kind: Literal['order', 'stock']
     customer_order_id: int | None
     customer_id: int | None

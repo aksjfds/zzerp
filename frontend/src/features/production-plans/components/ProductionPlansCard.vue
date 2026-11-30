@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
@@ -32,10 +33,23 @@ const page = ref(1), total = ref(0), loading = ref(false), error = ref('')
 const filters = reactive({ planNo: '', isCompleted: undefined as boolean | undefined })
 let applied: PlanListFilters = {}
 let request: AbortController | undefined
-type PlanRow = { key: string; plan: ProductionPlan; product?: ProductionPlan['items'][number]; children?: PlanRow[] }
+type PlanProduct = ProductionPlan['items'][number]
+type PlanRow = {
+  key: string
+  plan: ProductionPlan
+  product?: PlanProduct
+  component?: PlanProduct['preparation_parts'][number]
+  children?: PlanRow[]
+}
 const rows = computed<PlanRow[]>(() => plans.value.map(plan => ({
   key: `plan:${plan.id}`, plan,
-  children: plan.items.map(product => ({ key: `product:${plan.id}:${product.product_id}`, plan, product })),
+  children: plan.items.flatMap((product): PlanRow[] => {
+    const key = `product:${plan.id}:${product.product_id}`
+    if (plan.kind !== 'stock' || !product.preparation_parts.length) return [{ key, plan, product }]
+    return product.preparation_parts.map(component => ({
+      key: `${key}:part:${component.part_node_id}`, plan, product, component,
+    }))
+  }),
 })))
 
 async function load() {
@@ -144,7 +158,20 @@ onMounted(() => { if (props.focus) locatePlan(); else void load() })
 onBeforeUnmount(() => { active = false; request?.abort() })
 
 const localRows = localComputed(() => localFilter(rows.value, filters.planNo, ['plan_no', 'product_name', 'factory_code', 'part_name', 'part_no'], row => filters.isCompleted === undefined || (row.plan.status === 'completed') === filters.isCompleted))
-function planProductIdentity(row: PlanRow) { return row.product }
+function rowIdentity({ product, component }: PlanRow) {
+  if (product && component) {
+    return {
+      factoryCode: component.part_no,
+      name: `${product.product_name}-${component.part_name}`,
+      version: product.version_value,
+    }
+  }
+  return materialIdentity(product)
+}
+function rowQuantity(row: PlanRow) {
+  const item = row.component ?? row.product
+  return item ? `${item.completed_quantity} / ${item.plan_quantity}` : ''
+}
 </script>
 
 <template>
@@ -153,25 +180,26 @@ function planProductIdentity(row: PlanRow) { return row.product }
     <template #actions><ElButton :loading="loading" @click="load">刷新</ElButton><slot name="actions" /></template>
     <template #before-filters><LoadErrorAlert :message="error" :loading="loading" @retry="load" /></template>
     <template #filters><ElFormItem><ElSelect v-model="filters.isCompleted" placeholder="完成状态" clearable><ElOption label="未完成" :value="false" /><ElOption label="已完成" :value="true" /></ElSelect></ElFormItem></template>
-    <ElTable @sort-change="onTimeSort" :data="localRows" row-key="key" v-loading="loading" :empty-text="`暂无${title}`" highlight-current-row
+    <ResizableTable :width-key="`planning.plans.${kind}`" @sort-change="onTimeSort" :data="localRows" row-key="key" v-loading="loading" :empty-text="`暂无${title}`" highlight-current-row
       :expand-row-keys="focused ? [`plan:${focused.planId}`] : undefined"
       :current-row-key="focused ? `product:${focused.planId}:${focused.productId}` : undefined">
-      <ElTableColumn label="计划号" width="180"><template #default="{ row }"><span v-if="!row.product" class="plan-number">{{ row.plan.plan_no }}<ElTag :type="row.plan.status === 'completed' ? 'success' : row.plan.status === 'cancelled' ? 'info' : row.plan.status === 'confirmed' ? 'primary' : 'warning'">{{ statusLabels[row.plan.status as PlanStatus] }}</ElTag></span></template></ElTableColumn>
-      <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
-        <template #default="{ row: materialRow }">
-          <template v-if="field.key === 'name'">{{ materialIdentity(planProductIdentity(materialRow)).name }}<ElTag v-if="materialRow.product?.freeze_note" size="small" type="warning" class="product-freeze">已冻结</ElTag></template>
-          <template v-else>{{ materialIdentity(planProductIdentity(materialRow))[field.key] }}</template>
+      <ElTableColumn label="计划号" width="180">
+        <template #default="{ row }">
+          <span v-if="!row.product" class="plan-number">
+            <span>{{ row.plan.plan_no }}</span>
+            <ElTag :type="row.plan.status === 'completed' ? 'success' : row.plan.status === 'cancelled' ? 'info' : row.plan.status === 'confirmed' ? 'primary' : 'warning'">{{ statusLabels[row.plan.status as PlanStatus] }}</ElTag>
+          </span>
+          <ElButton v-else-if="kind === 'order' && row.plan.customer_order_id && row.plan.order_no"
+            link type="primary" @click="emit('showOrder', row.plan.customer_order_id)">{{ row.plan.order_no }}</ElButton>
         </template>
       </ElTableColumn>
-      <ElTableColumn v-if="kind === 'order'" label="订单号" width="160"><template #default="{ row }"><ElButton v-if="!row.product && row.plan.customer_order_id" link type="primary" @click="emit('showOrder', row.plan.customer_order_id)">{{ row.plan.order_no }}</ElButton></template></ElTableColumn>
-      <ElTableColumn v-if="kind === 'stock'" label="备料类型" width="120"><template #default="{ row }">{{ row.product ? '' : row.plan.preparation_type === 'parts' ? '生产配件' : '生产成品' }}</template></ElTableColumn>
-      <ElTableColumn v-if="kind === 'stock'" label="备料明细" min-width="240"><template #default="{ row }">
-        <div v-for="part in row.product?.preparation_parts || []" :key="part.part_node_id" class="preparation-detail">
-          <strong>{{ part.part_no }} · {{ row.product.product_name }}-{{ part.part_name }} · {{ row.product.version_value }} · 目标 {{ part.plan_quantity }} / 完成 {{ part.completed_quantity }}</strong>
-          <span>{{ part.first_department_name }} → {{ part.first_department_code === 'qc' ? '' : 'QC → ' }}半成品仓</span>
-        </div>
-      </template></ElTableColumn>
-      <ElTableColumn label="完成数/计划数" width="154" align="right"><template #default="{ row }">{{ row.product ? `${row.product.completed_quantity} / ${row.product.plan_quantity}` : '' }}<span v-if="row.product && row.plan.preparation_type === 'parts'">（配件合计）</span></template></ElTableColumn>
+      <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
+        <template #default="{ row: materialRow }">
+          {{ rowIdentity(materialRow)[field.key] }}
+          <ElTag v-if="field.key === 'name' && materialRow.product?.freeze_note" size="small" type="warning" class="product-freeze">已冻结</ElTag>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn label="完成数/计划数" width="154"><template #default="{ row }">{{ rowQuantity(row) }}</template></ElTableColumn>
       <ElTableColumn sortable prop="plan.order_date" v-if="kind === 'order'" label="下单日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.plan.order_date }}</template></ElTableColumn>
       <ElTableColumn sortable prop="plan.delivery_date" v-if="kind === 'order'" label="交货日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.plan.delivery_date }}</template></ElTableColumn>
       <ElTableColumn label="操作" width="220">
@@ -191,7 +219,7 @@ function planProductIdentity(row: PlanRow) { return row.product }
           </div>
         </template>
       </ElTableColumn>
-    </ElTable>
+    </ResizableTable>
     <ElPagination v-model:current-page="page" :page-size="50" :total="localRows.length" layout="prev, pager, next, total"  />
   </DataTableCard>
   <ElDialog :model-value="!!editing" :title="`编辑${title}`" width="min(640px, 94vw)" align-center destroy-on-close
@@ -202,10 +230,11 @@ function planProductIdentity(row: PlanRow) { return row.product }
 </template>
 
 <style scoped>
-.plan-number, .row-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.plan-number, .row-actions { display: inline-flex; align-items: center; gap: 8px; }
+.plan-number { max-width: 100%; }
+.plan-number > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.plan-number :deep(.el-tag) { flex-shrink: 0; }
+.row-actions { flex-wrap: wrap; justify-content: center; }
 .row-actions :deep(.el-button) { margin: 0; }
 .product-freeze { margin-left: 8px; }
-.preparation-detail { display: grid; gap: 3px; margin: 6px 0; }
-.preparation-detail strong { font-size: 13px; }
-.preparation-detail span { color: var(--erp-text-secondary); font-size: 12px; }
 </style>

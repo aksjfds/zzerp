@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
 const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
@@ -35,7 +36,7 @@ onMounted(() => { void load(); timer = setInterval(onVisibility, 30000); documen
     <DataTableCard>
       <template #title>{{ props.warehouse ? '销售出库待办' : '转仓待办' }}<span class="todo-count">{{ total }}</span></template>
       <template #actions><ElButton :loading="loading" @click="refresh">刷新</ElButton></template>
-      <ElTable @sort-change="onTimeSort" :data="rows" row-key="id" v-loading="loading" empty-text="暂无待办">
+      <ResizableTable :width-key="`planning.todos.${warehouse ? 'sales' : 'transfer'}`" @sort-change="onTimeSort" :data="rows" row-key="id" v-loading="loading" empty-text="暂无待办">
         <ElTableColumn prop="plan_no" :label="warehouse ? '订单号' : '计划号'" min-width="150" /><ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
           {{ materialIdentity(materialRow)[field.key] }}
@@ -43,10 +44,10 @@ onMounted(() => { void load(); timer = setInterval(onVisibility, 30000); documen
       </ElTableColumn><ElTableColumn prop="quantity" label="待处理物料" min-width="190" />
         <ElTableColumn prop="note" label="事项" min-width="220"><template #default="{ row }"><span class="todo-note">{{ row.note }}</span></template></ElTableColumn><ElTableColumn sortable prop="created_at" label="时间" width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.created_at) }}</template></ElTableColumn>
         <ElTableColumn label="操作" width="150"><template #default="{ row }"><ElButton link type="primary" @click="emit('navigate', row.tab)">去处理</ElButton><ElButton v-if="row.ticket_no" link @click="trace = row.ticket_no">单据</ElButton></template></ElTableColumn>
-      </ElTable>
+      </ResizableTable>
       <ElPagination v-model:current-page="page" :total="rows.length" :page-size="50" layout="prev, pager, next, total"  />
     </DataTableCard>
   </section>
   <HandoffTraceDialog v-if="trace" :number="trace" @close="trace = undefined" />
 </template>
-<style scoped>.department-todos { display: grid; grid-template-columns: minmax(0,1fr); gap: 24px; min-width: 0; margin-bottom: 24px; }.todo-count { margin-left: 10px; color: var(--erp-primary); font-size: 16px; }.todo-note { white-space: pre-line; }</style>
+<style scoped>.department-todos { display: grid; grid-template-columns: minmax(0,1fr); gap: 24px; min-width: 0; margin-bottom: 24px; }.todo-count { margin-left: 10px; color: var(--erp-primary); font-size: 16px; }.todo-note { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; }</style>

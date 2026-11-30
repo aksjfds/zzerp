@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
@@ -85,7 +86,7 @@ const localWorkers = localComputed(() => localFilter(rows.value, name.value, ['w
       </template>
 
 
-      <ElTable @sort-change="onTimeSort" :data="localRows" v-loading="detailLoading" row-key="id">
+      <ResizableTable width-key="qc.worker-workload" @sort-change="onTimeSort" :data="localRows" v-loading="detailLoading" row-key="id">
         <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
           {{ materialIdentity(materialRow)[field.key] }}
@@ -93,11 +94,11 @@ const localWorkers = localComputed(() => localFilter(rows.value, name.value, ['w
       </ElTableColumn>
 
         <ElTableColumn prop="plan_no" label="计划号" width="160" />
-        <ElTableColumn prop="quantity" label="派工数" width="95" align="right" />
+        <ElTableColumn prop="quantity" label="派工数" width="95" />
         <ElTableColumn label="合格/报废/返修/遗失" width="154"><template #default="{ row }"><template v-if="row.inspected_at"><b class="good">{{ row.good_quantity }}</b> / <b class="danger">{{ row.scrap_quantity }}</b> / <b class="pending">{{ row.rework_quantity }}</b> / <b class="danger">{{ row.lost_quantity }}</b></template><ElTag v-else type="warning">待质检</ElTag></template></ElTableColumn>
         <ElTableColumn sortable prop="created_at" label="派工时间" width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.created_at) }}</template></ElTableColumn>
         <ElTableColumn sortable prop="inspected_at" label="质检时间" width="160"><template #default="{ row }">{{ row.inspected_at ? formatBusinessDateTime(row.inspected_at) : '—' }}</template></ElTableColumn>
-      </ElTable>
+      </ResizableTable>
       <ElPagination v-model:current-page="detailPage" :page-size="20" :total="localRows.length" layout="prev, pager, next, total"  />
 
 </DataTableCard>

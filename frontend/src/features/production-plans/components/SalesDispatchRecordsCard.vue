@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
@@ -55,19 +56,19 @@ onBeforeUnmount(() => { active = false; revision++ })
   <DataTableCard class="sales-dispatch-records" v-model:search="keyword" search-placeholder="订单号 / 产品名称 / 厂编">
     <template #title>销售出库记录</template>
     <template #actions><ElButton :loading="loading" @click="load">刷新</ElButton></template>
-    <ElTable :data="visibleRows" row-key="id" v-loading="loading" empty-text="暂无销售出库记录" @sort-change="sort = $event">
+    <ResizableTable width-key="sales.dispatch-records" :data="visibleRows" row-key="id" v-loading="loading" empty-text="暂无销售出库记录" @sort-change="sort = $event">
       <ElTableColumn prop="ticket_no" label="单号" width="170" show-overflow-tooltip />
       <ElTableColumn prop="order_no" label="订单号" min-width="150" show-overflow-tooltip />
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row }">{{ materialIdentity(row)[field.key] }}</template>
       </ElTableColumn>
-      <ElTableColumn prop="quantity" label="数量" width="100" align="right" />
+      <ElTableColumn prop="quantity" label="数量" width="100" />
       <ElTableColumn label="状态" width="100"><template #default="{ row }"><ElTag :type="statuses[row.status as SalesDispatchRecord['status']].type">{{ statuses[row.status as SalesDispatchRecord['status']].label }}</ElTag></template></ElTableColumn>
       <ElTableColumn prop="created_at" label="申请时间" width="160" sortable="custom"><template #default="{ row }">{{ formatBusinessDateTime(row.created_at) }}</template></ElTableColumn>
       <ElTableColumn prop="issued_at" label="出库时间" width="160" sortable="custom"><template #default="{ row }">{{ row.status === 'received' && row.issued_at ? formatBusinessDateTime(row.issued_at) : '—' }}</template></ElTableColumn>
       <ElTableColumn prop="note" label="备注" min-width="150" show-overflow-tooltip />
       <ElTableColumn label="操作" width="100"><template #default="{ row }"><ElButton link type="primary" @click="trace = row.ticket_no">查看单据</ElButton></template></ElTableColumn>
-    </ElTable>
+    </ResizableTable>
     <ElPagination v-model:current-page="page" :page-size="50" :total="filteredRows.length" layout="prev, pager, next, total" />
   </DataTableCard>
   <HandoffTraceDialog v-if="trace" :number="trace" @close="trace = undefined" />

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
@@ -135,7 +136,7 @@ function workOrderIdentity(row: WorkOrderRow) {
 <template #filters><ElFormItem v-if="!departmentCode" ><ElSelect aria-label="部门" v-model="filters.department_code" clearable placeholder="部门" :loading="departmentLoading" :disabled="departmentLoading || !!departmentError" ><ElOption v-for="department in departments" :key="department.code" :label="department.name" :value="department.code" /></ElSelect></ElFormItem></template>
 
     <LoadErrorAlert v-if="error" :message="error" :loading="loading" @retry="load" />
-    <ElTable @sort-change="handleSortChange" v-table-column-widths="'planning.department-work-orders'" v-loading="loading" :data="localRows" row-key="row_key" default-expand-all stripe table-layout="auto" empty-text="暂无部门生产安排">
+    <ResizableTable width-key="planning.department-work-orders" @sort-change="handleSortChange" v-loading="loading" :data="localRows" row-key="row_key" default-expand-all stripe empty-text="暂无部门生产安排">
       <ElTableColumn class-name="data-reference" prop="plan_no" label="计划号" width="160">
         <template #default="{ row }"><span>{{ row.component || row.assignment ? '' : row.plan_no }}</span></template>
       </ElTableColumn>
@@ -146,7 +147,7 @@ function workOrderIdentity(row: WorkOrderRow) {
         </template>
       </ElTableColumn>
 
-      <ElTableColumn label="已出料/计划数" prop="issue_completion" sortable :sort-method="compareIssueCompletion" width="180" align="right">
+      <ElTableColumn label="已出料/计划数" prop="issue_completion" sortable :sort-method="compareIssueCompletion" width="180">
         <template #default="{ row }">
           <ElTooltip placement="top" effect="light">
             <template #content>
@@ -178,7 +179,7 @@ function workOrderIdentity(row: WorkOrderRow) {
         <ElButton v-if="!readonlyOperations && !hideIssue && !row.component && canOperate(row) && row.can_issue" link type="primary" :disabled="!['confirmed', 'completed'].includes(row.plan_status) || (row.assignment && BigInt(row.assignment.remaining_quantity) <= 0n)" @click="openMovement(row, 'issue', undefined, row.assignment)">出料</ElButton>
         <ElButton link type="primary" @click="openMovement(row, undefined, row.component, row.assignment)">{{ readonlyOperations ? '流水' : row.component ? '到料流水' : '流水' }}</ElButton>
       </template></ElTableColumn>
-    </ElTable>
+    </ResizableTable>
     <ElPagination v-model:current-page="page" class="pagination" layout="prev, pager, next, total" :total="localRows.length" :page-size="50"  />
     <GrindingAssignmentDialog v-if="assigning" :order="assigning" @close="assigning = undefined" @saved="assignmentSaved" />
     <ElDialog v-if="ledgerOrder" :model-value="true" title="工单流水" width="min(1100px, 96vw)" align-center @close="ledgerOrder = undefined">

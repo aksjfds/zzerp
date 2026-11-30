@@ -3,7 +3,7 @@ import { nextTick, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
 import PageHeader from '@/shared/layout/PageHeader.vue'
-import { DepartmentTodoPanel, DepartmentLedgerPanel, HandoffTicketsPanel, PurchasingPanel, WarehousePanel, queryDepartmentLedger } from '@/features/production-plans'
+import { DepartmentTodoPanel, DepartmentLedgerPanel, DepartmentMaterialsPanel, HandoffTicketsPanel, PurchasingPanel, WarehousePanel, queryDepartmentLedger } from '@/features/production-plans'
 
 const todos = ref<InstanceType<typeof DepartmentTodoPanel>>()
 async function navigateTodo(name: string) { warehouseTab.value = name; await nextTick(); warehouseTabChanged(name) }
@@ -14,6 +14,7 @@ const auth = useAuthStore()
 const warehousePanel = ref<InstanceType<typeof WarehousePanel>>()
 const warehouseTickets = ref<InstanceType<typeof HandoffTicketsPanel>>()
 const purchasingPanel = ref<InstanceType<typeof PurchasingPanel>>()
+const purchaseMaterials = ref<InstanceType<typeof DepartmentMaterialsPanel>>()
 const warehouseLedger = ref<InstanceType<typeof DepartmentLedgerPanel>>()
 const warehouseTab = ref('handoffs')
 const operationRevision = ref(0)
@@ -21,7 +22,10 @@ function warehouseTabChanged(name: string | number) {
   todos.value?.refresh()
   if (name === 'handoffs') { void warehouseTickets.value?.refresh(); }
   else if (name === 'stock') void warehousePanel.value?.refresh()
-  else if (name === 'purchasing') void purchasingPanel.value?.refresh()
+  else if (name === 'purchasing') {
+    void purchasingPanel.value?.refresh()
+    void purchaseMaterials.value?.refresh()
+  }
   else if (name === 'ledger') void warehouseLedger.value?.refresh()
 }
 </script>
@@ -33,17 +37,21 @@ function warehouseTabChanged(name: string | number) {
       <ElTabs v-model="warehouseTab" class="workspace-tabs warehouse-tabs" @tab-change="warehouseTabChanged">
         <ElTabPane label="物料交接" name="handoffs" lazy>
           <div class="warehouse-tab-content">
-            <HandoffTicketsPanel ref="warehouseTickets" :key="`warehouse-tickets:${code}:${operationRevision}`" :department-code="code" @changed="warehousePanel?.refresh(); warehouseLedger?.refresh(); todos?.refresh()" />
+            <HandoffTicketsPanel ref="warehouseTickets" :key="`warehouse-tickets:${code}:${operationRevision}`" :department-code="code" @changed="warehousePanel?.refresh(); purchaseMaterials?.refresh(); warehouseLedger?.refresh(); todos?.refresh()" />
           </div>
         </ElTabPane>
         <ElTabPane label="待办处理" name="todos">
           <DepartmentTodoPanel ref="todos" warehouse @navigate="navigateTodo" @changed="warehousePanel?.refresh(); warehouseTickets?.refresh()" />
         </ElTabPane>
         <ElTabPane label="库存" name="stock" lazy>
-          <WarehousePanel ref="warehousePanel" :key="`${code}:${operationRevision}`" :can-dispatch="auth.user?.department_code === code && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)" @dispatched="warehouseLedger?.refresh(); todos?.refresh()" />
+          <WarehousePanel ref="warehousePanel" :key="`${code}:${operationRevision}`" :can-dispatch="auth.user?.department_code === code && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)" @dispatched="purchaseMaterials?.refresh(); warehouseLedger?.refresh(); todos?.refresh()" />
         </ElTabPane>
         <ElTabPane label="采购" name="purchasing" lazy>
-          <PurchasingPanel ref="purchasingPanel" :key="`purchase:${code}:${operationRevision}`" @changed="warehousePanel?.refresh(); warehouseLedger?.refresh(); todos?.refresh()" />
+          <div class="warehouse-tab-content">
+            <PurchasingPanel ref="purchasingPanel" :key="`purchase:${code}:${operationRevision}`" @changed="purchaseMaterials?.refresh(); warehousePanel?.refresh(); warehouseLedger?.refresh(); todos?.refresh()" />
+            <DepartmentMaterialsPanel ref="purchaseMaterials" :key="`purchase-materials:${operationRevision}`" department-code="purchase"
+              @changed="warehouseTickets?.refresh(); warehousePanel?.refresh(); todos?.refresh()" />
+          </div>
         </ElTabPane>
         <ElTabPane label="部门流水" name="ledger" lazy>
           <div class="warehouse-tab-content">

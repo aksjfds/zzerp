@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
@@ -97,7 +98,7 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
     </template>
 
 
-    <ElTable @sort-change="onTimeSort" v-loading="loading" :data="localRows" :row-key="rowKey" empty-text="暂无部门流水">
+    <ResizableTable :width-key="`planning.ledger.${workOrderId ? 'work-order' : 'department'}`" @sort-change="onTimeSort" v-loading="loading" :data="localRows" :row-key="rowKey" empty-text="暂无部门流水">
       <ElTableColumn label="类型" width="120">
         <template #default="{ row }"><span>{{ row.label }}</span><ElTag v-if="row.revoked_at" class="revoked-tag" type="info" size="small">已撤回</ElTag></template>
       </ElTableColumn>
@@ -111,7 +112,7 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
       </ElTableColumn>
 
       <ElTableColumn class-name="data-reference" label="订单号 / 计划号" min-width="160"><template #default="{ row }">{{ row.order_no || row.plan_no }}</template></ElTableColumn>
-      <ElTableColumn class-name="data-metric" prop="quantity" label="数量" width="90" align="right" />
+      <ElTableColumn class-name="data-metric" prop="quantity" label="数量" width="90" />
       <ElTableColumn prop="actor_username" label="操作人" width="120" />
       <ElTableColumn sortable class-name="data-secondary" prop="created_at" label="时间" width="160"  :formatter="formatTimeCell" />
       <ElTableColumn label="关联单号" width="180"><template #default="{ row }"><ElButton v-for="number in row.ticket_nos" :key="number" link type="primary" @click="traceNumber = number">{{ number }}</ElButton></template></ElTableColumn>
@@ -120,7 +121,7 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
         <span v-if="canOperate" :title="row.revoke_blocker || ''"><ElButton link type="danger" :disabled="saving || !row.can_revoke" @click="openRevoke(row)">撤回</ElButton></span>
       </template></ElTableColumn>
       <ElTableColumn class-name="data-secondary" label="备注" min-width="240"><template #default="{ row }">{{ row.note }}<div v-if="row.revoked_at" class="revocation-meta"><strong>撤回：{{ row.revoke_reason }}</strong><div>{{ row.revoked_by }} · {{ formatBusinessDateTime(row.revoked_at) }}</div></div></template></ElTableColumn>
-    </ElTable>
+    </ResizableTable>
     <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
     <ProductionDocumentPrintDialog v-if="printRecord" :document="{ kind: 'issue', record: printRecord }" @close="printRecord = undefined" />
     <IssuedDocumentsDialog v-if="documentsVisible" :department-code="departmentCode" @close="documentsVisible = false" />

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { useCompactViewport } from '@/shared/layout/useCompactViewport'
 
@@ -95,7 +96,7 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
         >保存 BOM</ElButton>
       </div>
     </div>
-    <ElTable v-table-column-widths="'engineering.bom-editor'" :data="modelValue" table-layout="auto" :empty-text="readonly ? '当前版本暂无 BOM 明细' : '请新增至少一条 BOM 明细'">
+    <ResizableTable width-key="engineering.bom-editor" :data="modelValue" :empty-text="readonly ? '当前版本暂无 BOM 明细' : '请新增至少一条 BOM 明细'">
       <ElTableColumn type="index" label="#" width="54" />
       <ElTableColumn v-if="readonly" v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
@@ -132,7 +133,7 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
         </template>
       </ElTableColumn>
       <ElTableColumn v-if="!readonly" label="版本" width="90" show-overflow-tooltip><template #default>{{ versionValue || '—' }}</template></ElTableColumn>
-      <ElTableColumn label="用量" width="140" align="right">
+      <ElTableColumn label="用量" width="140">
         <template #default="{ row, $index }">
           <span v-if="readonly" class="readonly-value numeric">{{ row.pcs }}</span>
           <ElFormItem v-else :error="fieldError($index, 'pcs')">
@@ -169,7 +170,7 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
           </ElPopconfirm>
         </template>
       </ElTableColumn>
-    </ElTable>
+    </ResizableTable>
   </section>
 </template>
 

@@ -34,7 +34,7 @@ SNAPSHOT_FIELDS = (
 
 
 def prepare_snapshots(session, payload, plan=None):
-    if payload.preparation_type == 'parts':
+    if any(item.preparation_parts for item in payload.items):
         validate_departments(session, {'qc', 'warehouse'})
     order_versions = {}
     source_customer_id = None

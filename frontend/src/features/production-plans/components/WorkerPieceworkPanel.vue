@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
@@ -41,7 +42,7 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['wo
     <div v-loading="loading"><ElEmpty v-if="!loading && !rows.length" description="暂无计件单" />
       <ElCollapse class="worker-records"><ElCollapseItem class="card-motion" v-for="worker in localRows" :key="worker.worker_id" :name="worker.worker_id">
         <template #title><div class="worker-summary"><strong>{{ worker.worker_name }}</strong><span>计件 <b>{{ worker.quantity }}</b></span><span>合格 <b class="good">{{ worker.good_quantity }}</b></span><span>不良 <b class="scrap">{{ worker.defective_quantity }}</b></span><span>报废 <b class="scrap">{{ worker.scrap_quantity }}</b></span><span>遗失 <b class="scrap">{{ worker.lost_quantity }}</b></span><span>未结 <b class="pending">{{ worker.unsettled_quantity }}</b></span></div></template>
-        <ElTable :data="worker.tickets" row-key="id">
+        <ResizableTable width-key="grinding.worker-tickets" :data="worker.tickets" row-key="id">
           <ElTableColumn prop="ticket_no" label="计件单" width="180" />
           <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
@@ -50,14 +51,14 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['wo
       </ElTableColumn>
 
           <ElTableColumn prop="piecework_process" label="工艺" width="120" />
-          <ElTableColumn class-name="quantity-cell" prop="quantity" label="计件数" width="100" align="right" />
-          <ElTableColumn class-name="good-cell" prop="good_quantity" label="统计合格" width="100" align="right" />
-          <ElTableColumn class-name="scrap-cell" prop="defective_quantity" label="不良" width="100" align="right" />
-          <ElTableColumn class-name="scrap-cell" prop="scrap_quantity" label="统计报废" width="100" align="right" />
-          <ElTableColumn class-name="scrap-cell" prop="lost_quantity" label="遗失" width="100" align="right" />
+          <ElTableColumn class-name="quantity-cell" prop="quantity" label="计件数" width="100" />
+          <ElTableColumn class-name="good-cell" prop="good_quantity" label="统计合格" width="100" />
+          <ElTableColumn class-name="scrap-cell" prop="defective_quantity" label="不良" width="100" />
+          <ElTableColumn class-name="scrap-cell" prop="scrap_quantity" label="统计报废" width="100" />
+          <ElTableColumn class-name="scrap-cell" prop="lost_quantity" label="遗失" width="100" />
           <ElTableColumn label="统计口径" min-width="170"><template #default="{ row }">{{ !row.events.length ? '待质检' : row.first_only ? '按本人经手轮次' : '本人累计结果' }}</template></ElTableColumn>
           <ElTableColumn label="操作" width="110"><template #default="{ row }"><ElButton link type="primary" @click="selected = row">质检记录</ElButton></template></ElTableColumn>
-        </ElTable>
+        </ResizableTable>
       </ElCollapseItem></ElCollapse>
     </div>
     <ElPagination v-model:current-page="page" :page-size="20" :total="localRows.length" layout="prev, pager, next, total"  />
