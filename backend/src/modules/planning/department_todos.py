@@ -18,13 +18,13 @@ from modules.planning.persistence import (
     QcRepairCase,
     QcReworkEvent,
 )
-from modules.planning.sales_dispatch import serialize_sales_tickets
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
     material_labels,
     order_department_filter,
 )
+from modules.planning.sales_dispatch import serialize_sales_tickets
 from modules.planning.work_orders import serialize_work_orders
 
 FROZEN_TRANSFER_NOTE = '生产计划已冻结，\n请将物料转到仓库'
@@ -66,6 +66,7 @@ def department_todos(page, page_size, *, department_scope, table_filters=None):
             return [{'id': f"sales:{row['id']}", 'kind': 'sales', 'plan_no': row.get('order_no') or '',
                 'product': f"{row['factory_code']} · {row['product_name']}", 'material': '成品', 'version_value': row['version_value'], 'material_no': row['factory_code'],
                 'quantity': str(row['quantity']), 'note': row['note'], 'ticket_no': row['ticket_no'],
+                'handoff_id': row['id'], 'revision': row['revision'],
                 'created_at': row['created_at'], 'tab': 'handoffs'} for row in sorted(sales, key=lambda row: row['id'])], total
         pairs = session.execute(select(DepartmentWorkOrder, ProductionPlan).join(ProductionPlan,
             ProductionPlan.id == DepartmentWorkOrder.production_plan_id).join(ProductionPlanItem,

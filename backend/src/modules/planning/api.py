@@ -82,7 +82,7 @@ from modules.planning.quality_queries import (
 )
 from modules.planning.queries import (
     get_plan,
-    get_plan_product_snapshot,
+    get_plan_product_design,
     list_order_plan_links,
     list_plans,
 )
@@ -136,7 +136,7 @@ __all__ = [
     'export_production_report',
     'get_handoff_options',
     'get_plan',
-    'get_plan_product_snapshot',
+    'get_plan_product_design',
     'get_schedule_context',
     'inspect_material',
     'issue_qc_scrap_batch',

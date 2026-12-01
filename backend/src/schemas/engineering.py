@@ -30,6 +30,8 @@ class PartNodePayload(FlowNodeBase):
 class DepartmentNodePayload(FlowNodeBase):
     type: Literal["department"]
     department_code: str = Field(min_length=1, max_length=50)
+    operation_owner_id: str | None = Field(default=None, min_length=1, max_length=100)
+    requires_warehouse_receipt: Literal[True] | None = None
 
 
 FlowNodePayload = Annotated[PartNodePayload | DepartmentNodePayload, Field(discriminator="type")]
@@ -50,10 +52,19 @@ class FlowEdgePayload(ContractModel):
     z_index: int | None = None
 
 
-class ProcessFlowPayload(ContractModel):
+class ProcessFlowDrawing(ContractModel):
     schema_version: Literal[8] = 8
     nodes: list[FlowNodePayload] = Field(default_factory=list, max_length=500)
     edges: list[FlowEdgePayload] = Field(default_factory=list, max_length=2000)
+
+
+class AssemblyBomLabels(ContractModel):
+    assembly_no: str | None = Field(default=None, min_length=1, max_length=200)
+    assembly_name: str | None = Field(default=None, min_length=1, max_length=500)
+
+
+class ProcessFlowPayload(ProcessFlowDrawing):
+    assembly_bom_labels: dict[str, AssemblyBomLabels] | None = None
 
 
 class BomItemPayload(ContractModel):
@@ -81,6 +92,7 @@ class UpdateProductPayload(ProductDataFields):
     customer_id: int | None = Field(default=None, gt=0)
     customer_name: str = Field(min_length=1, max_length=200)
     expected_revision: int = Field(gt=0)
+    product_version: int | None = Field(default=None, gt=0)
 
 
 class ReplaceBomPayload(ContractModel):
@@ -92,7 +104,17 @@ class ReplaceBomPayload(ContractModel):
 class UpdateProcessFlowPayload(ContractModel):
     expected_revision: int = Field(gt=0)
     product_version: int = Field(gt=0)
-    process_flow: ProcessFlowPayload
+    process_flow: ProcessFlowDrawing
+
+
+class AssemblyBomLabelUpdate(AssemblyBomLabels):
+    node_id: str = Field(min_length=1, max_length=100)
+
+
+class UpdateAssemblyBomPayload(ContractModel):
+    expected_revision: int = Field(gt=0)
+    product_version: int = Field(gt=0)
+    items: list[AssemblyBomLabelUpdate] = Field(min_length=1, max_length=500)
 
 
 class BomItemResponse(ContractModel):
@@ -123,6 +145,20 @@ class ProductSummaryResponse(ProductResponseFields):
     updated_at: str
 
 
+class AssemblyBomComponentResponse(ContractModel):
+    part_no: str
+    part_name: str
+    pcs: int
+
+
+class AssemblyBomResponse(ContractModel):
+    node_id: str
+    department_name: str
+    assembly_no: str
+    assembly_name: str
+    components: list[AssemblyBomComponentResponse]
+
+
 class ProductDetailResponse(ProductResponseFields):
     id: int
     version: int
@@ -134,7 +170,8 @@ class ProductDetailResponse(ProductResponseFields):
     design_ready: bool
     design_ready_reason: str
     bom_items: list[BomItemResponse]
-    process_flow: ProcessFlowPayload
+    assembly_bom_items: list[AssemblyBomResponse]
+    process_flow: ProcessFlowDrawing
     process_flow_is_draft: bool
     created_at: str
     updated_at: str

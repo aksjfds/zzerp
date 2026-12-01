@@ -2,7 +2,7 @@ from domain.time import business_iso
 from schemas.engineering import ProcessFlowPayload
 
 from modules.engineering.persistence import Product, ProductBom
-from modules.engineering.routing import validate_nodes
+from modules.engineering.routing import assembly_generation_routes, validate_nodes
 
 
 def serialize_bom(item: ProductBom) -> dict:
@@ -16,6 +16,34 @@ def serialize_bom(item: ProductBom) -> dict:
         "remark": item.remark or "",
         "sort_order": item.sort_order,
     }
+
+
+def serialize_assembly_bom(flow: ProcessFlowPayload, bom_items: list[ProductBom], factory_code: str) -> list[dict]:
+    nodes = {node.id: node for node in flow.nodes}
+    bom = {item.id: item for item in bom_items}
+    labels = flow.assembly_bom_labels or {}
+    routes = assembly_generation_routes(flow)
+    occupied = {item.part_no for item in bom_items}
+    occupied.update(custom.assembly_no for node_id, custom in labels.items() if node_id in routes and custom.assembly_no)
+    assemblies = []
+    for suffix, (node_id, route) in enumerate(routes.items(), start=81):
+        department = nodes[node_id]
+        custom = labels.get(node_id)
+        parts = sorted((bom[nodes[node_id].bom_item_id] for node_id in route.part_node_ids), key=lambda part: part.part_no)
+        assembly_no = custom.assembly_no if custom else None
+        if not assembly_no:
+            while f'{factory_code}-{suffix}' in occupied:
+                suffix += 1
+            assembly_no = f'{factory_code}-{suffix}'
+            occupied.add(assembly_no)
+        assemblies.append({
+            'node_id': department.id,
+            'department_name': department.label,
+            'assembly_no': assembly_no,
+            'assembly_name': (custom.assembly_name if custom else None) or ('（' + '+'.join(part.part_name for part in parts) + '）装配体'),
+            'components': [{'part_no': part.part_no, 'part_name': part.part_name, 'pcs': part.pcs} for part in parts],
+        })
+    return assemblies
 
 
 def serialize_product_summary(
@@ -62,13 +90,11 @@ def serialize_product_detail(
     process_flow = next(
         (item for item in product.process_flows if item.product_version == version), None
     )
-    flow = validate_nodes(
-        session, product.id, version, ProcessFlowPayload.model_validate(
-            process_flow.draft_flow_json
-            if process_flow and process_flow.draft_flow_json is not None
-            else process_flow.flow_json if process_flow else empty_flow
-        ),
-    )
+    formal_data = process_flow.flow_json if process_flow else empty_flow
+    draft_data = process_flow.draft_flow_json if process_flow and version_editable else None
+    flow = validate_nodes(session, product.id, version, ProcessFlowPayload.model_validate(
+        draft_data if draft_data is not None else formal_data))
+    formal_flow = ProcessFlowPayload.model_validate(formal_data) if draft_data is not None else flow
     return {
         "id": product.id,
         "version": version,
@@ -85,10 +111,9 @@ def serialize_product_detail(
         "factory_code": product.factory_code,
         "customer_code": product.customer_code,
         "bom_items": [serialize_bom(item) for item in bom_items],
-        "process_flow": flow.model_dump(exclude_none=True),
-        "process_flow_is_draft": bool(
-            process_flow and process_flow.draft_flow_json is not None
-        ),
+        "assembly_bom_items": serialize_assembly_bom(formal_flow, bom_items, product.factory_code),
+        "process_flow": flow.model_dump(exclude_none=True, exclude={'assembly_bom_labels'}),
+        "process_flow_is_draft": draft_data is not None,
         "created_at": business_iso(product.created_at),
         "updated_at": business_iso(product.updated_at),
     }

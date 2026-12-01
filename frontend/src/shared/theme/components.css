@@ -53,6 +53,11 @@
   overflow: visible;
 }
 
+/* A standalone search bar can start at the top of a clipped tab pane. */
+:root .el-tabs__content:not(:has(.card-motion)):has(:where(.el-input__wrapper, .el-select__wrapper, .el-textarea__inner, .el-input-number)) {
+  padding-block-start: var(--erp-control-lift);
+}
+
 :root .el-table {
   max-width: 100%;
   --el-table-header-bg-color: var(--erp-surface-muted);
@@ -81,7 +86,18 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Keep the lifted input border inside the cell's ellipsis clip. */
+:root .el-table :is(th, td).el-table__cell > .cell:has(:where(.el-input__wrapper, .el-select__wrapper, .el-textarea__inner, .el-input-number)) {
+  padding-block: var(--erp-control-lift);
+}
 :root .el-table :is(th, td).el-table__cell { text-align: center; vertical-align: middle; }
+:root .el-table td.el-table__cell > .cell:has(> :where(.el-form-item, .el-input, .el-input-number, .el-select, .el-textarea, .el-autocomplete, .el-cascader, .el-date-editor)) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+:root .el-table td.el-table__cell > .cell > .el-form-item { width: 100%; min-width: 0; margin-block: 0; }
+:root .el-table td.el-table__cell > .cell > .el-form-item > .el-form-item__content { justify-content: center; }
 :root .el-table td.el-table__cell :is(.el-input__inner, .el-textarea__inner) { text-align: center; }
 :root .el-table .cell { line-height: 1.6; }
 /* Keep first/last row motion inside the existing table scroll viewport. */

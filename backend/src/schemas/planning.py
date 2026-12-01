@@ -411,7 +411,7 @@ class DepartmentLedgerMovement(DepartmentMovementResponse):
     department_name: str
 
 
-class SnapshotBomItemResponse(PlanningModel):
+class PlanBomItemResponse(PlanningModel):
     id: int
     part_name: str
     part_no: str
@@ -420,19 +420,19 @@ class SnapshotBomItemResponse(PlanningModel):
     sort_order: int
 
 
-class PlanProductSnapshotResponse(PlanningModel):
+class PlanProductDesignResponse(PlanningModel):
     product_id: int
     version: int
     version_value: str
     product_name: str
     factory_code: str
     customer_code: str
-    bom_items: list[SnapshotBomItemResponse]
+    bom_items: list[PlanBomItemResponse]
     process_flow: ProcessFlowPayload
 
 
-class PlanProductSnapshotEnvelope(PlanningModel):
-    data: PlanProductSnapshotResponse
+class PlanProductDesignEnvelope(PlanningModel):
+    data: PlanProductDesignResponse
 
 
 class ReportPlanChoice(PlanningModel):

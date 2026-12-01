@@ -4,13 +4,14 @@ import { ElMessageBox } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
 import type { useEngineeringProductsStore } from '../stores/engineeringProducts'
 import { queryProductVersions } from '../api/engineeringProducts'
-import type { EngineeringProduct, ProductVersionChoice } from '../domain/types'
+import type { EngineeringProduct, ProductEditSection, ProductVersionChoice } from '../domain/types'
 
 type Options = {
   applyProduct: (product: EngineeringProduct) => void
   editorReady: Ref<boolean>
-  markSaved: (sections: Array<'base' | 'bom' | 'flow'>) => void
+  markSaved: (sections: ProductEditSection[]) => void
   mode: ComputedRef<string>
+  editSection: ComputedRef<ProductEditSection | undefined>
   productId: ComputedRef<number | null>
   router: Router
   store: ReturnType<typeof useEngineeringProductsStore>
@@ -21,6 +22,7 @@ export function useProductVersionLoader(options: Options) {
   const {
     applyProduct,
     editorReady,
+    editSection,
     markSaved,
     mode,
     productId,
@@ -68,10 +70,11 @@ export function useProductVersionLoader(options: Options) {
       baseInfoEditable.value = product.base_info_editable
       versionEditable.value = product.version_editable
       editorReady.value = true
-      markSaved(['base', 'bom', 'flow'])
+      markSaved(['base', 'bom', 'assembly', 'flow'])
       await router.replace({
         query: {
           mode: mode.value,
+          section: editSection.value,
           ...(version ? { version: String(version) } : {}),
         },
       })

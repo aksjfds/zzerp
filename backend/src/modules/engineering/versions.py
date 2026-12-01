@@ -7,7 +7,11 @@ from domain.time import utc_now
 from schemas.engineering import ProcessFlowPayload
 from sqlalchemy.exc import IntegrityError
 
-from modules.engineering.command_support import command_result, product_versions
+from modules.engineering.command_support import (
+    VersionUsage,
+    command_result,
+    product_versions,
+)
 from modules.engineering.persistence import ProductVersion
 from modules.engineering.repository import EngineeringProductRepository
 from modules.engineering.routing import synchronize_routes, validate_nodes
@@ -20,6 +24,7 @@ def create_product_version(
     expected_revision: int,
     version_value: str,
     version: int | None = None,
+    *, version_usage: VersionUsage,
 ) -> dict:
     value = version_value.strip()
     if not value or len(value) > 100:
@@ -81,6 +86,6 @@ def create_product_version(
             synchronize_routes(session, product.id, ProcessFlowPayload.model_validate(copied_flow))
             product.revision += 1
             product.updated_at = utc_now()
-            return command_result(repository, product)
+            return command_result(repository, product, locked_versions=version_usage(session, product_id))
     except IntegrityError as exc:
         raise_integrity_error(exc)

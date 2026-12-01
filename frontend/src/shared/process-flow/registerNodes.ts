@@ -3,28 +3,33 @@ import LogicFlow, {
   PolylineEdgeModel,
   RectNode,
   RectNodeModel,
+  h,
 } from '@logicflow/core'
 import { readFlowColors } from '@/shared/theme/flowColors'
+import {
+  PROCESS_FLOW_FONT_FAMILY, PROCESS_FLOW_FONT_SIZE, PROCESS_FLOW_ICON_WIDTH, PROCESS_FLOW_LABEL_WEIGHT,
+  PROCESS_FLOW_NODE_ACTIVE, PROCESS_FLOW_NODE_BORDER, processDepartmentColors, processFlowDisplayLabel,
+  processFlowNodeAnchors, processFlowNodeSize, processNodeColors,
+} from './appearance'
 import { obstacleAwarePoints } from './routePolyline'
 
-function displayScale(properties: Record<string, unknown>) {
-  const value = Number(properties.__displayScale)
-  return Number.isFinite(value) && value > 0 ? value : 1
-}
-
-function fourMidpointAnchors(model: { id: string; x: number; y: number; width: number; height: number }) {
-  const { id, x, y, width, height } = model
-  return [
-    { id: `${id}_0`, name: 'top', x, y: y - height / 2 },
-    { id: `${id}_1`, name: 'right', x: x + width / 2, y },
-    { id: `${id}_2`, name: 'bottom', x, y: y + height / 2 },
-    { id: `${id}_3`, name: 'left', x: x - width / 2, y },
-  ]
+const nodeTextAttributes = {
+  fill: '#333', fontFamily: PROCESS_FLOW_FONT_FAMILY, fontSize: PROCESS_FLOW_FONT_SIZE,
+  textAnchor: 'middle', dominantBaseline: 'central',
 }
 
 export class ProcessPolylineEdgeModel extends PolylineEdgeModel {
+  getEdgeStyle() {
+    return {
+      ...super.getEdgeStyle(),
+      stroke: this.isHovered || this.isSelected ? '#33dd89' : '#000',
+      strokeWidth: 1,
+      strokeDasharray: 'none',
+    }
+  }
+
   updatePoints() {
-    this.pointsList = obstacleAwarePoints(
+    this.updatePath(obstacleAwarePoints(
       { ...this.startPoint },
       { ...this.endPoint },
       this.sourceAnchorId,
@@ -32,65 +37,87 @@ export class ProcessPolylineEdgeModel extends PolylineEdgeModel {
       this.sourceNodeId,
       this.targetNodeId,
       this.graphModel.nodes,
-    )
-    this.points = this.getPath(this.pointsList)
+    ))
+  }
+}
+
+class ProcessNodeView extends RectNode {
+  getShape() {
+    const { x, y, width, height, radius, properties, text } = this.props.model
+    const left = x - width / 2
+    const top = y - height / 2
+    const bottom = top + height
+    const divider = left + PROCESS_FLOW_ICON_WIDTH
+    const strip = `M ${divider} ${top} H ${left + radius} Q ${left} ${top} ${left} ${top + radius} V ${bottom - radius} Q ${left} ${bottom} ${left + radius} ${bottom} H ${divider} Z`
+    const number = typeof properties.routeNumber === 'number' ? String(properties.routeNumber) : ''
+    return h('g', null, [
+      super.getShape(),
+      h('g', { className: 'process-node-icon', pointerEvents: 'none', 'aria-hidden': 'true' }, [
+        h('path', { d: strip, fill: '#000', fillOpacity: 0.05 }),
+        h('line', { x1: divider, x2: divider, y1: top + 1, y2: bottom - 1, stroke: '#000', strokeOpacity: 0.1 }),
+        h('text', { ...nodeTextAttributes, x: left + PROCESS_FLOW_ICON_WIDTH / 2, y, fontWeight: 600 }, number),
+      ]),
+      h('g', { className: 'process-node-label', pointerEvents: 'none' },
+        h('text', { ...nodeTextAttributes, x: x + PROCESS_FLOW_ICON_WIDTH / 2, y, fontWeight: PROCESS_FLOW_LABEL_WEIGHT },
+          processFlowDisplayLabel(text.value, properties.partDisplayName, properties.departmentCode)),
+      ),
+    ])
+  }
+
+  getText() { return null }
+
+  getAnchorShape(anchor?: Parameters<RectNode['getAnchorShape']>[0]) {
+    if (!anchor) return null
+    return h('rect', { className: 'process-node-port', x: anchor.x - 5, y: anchor.y - 5, width: 10, height: 10, rx: 3 })
   }
 }
 
 export function registerProcessNodes(lf: LogicFlow) {
   const flowColors = readFlowColors()
   lf.setTheme({
-    nodeText: { ...lf.graphModel.theme.nodeText, color: flowColors.text },
     edgeText: { ...lf.graphModel.theme.edgeText, color: flowColors.text },
-    polyline: { stroke: flowColors.outline },
-    anchor: { fill: flowColors.surface, stroke: flowColors.primary },
-    outline: { stroke: flowColors.primary },
-    edgeOutline: { stroke: flowColors.primary },
+    arrow: { offset: 6, verticalLength: 3 },
+    outline: { stroke: 'transparent', hover: { stroke: 'transparent' } },
+    edgeOutline: { stroke: 'transparent' },
   })
 
-  class PartNodeModel extends RectNodeModel {
-    initNodeData(data: LogicFlow.NodeConfig) {
-      super.initNodeData(data)
-      this.targetRules.push({ message: '配件节点是路线起点，不能连接输入线', validate: () => false })
-    }
+  class ProcessNodeModel extends RectNodeModel {
+    get colors() { return processDepartmentColors(this.properties.departmentCode, this.text.value) }
 
     setAttributes() {
-      const scale = displayScale(this.properties)
-      this.width = 150 * scale
-      this.height = 56 * scale
-      this.radius = 8 * scale
+      const { partDisplayName, departmentCode } = this.properties
+      const label = processFlowDisplayLabel(this.text.value, partDisplayName, departmentCode)
+      const { width, height } = processFlowNodeSize(label)
+      this.width = width
+      this.height = height
+      this.radius = 5
     }
 
     getNodeStyle() {
       return {
-        ...super.getNodeStyle(),
-        fill: flowColors.primaryContainer,
-        stroke: flowColors.primary,
-        strokeWidth: 1,
+        ...super.getNodeStyle(), fill: this.colors.fill,
+        stroke: this.isSelected ? PROCESS_FLOW_NODE_ACTIVE : PROCESS_FLOW_NODE_BORDER,
+        strokeWidth: this.isSelected ? 2 : 1,
       }
     }
 
     getDefaultAnchor() {
-      return fourMidpointAnchors(this)
+      return processFlowNodeAnchors(this)
     }
   }
 
-  class DepartmentNodeModel extends RectNodeModel {
-    setAttributes() {
-      const scale = displayScale(this.properties)
-      this.width = 150 * scale
-      this.height = 56 * scale
-      this.radius = 12 * scale
+  class PartNodeModel extends ProcessNodeModel {
+    get colors() { return processNodeColors.part }
+
+    initNodeData(data: LogicFlow.NodeConfig) {
+      super.initNodeData(data)
+      this.targetRules.push({ message: '配件节点是路线起点，不能连接输入线', validate: () => false })
     }
-    getNodeStyle() {
-      return { ...super.getNodeStyle(), fill: flowColors.surface, stroke: flowColors.outline, strokeWidth: 1 }
-    }
-    getDefaultAnchor() { return fourMidpointAnchors(this) }
   }
 
   lf.batchRegister([
     { type: 'polyline', view: PolylineEdge, model: ProcessPolylineEdgeModel },
-    { type: 'part', view: RectNode, model: PartNodeModel },
-    { type: 'department', view: RectNode, model: DepartmentNodeModel },
+    { type: 'part', view: ProcessNodeView, model: PartNodeModel },
+    { type: 'department', view: ProcessNodeView, model: ProcessNodeModel },
   ])
 }

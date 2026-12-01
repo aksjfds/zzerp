@@ -12,6 +12,16 @@ export type BomItem = {
   sort_order?: number
 }
 
+export type AssemblyBomItem = {
+  node_id: string
+  department_name: string
+  assembly_no: string
+  assembly_name: string
+  components: Pick<BomItem, 'part_no' | 'part_name' | 'pcs'>[]
+}
+
+export type AssemblyBomLabelUpdate = Pick<AssemblyBomItem, 'node_id'> & Partial<Pick<AssemblyBomItem, 'assembly_no' | 'assembly_name'>>
+
 export type ProductFields = {
   customer_id: number | null
   customer_name: string
@@ -43,6 +53,7 @@ export type EngineeringProduct = ProductFields & {
   design_ready: boolean
   design_ready_reason: string
   bom_items: BomItem[]
+  assembly_bom_items: AssemblyBomItem[]
   process_flow: ProcessFlow
   process_flow_is_draft: boolean
   created_at: string
@@ -50,6 +61,7 @@ export type EngineeringProduct = ProductFields & {
 }
 
 export type ProductVersionChoice = { version: number; value: string }
+export type ProductEditSection = 'base' | 'bom' | 'assembly' | 'flow'
 
 export type CreateProductPayload = ProductFields & { version_value: string; bom_items: BomItem[] }
 
@@ -58,6 +70,7 @@ export type ProductForm = ProductFields & {
   version_value: string
   revision: number | null
   bom_items: BomItem[]
+  assembly_bom_items: AssemblyBomItem[]
   process_flow: ProcessFlow
   process_flow_is_draft: boolean
 }

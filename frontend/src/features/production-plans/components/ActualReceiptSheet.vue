@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { HandoffTicket } from '../api/plans'
-import ProductionDocumentSheet from './ProductionDocumentSheet.vue'
+import ProductionDocumentSheet from '@/shared/printing/ProductionDocumentSheet.vue'
 const props = defineProps<{ ticket: HandoffTicket & { issue_note?: string | null }; quantity: number | undefined; note: string; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:quantity': [value: number | undefined]; 'update:note': [value: string] }>()
 const issueNote = computed(() => props.ticket.issue_note ?? props.ticket.note)

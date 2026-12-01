@@ -16,10 +16,10 @@ from modules.planning.persistence import (
     QcReworkEvent,
     WarehouseLot,
 )
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
     material_context,
-    snapshot_context,
-    snapshot_items,
+    plan_items,
+    plan_material_context,
 )
 from modules.planning.warehouse_stock import lot_balances
 
@@ -59,8 +59,8 @@ class StockRouteMatcher:
         self.source_orders.update({order.id: order for order in self.session.scalars(select(DepartmentWorkOrder).where(
             DepartmentWorkOrder.id.in_(ids)))})
         keys = {(order.production_plan_id, order.product_id) for order in self.source_orders.values()}
-        for (plan_id, product_id), item in snapshot_items(self.session, keys).items():
-            self.source_contexts[('plan', plan_id, product_id)] = snapshot_context(item)
+        for (plan_id, product_id), item in plan_items(self.session, keys, with_design=True).items():
+            self.source_contexts[('plan', plan_id, product_id)] = plan_material_context(item)
 
     def source_context(self, lot):
         source = None
@@ -76,7 +76,7 @@ class StockRouteMatcher:
         if key not in self.source_contexts:
             if source:
                 item = self.session.get(ProductionPlanItem, (source.production_plan_id, lot.product_id))
-                context = snapshot_context(item) if item is not None else None
+                context = plan_material_context(item) if item is not None else None
             else:
                 values = read_product_route_values(self.session, lot.product_id, lot.version)
                 context = material_context(*values) if values is not None else None
@@ -95,11 +95,15 @@ class StockRouteMatcher:
                 return []
         context = self.contexts.get(lot.product_id)
         if context is None:
-            context = self.contexts[lot.product_id] = snapshot_context(item)
+            context = self.contexts[lot.product_id] = plan_material_context(item)
         source_context = self.source_context(lot)
         checkpoint = (lot.completed_material_node_id, lot.completed_department_node_id)
         if source_context is None or source_context['departments'].get(checkpoint[1]) != lot.completed_department_code:
             return []
+        receipt_order = self.source_orders.get(lot.warehouse_order_id)
+        if (lot.receipt_movement_id is not None and receipt_order is not None
+                and receipt_order.department_node_id in source_context['required_warehouse_nodes']):
+            checkpoint = (receipt_order.material_node_id, receipt_order.department_node_id)
         pairs = stock_route_pairs(source_context, context, checkpoint, lot.material_key,
             source_prefixes=self.prefixes(source_context), target_prefixes=self.prefixes(context))
         if not pairs:

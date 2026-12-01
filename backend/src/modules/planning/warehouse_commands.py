@@ -16,12 +16,12 @@ from modules.planning.persistence import (
     WarehouseLot,
     WarehousePick,
 )
+from modules.planning.plan_design import item_key
 from modules.planning.queries import load_plan
-from modules.planning.snapshots import item_key
-from modules.planning.warehouse_dispatch_queries import route_targets
+from modules.planning.warehouse_dispatch_queries import StockRouteMatcher
 from modules.planning.warehouse_stock import (
     allocate_lots,
-    lock_available_lots,
+    lock_handoff_stock,
 )
 from modules.planning.work_order_access import (
     load_scoped_order,
@@ -29,43 +29,38 @@ from modules.planning.work_order_access import (
 )
 
 
-def validate_dispatch_source(session, order, payload):
+def validate_dispatch_source(session, order, payload, *, selected_lots=None):
     source = session.get(DepartmentWorkOrder, payload.warehouse_order_id)
     context, _ = order_context(session, order)
-    lot = session.scalar(select_current(WarehouseLot).where(
-        WarehouseLot.id == payload.frozen_lot_id, WarehouseLot.product_id == order.product_id))
-    if lot is not None and source is not None and item_key(source) == item_key(order):
-        targets = route_targets(session, lot, order.production_plan_id)
-        if any(row['target_order_id'] == order.id and row['warehouse_order_id'] == source.id for row in targets):
+    lots = selected_lots if selected_lots is not None else list(session.scalars(select_current(WarehouseLot).where(
+        WarehouseLot.id == payload.frozen_lot_id, WarehouseLot.product_id == order.product_id)))
+    if lots and source is not None and item_key(source) == item_key(order):
+        matcher = StockRouteMatcher(session, order.production_plan_id)
+        matcher.prime_sources(lots)
+        if all(any(row['target_order_id'] == order.id and row['warehouse_order_id'] == source.id
+            for row in matcher.targets(lot, available=0)) for lot in lots):
             return source, context
     raise DomainError('warehouse_route_target', '库存与计划的物料或来源路线不匹配，仅允许来源本工序及直接下一工序收料', status_code=409)
 
 
-def dispatch_warehouse_in_session(session, order_id, payload: WarehouseDispatchCreate, *, department_scope, actor_user_id):
+def dispatch_warehouse_in_session(session, document, *, department_scope, actor_user_id):
     if not is_warehouse(department_scope):
         raise DomainError('warehouse_dispatch_operator', '仅仓库可以确认仓库出料', status_code=403)
+    payload = WarehouseDispatchCreate.model_validate(document.payload['command'])
+    order_id = document.target_work_order_id
     order = load_scoped_order(session, order_id, department_scope=None)
     plan = load_plan(session, order.production_plan_id, for_update=True)
     order = load_scoped_order(session, order_id, department_scope=None)
-    previous = session.scalar(select(WarehousePick).where(WarehousePick.request_id == payload.request_id))
-    if previous is not None:
-        require_effective(previous)
-        check_dispatch_retry(previous, order_id, payload, actor_user_id)
-        return {'id': previous.id}
     if plan.status != 'confirmed':
         raise DomainError('warehouse_plan_closed', '仅已确认计划允许接收仓库出料', status_code=409)
     require_product_unfrozen(session, order)
-    if payload.frozen_lot_id is None:
-        raise DomainError('warehouse_lot_required', '请选择出料库存', status_code=409)
-    source, context = validate_dispatch_source(session, order, payload)
+    lots = lock_handoff_stock(session, document)
+    source, context = validate_dispatch_source(session, order, payload, selected_lots=[lot for lot, _ in lots])
     if context['departments'][source.department_node_id] == 'purchase' and payload.quantity > plan_output_remaining(session, source, 'purchase', exclude_request_id=payload.request_id):
         raise DomainError('plan_output_exceeded', '外购工单累计出料不能超过计划数', status_code=409)
     key = material_stock_key(context, source.material_node_id)
     if (payload.product_id, payload.material_key) != (order.product_id, key):
         raise DomainError('warehouse_dispatch_material', '所选库存与目标工单物料不一致', status_code=403)
-    lots = lock_available_lots(session, order.product_id, key, frozen_lot_id=payload.frozen_lot_id, exclude_request_id=payload.request_id)
-    if sum(available for lot, available in lots) < payload.quantity:
-        raise DomainError('warehouse_stock_insufficient', '仓库库存不足，请刷新库存后重试', status_code=409)
     factor = finished_source_units(context, source.material_node_id) if context['departments'][order.department_node_id] == 'finished' else 1
     pick = WarehousePick(handoff_quantity=handoff_quantity(payload.quantity, factor), source_units_per_item=factor,
         frozen_lot_id=payload.frozen_lot_id,
@@ -77,12 +72,6 @@ def dispatch_warehouse_in_session(session, order_id, payload: WarehouseDispatchC
     allocate_lots(session, pick, lots)
     session.flush()
     return {'id': pick.id}
-
-
-def check_dispatch_retry(previous, order_id, payload, actor_user_id):
-    if (previous.target_order_id, previous.route_warehouse_order_id, previous.quantity, previous.note, previous.actor_user_id, previous.product_id, previous.material_key, previous.frozen_lot_id) != (
-        order_id, payload.warehouse_order_id, payload.quantity, payload.note, actor_user_id, payload.product_id, payload.material_key, payload.frozen_lot_id):
-        raise DomainError('warehouse_dispatch_request_conflict', '该提交标识已用于其他出料', status_code=409)
 
 
 def manual_stock_choices(keyword, product_id, *, department_scope, version=None):

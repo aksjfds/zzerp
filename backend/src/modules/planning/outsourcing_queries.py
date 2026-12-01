@@ -1,6 +1,7 @@
 """Read received batches with their external processing and return evidence."""
 
 from database import SessionLocal
+from domain.outsourcing import OUTSOURCE_PROCESS_BY_NODE_LABEL
 from domain.time import BUSINESS_TIMEZONE
 from query_filters import time_ordering
 from sqlalchemy import func, or_
@@ -15,8 +16,8 @@ from modules.planning.persistence import (
     OutsourceDispatch,
     OutsourceReturn,
 )
+from modules.planning.plan_design import order_department_filter
 from modules.planning.quality_queries import order_labels
-from modules.planning.snapshots import order_department_filter
 
 
 def event_row(row, users):
@@ -66,7 +67,7 @@ def serialize_receipts(session, receipts):
     if not receipts:
         return []
     by_receipt, _ = dispatch_details(session, receipt_ids={row.id for row in receipts})
-    labels = order_labels(session, {row.work_order_id for row in receipts})
+    labels = order_labels(session, {row.work_order_id for row in receipts}, include_route_node_label=True)
     materials = {row['id']: row for row in serialize_movements(session, receipts)}
     result = []
     for row in receipts:
@@ -74,6 +75,7 @@ def serialize_receipts(session, receipts):
         batches = by_receipt.get(row.id, [])
         result.append({'id': row.id, 'version_value': label['version_value'], 'plan_no': label['plan_no'], 'product': label['product'],
             'material': f"{material['material_no']} · {material['material_name']}", 'plan_status': label['plan_status'],
+            'required_process': OUTSOURCE_PROCESS_BY_NODE_LABEL.get(label['route_node_label']),
             'quantity': str(row.quantity), 'created_at': material['created_at'], 'dispatches': batches,
             'dispatched_quantity': str(sum(int(batch['quantity']) for batch in batches))})
     return result

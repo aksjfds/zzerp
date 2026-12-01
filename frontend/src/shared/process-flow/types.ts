@@ -10,7 +10,7 @@ type FlowNodeBase = FlowPoint & {
 }
 export type FlowNode = FlowNodeBase & (
   | { type: 'part'; bom_item_id: number }
-  | { type: 'department'; department_code: string }
+  | { type: 'department'; department_code: string; operation_owner_id?: string; requires_warehouse_receipt?: true }
 )
 export type FlowEdge = {
   id: string

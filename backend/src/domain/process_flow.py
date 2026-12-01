@@ -16,6 +16,8 @@ def validate_process_flow(flow):
             if node.bom_item_id in part_ids:
                 raise DomainViolation("duplicate_part_node", "同一配件只能有一个起点节点", "process_flow.nodes", node.id)
             part_ids.add(node.bom_item_id)
+        elif node.requires_warehouse_receipt and node.department_code != 'warehouse':
+            raise DomainViolation('invalid_warehouse_receipt', '仅仓库节点可以要求入库', 'process_flow.nodes', node.id)
     nodes = {node.id: node for node in flow.nodes}
     edge_ids = set()
     for edge in flow.edges:
@@ -26,7 +28,48 @@ def validate_process_flow(flow):
             raise DomainViolation("flow_endpoint_missing", "连线必须引用存在的节点", "process_flow.edges", edge.id)
         if nodes[edge.target_node_id].type == "part":
             raise DomainViolation("part_node_is_origin", "配件节点是路线起点，不能连接输入线", "process_flow.edges", edge.id)
+    validate_node_operations(nodes, flow.edges)
     return flow
+
+
+def validate_node_operations(nodes, edges):
+    groups = {}
+    for step in nodes.values():
+        if step.type != 'department' or step.operation_owner_id is None:
+            continue
+        owner_id = step.operation_owner_id
+        owner = nodes.get(owner_id)
+        if (owner is None or owner.type != 'department' or owner.operation_owner_id is not None
+                or owner.department_code in {'finished', step.department_code} or step.department_code not in {'qc', 'warehouse'}):
+            raise invalid_node_operations(owner_id)
+        groups.setdefault(owner_id, {})[step.id] = step.department_code
+    if not groups:
+        return
+
+    step_ids = {node_id for steps in groups.values() for node_id in steps}
+    incoming_counts = dict.fromkeys(step_ids, 0)
+    outgoing = {node_id: [] for node_id in groups.keys() | step_ids}
+    for edge in edges:
+        if edge.target_node_id in step_ids:
+            incoming_counts[edge.target_node_id] += 1
+        if edge.source_node_id in outgoing:
+            outgoing[edge.source_node_id].append(edge.target_node_id)
+
+    for owner_id, steps in groups.items():
+        if len(steps) != len(set(steps.values())) or any(incoming_counts[step] != 1 for step in steps):
+            raise invalid_node_operations(owner_id)
+        remaining = set(steps)
+        current = owner_id
+        while remaining:
+            next_ids = outgoing[current]
+            if len(next_ids) != 1 or next_ids[0] not in remaining:
+                raise invalid_node_operations(owner_id)
+            current = next_ids[0]
+            remaining.remove(current)
+
+
+def invalid_node_operations(owner_id):
+    return DomainViolation('invalid_node_operations', 'QC和入库必须按顺序接在所属部门之后，再连接下游', 'process_flow.nodes', owner_id)
 
 
 def reachable_department_pairs(flow) -> list[tuple[str, str]]:

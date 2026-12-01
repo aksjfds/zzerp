@@ -33,6 +33,7 @@ TABLE_OWNERS = {
     "warehouse_lot": "planning",
     "warehouse_pick": "planning",
     "warehouse_allocation": "planning",
+    "handoff_stock_allocation": "planning",
     "qc_inspection": "planning",
     "qc_repair_case": "planning",
     "qc_rework_event": "planning",

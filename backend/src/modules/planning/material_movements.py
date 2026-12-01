@@ -14,7 +14,6 @@ from modules.organization.read_api import (
     allows_receipts,
     allows_warehouse_receipts,
     department_names,
-    is_warehouse,
     requires_inspection,
 )
 from modules.planning.assignment_totals import load_assignment, remaining_quantity
@@ -45,17 +44,17 @@ from modules.planning.persistence import (
     ProductionPlanItem,
     WarehousePick,
 )
-from modules.planning.purchase_totals import purchase_received_totals
-from modules.planning.quality_stock import quality_stock_by_source
-from modules.planning.queries import load_plan
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
     material_number,
+    plan_items,
     route_key,
     route_references,
-    snapshot_items,
 )
+from modules.planning.purchase_totals import purchase_received_totals
+from modules.planning.quality_stock import quality_stock_by_source
+from modules.planning.queries import load_plan
 from modules.planning.warehouse_stock import (
     allocate_lots,
     create_scrap_lot,
@@ -138,10 +137,10 @@ def serialize_movements(session, movements) -> list[dict]:
     for order in orders.values():
         reference = references.get(route_key(order))
         if reference is None:
-            raise DomainError("department_work_order_route_missing", "流水关联工单的计划快照路线不存在", status_code=409)
+            raise DomainError("department_work_order_route_missing", "流水关联工单的计划执行路线不存在", status_code=409)
         order_departments[order.id] = departments[reference.department_code]
     contexts = handoff_contexts(session, {item_key(order) for order in orders.values()})
-    items = snapshot_items(session, {item_key(order) for order in orders.values()})
+    items = plan_items(session, {item_key(order) for order in orders.values()})
     assignments = {row.id: row for row in session.scalars(select(GrindingAssignment).where(
         GrindingAssignment.id.in_({row.assignment_id for row in movements if row.assignment_id is not None})))}
     result = []
@@ -257,7 +256,6 @@ def resolve_warehouse_receipt_input(session, order, payload, context, key):
         raise DomainError('warehouse_receipt_note', '到料数量小于仓库交接票数量，必须填写备注', path='note')
     source = session.get(DepartmentWorkOrder, pick.route_warehouse_order_id)
     if ((source.production_plan_id, source.product_id) != (order.production_plan_id, order.product_id)
-        or (pick.frozen_lot_id is None and not is_warehouse(context['departments'][source.department_node_id]))
         or (key != (source.material_node_id, source.department_node_id)
             and key not in context['routes'].successors.get((source.material_node_id, source.department_node_id), frozenset()))):
         raise DomainError('warehouse_receipt_route', '仓库交接票来源与此工单直接路线不匹配', status_code=409)
@@ -374,9 +372,9 @@ def record_movement_in_session(session, order_id, payload, *, department_scope, 
     context, key = order_context(session, order)
     logical_department = context['departments'][order.department_node_id]
     if logical_department in {'purchase', 'finished'} and department_scope != 'warehouse':
-        raise DomainError('purchase_operator_denied', '外购及成品入仓由仓库负责操作', status_code=403)
+        raise DomainError('purchase_operator_denied', '外购及成品入库由仓库负责操作', status_code=403)
     if payload.direction == 'issue' and logical_department == 'finished':
-        raise DomainError('finished_receipt_only', '成品入仓仅接收入库，不提供生产出料', status_code=403)
+        raise DomainError('finished_receipt_only', '成品入库节点只接收成品', status_code=403)
     if payload.direction == 'issue' and logical_department == 'purchase':
         raise DomainError('purchase_warehouse_issue_required', '采购库存请从仓库库存创建出料交接票', status_code=409)
     if payload.direction == 'issue' and not allows_manual_issue(logical_department):

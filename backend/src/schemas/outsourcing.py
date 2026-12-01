@@ -49,6 +49,7 @@ class OutsourceReceiptRow(PlanningModel):
     plan_status: str
     quantity: str
     dispatched_quantity: str
+    required_process: Literal['etching', 'plating'] | None
     created_at: str
     dispatches: list[OutsourceDispatchRow]
 

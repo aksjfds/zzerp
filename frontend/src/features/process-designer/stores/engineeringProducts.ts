@@ -9,10 +9,12 @@ import {
   queryProducts,
   replaceProductBom,
   saveProductProcessFlowDraft,
+  updateAssemblyBom,
   updateProductInfo,
   updateProductProcessFlow,
 } from '../api/engineeringProducts'
 import type {
+  AssemblyBomLabelUpdate,
   BomItem,
   EngineeringProduct,
   ProcessFlow,
@@ -78,9 +80,9 @@ export const useEngineeringProductsStore = defineStore('engineeringProducts', ()
     })
   }
 
-  async function saveProductInfo(productId: number, revision: number, fields: ProductFields) {
+  async function saveProductInfo(productId: number, revision: number, version: number, fields: ProductFields) {
     return withSaving(async () => {
-      const product = await updateProductInfo(productId, revision, fields)
+      const product = await updateProductInfo(productId, revision, version, fields)
       commitActive(product)
       return product
     })
@@ -112,6 +114,14 @@ export const useEngineeringProductsStore = defineStore('engineeringProducts', ()
         productVersion,
         flow,
       )
+      commitActive(product)
+      return product
+    })
+  }
+
+  async function saveAssemblyBom(productId: number, revision: number, version: number, items: AssemblyBomLabelUpdate[]) {
+    return withSaving(async () => {
+      const product = await updateAssemblyBom(productId, revision, version, items)
       commitActive(product)
       return product
     })
@@ -193,6 +203,7 @@ export const useEngineeringProductsStore = defineStore('engineeringProducts', ()
     productsError,
     products,
     productTotal,
+    saveAssemblyBom,
     saveProcessFlow,
     saveProcessFlowDraft,
     saveProductBom,

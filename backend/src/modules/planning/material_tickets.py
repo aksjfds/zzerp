@@ -25,7 +25,7 @@ from modules.planning.persistence import (
     WarehouseLot,
     WarehousePick,
 )
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
     material_labels,

@@ -48,7 +48,7 @@ def stock_route_pairs(source_context, target_context, checkpoint, material_key, 
             if ranks[target[1]] <= ranks[source[1]]:
                 continue
             code = departments[target[1]]
-            if code == 'warehouse':
+            if code == 'warehouse' and target[1] not in target_context['required_warehouse_nodes']:
                 pending.append(target)
             elif code != 'purchase':
                 result.append((source, target))

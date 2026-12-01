@@ -17,8 +17,8 @@ from modules.planning.persistence import (
     QcInspection,
     QcReceipt,
 )
+from modules.planning.plan_design import order_department_filter
 from modules.planning.qc_workflow import serialize_receipts
-from modules.planning.snapshots import order_department_filter
 from modules.planning.work_orders import serialize_work_orders
 
 

@@ -6,12 +6,12 @@ from sqlalchemy import select
 
 from modules.errors import DomainError
 from modules.planning.persistence import DepartmentWorkOrder
-from modules.planning.queries import load_plan
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
     item_key,
     order_department_filter,
-    snapshot_department_orders,
+    plan_department_orders,
 )
+from modules.planning.queries import load_plan
 from modules.planning.work_order_access import load_scoped_order
 
 
@@ -91,7 +91,7 @@ def following_orders(session, order):
         DepartmentWorkOrder.product_id == order.product_id,
         DepartmentWorkOrder.material_node_id == order.material_node_id,
         ~order_department_filter("warehouse"))))
-    ranks = snapshot_department_orders(session, {item_key(order)})[item_key(order)]
+    ranks = plan_department_orders(session, {item_key(order)})[item_key(order)]
     orders.sort(key=lambda target: (ranks[target.department_node_id], target.id))
     start = next(index for index, target in enumerate(orders) if target.id == order.id)
     return orders[start:]

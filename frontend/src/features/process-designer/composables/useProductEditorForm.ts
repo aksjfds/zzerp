@@ -1,9 +1,11 @@
 import { computed, reactive, ref } from 'vue'
 import {
   EMPTY_FLOW,
+  type AssemblyBomLabelUpdate,
   type BomItem,
   type EngineeringProduct,
   type ProductFields,
+  type ProductEditSection,
   type ProductForm,
 } from '../domain/types'
 
@@ -18,6 +20,7 @@ function emptyProductForm(): ProductForm {
     factory_code: '',
     customer_code: '',
     bom_items: [{ part_name: '', part_no: '', pcs: 1, remark: '' }],
+    assembly_bom_items: [],
     process_flow: EMPTY_FLOW(),
     process_flow_is_draft: false,
   }
@@ -28,6 +31,7 @@ export function useProductEditorForm() {
   const baseSnapshot = ref('')
   const bomSnapshot = ref('')
   const flowSnapshot = ref('')
+  const assemblySnapshot = ref(new Map<string, { assembly_no: string; assembly_name: string }>())
   const serializeBase = () => JSON.stringify({
     version_value: form.version_value,
     customer_id: form.customer_id,
@@ -39,13 +43,25 @@ export function useProductEditorForm() {
   const baseDirty = computed(() => baseSnapshot.value !== serializeBase())
   const bomDirty = computed(() => bomSnapshot.value !== JSON.stringify(form.bom_items))
   const flowDirty = computed(() => flowSnapshot.value !== JSON.stringify(form.process_flow))
-  const versionDirty = computed(() => bomDirty.value || flowDirty.value)
+  const assemblyUpdates = computed(() => form.assembly_bom_items.flatMap(item => {
+    const saved = assemblySnapshot.value.get(item.node_id)
+    const update: AssemblyBomLabelUpdate = { node_id: item.node_id }
+    const assemblyNo = item.assembly_no.trim()
+    const assemblyName = item.assembly_name.trim()
+    if (assemblyNo !== saved?.assembly_no) update.assembly_no = assemblyNo
+    if (assemblyName !== saved?.assembly_name) update.assembly_name = assemblyName
+    return update.assembly_no !== undefined || update.assembly_name !== undefined ? [update] : []
+  }))
+  const versionDirty = computed(() => bomDirty.value || flowDirty.value || assemblyUpdates.value.length > 0)
   const allDirty = computed(() => baseDirty.value || versionDirty.value)
 
-  function markSaved(sections: Array<'base' | 'bom' | 'flow'>) {
+  function markSaved(sections: ProductEditSection[]) {
     if (sections.includes('base')) baseSnapshot.value = serializeBase()
     if (sections.includes('bom')) bomSnapshot.value = JSON.stringify(form.bom_items)
     if (sections.includes('flow')) flowSnapshot.value = JSON.stringify(form.process_flow)
+    if (sections.includes('assembly')) {
+      assemblySnapshot.value = new Map(form.assembly_bom_items.map(({ node_id, assembly_no, assembly_name }) => [node_id, { assembly_no, assembly_name }]))
+    }
   }
 
   function normalizedFields(): ProductFields {
@@ -101,6 +117,7 @@ export function useProductEditorForm() {
       factory_code: product.factory_code,
       customer_code: product.customer_code,
       bom_items: product.bom_items.map((item) => ({ ...item })),
+      assembly_bom_items: product.assembly_bom_items,
       process_flow: product.process_flow,
       process_flow_is_draft: product.process_flow_is_draft,
     })
@@ -112,6 +129,7 @@ export function useProductEditorForm() {
 
   return {
     applyProduct,
+    assemblyUpdates,
     baseDirty,
     baseSnapshot,
     bomDirty,

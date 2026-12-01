@@ -4,7 +4,7 @@ export type PlanStatus = 'draft' | 'confirmed' | 'cancelled' | 'completed'
 export type PlanAction = 'confirm' | 'unconfirm' | 'complete' | 'reopen' | 'cancel'
 
 export type PreparationPart = { part_node_id: string; first_department_node_id: string; plan_quantity: number }
-export type PreparationPartSnapshot = PreparationPart & { completed_quantity: number; part_no: string; part_name: string; first_department_name: string; first_department_code: string }
+export type PreparationPartDetail = PreparationPart & { completed_quantity: number; part_no: string; part_name: string; first_department_name: string; first_department_code: string }
 
 export type ProductionPlanItemInput = {
   preparation_parts?: PreparationPart[]
@@ -27,7 +27,7 @@ export type ProductionPlan = Omit<ProductionPlanInput, 'items'> & {
   can_edit: boolean
   can_delete: boolean
   can_unconfirm: boolean
-  items: (Omit<ProductionPlanItemInput, 'preparation_parts'> & { preparation_parts: PreparationPartSnapshot[]; order_quantity: number | null; freeze_note: string | null; completed_quantity: string; product_name: string; factory_code: string; version: number; version_value: string; customer_code: string })[]
+  items: (Omit<ProductionPlanItemInput, 'preparation_parts'> & { preparation_parts: PreparationPartDetail[]; order_quantity: number | null; freeze_note: string | null; completed_quantity: string; product_name: string; factory_code: string; version: number; version_value: string; customer_code: string })[]
   id: number
   customer_name: string
   order_no: string | null
@@ -42,7 +42,7 @@ export type ProductionPlan = Omit<ProductionPlanInput, 'items'> & {
 }
 
 
-export type PlanProductSnapshot = {
+export type PlanProductDesign = {
   product_id: number
   version: number
   version_value: string

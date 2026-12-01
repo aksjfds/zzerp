@@ -7,7 +7,7 @@ from modules.planning.persistence import (
     ProductionPlan,
     ProductionPlanItem,
 )
-from modules.planning.snapshots import item_key, route_key, route_references
+from modules.planning.plan_design import item_key, route_key, route_references
 
 
 def requires_warehouse_cleanup(session, order):
@@ -32,7 +32,7 @@ def load_scoped_order(session, order_id: int, department_scope: str | None):
         raise DomainError("department_work_order_not_found", "部门工单不存在", status_code=404)
     route = route_references(session, route_keys={route_key(order)}).get(route_key(order))
     if route is None:
-        raise DomainError("department_work_order_route_missing", "工单的计划快照路线不存在", status_code=409)
+        raise DomainError("department_work_order_route_missing", "工单的计划执行路线不存在", status_code=409)
     if department_scope is not None and route.department_code != department_scope and operating_department(route.department_code) != department_scope:
         raise DomainError("department_access_denied", "只能操作和查看本部门工单", status_code=403)
     return order
@@ -44,5 +44,5 @@ def load_material_order(session, order_id, department_scope):
     order = load_scoped_order(session, order_id, None)
     route = route_references(session, route_keys={route_key(order)})[route_key(order)]
     if route.department_code not in {'warehouse', 'purchase', 'finished'}:
-        raise DomainError('department_access_denied', '仓库只能处理仓库、外购及成品入仓节点的物料', status_code=403)
+        raise DomainError('department_access_denied', '仓库只能处理仓库、外购及成品入库节点的物料', status_code=403)
     return order

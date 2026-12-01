@@ -80,11 +80,12 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
 
 <template>
   <section class="bom-editor">
-    <div class="section-heading">
+    <div class="section-heading" :class="{ 'is-editing': !readonly }">
       <div>
-        <h2>BOM 明细</h2>
+        <h2>配件BOM</h2>
 
       </div>
+      <slot v-if="readonly" name="view-actions" />
       <div v-if="!readonly" class="heading-actions">
         <ElButton plain :disabled="saving" @click="addRow">新增配件</ElButton>
         <ElButton
@@ -93,11 +94,11 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
           :disabled="!dirty"
           :loading="saving"
           @click="emit('save')"
-        >保存 BOM</ElButton>
+        >保存</ElButton>
+        <slot name="edit-actions" />
       </div>
     </div>
-    <ResizableTable width-key="engineering.bom-editor" :data="modelValue" :empty-text="readonly ? '当前版本暂无 BOM 明细' : '请新增至少一条 BOM 明细'">
-      <ElTableColumn type="index" label="#" width="54" />
+    <ResizableTable width-key="engineering.bom-editor" :data="modelValue" :empty-text="readonly ? '当前版本暂无配件' : '请新增至少一条配件'">
       <ElTableColumn v-if="readonly" v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
           {{ materialIdentity(bomIdentity(materialRow))[field.key] }}
@@ -121,14 +122,17 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
         <template #default="{ row, $index }">
           <span v-if="readonly" class="readonly-value">{{ row.part_name }}</span>
           <ElFormItem v-else class="part-name-field" :error="fieldError($index, 'part_name')">
-            <span v-if="productName" class="product-name-prefix" :title="productName">{{ productName }}-</span>
             <ElInput
               :model-value="row.part_name"
               :disabled="readonly"
               placeholder="例如：主体"
               :aria-label="`第 ${$index + 1} 行配件名称`"
               @update:model-value="update($index, 'part_name', $event)"
-            />
+            >
+              <template v-if="productName" #prefix>
+                <span class="product-name-prefix" :title="productName">{{ productName }}-</span>
+              </template>
+            </ElInput>
           </ElFormItem>
         </template>
       </ElTableColumn>
@@ -143,7 +147,6 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
               :min="1"
               :step="1"
               :precision="0"
-              controls-position="right"
               :aria-label="`第 ${$index + 1} 行用量`"
               @update:model-value="update($index, 'pcs', $event)"
             />
@@ -175,21 +178,21 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
 </template>
 
 <style scoped>
-.part-name-field :deep(.el-form-item__content) { flex-wrap: nowrap; gap: 4px; }
-.part-name-field :deep(.el-input) { min-width: 100px; flex: 1; }
-.product-name-prefix { max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.part-name-field :deep(.el-input__prefix) { max-width: 45%; }
+.part-name-field :deep(.el-input__prefix-inner) { min-width: 0; }
+.product-name-prefix { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 16px; }
 .heading-actions { display: flex; align-items: center; flex: none; gap: 8px; }
 .heading-actions :deep(.el-button + .el-button) { margin-left: 0; }
 h2 { margin: 0 0 5px; font-size: 20px; }
 p { margin: 0; color: var(--el-text-color-secondary); font-size: 14px; }
-.bom-editor :deep(.el-form-item) { margin-bottom: 16px; }
+.bom-editor :deep(.el-form-item:has(.el-form-item__error)) { padding-block: 20px; }
 .bom-editor :deep(.el-input-number) { width: 100%; }
 .readonly-value { color: var(--erp-text); overflow-wrap: anywhere; }
 .numeric { font-variant-numeric: tabular-nums; }
 @media (max-width: 600px) {
-  .section-heading { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .section-heading.is-editing { align-items: flex-start; flex-direction: column; gap: 10px; }
   .heading-actions { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .heading-actions :deep(.el-button) { width: 100%; margin: 0; }
 }

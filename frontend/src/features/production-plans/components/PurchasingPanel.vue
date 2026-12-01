@@ -177,7 +177,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
           </template>
           <ElFormItem :label="purchase ? '本次到料数量' : '采购数量'" required>
             <ElInputNumber v-model="quantity" :min="1" :max="purchase ? Number(purchase.remaining_quantity) : Number.MAX_SAFE_INTEGER"
-              :precision="0" controls-position="right" />
+              :precision="0" />
           </ElFormItem>
           <ElFormItem label="备注"><ElInput v-model="note" type="textarea" :rows="3" maxlength="1000" /></ElFormItem>
         </ElForm>

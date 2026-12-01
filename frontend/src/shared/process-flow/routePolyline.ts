@@ -16,6 +16,30 @@ type RouteState = {
 const EDGE_NODE_CLEARANCE = 20
 const BEND_COST = 1_000_000_000
 
+/** Move the first and last legs with their anchors when a node changes size. */
+export function rebasePolylineEndpoints(
+  points: FlowPoint[], start: FlowPoint, end: FlowPoint, sourceAnchorId?: string, targetAnchorId?: string,
+) {
+  if (points[0]?.x === start.x && points[0].y === start.y
+    && points[points.length - 1]?.x === end.x && points[points.length - 1]?.y === end.y) return points
+  const path = simplifyPoints(points)
+  const bends = path.slice(1, -1).map(point => ({ ...point }))
+  const firstBend = bends[0]
+  const lastBend = bends[bends.length - 1]
+  if (firstBend && lastBend) {
+    if (path[0]!.x === path[1]!.x) firstBend.x = start.x
+    else firstBend.y = start.y
+    if (path[path.length - 1]!.x === path[path.length - 2]!.x) lastBend.x = end.x
+    else lastBend.y = end.y
+  } else if (start.x !== end.x && start.y !== end.y) {
+    bends.push(path[0]?.x === path[1]?.x ? { x: start.x, y: end.y } : { x: end.x, y: start.y })
+  }
+  const adjusted = simplifyPoints([start, ...bends, end])
+  if (!validSourceStep(start, adjusted[1]!, sourceAnchorId)
+    || !validTargetStep(adjusted[adjusted.length - 2]!, end, targetAnchorId)) return undefined
+  return adjusted
+}
+
 function horizontalAnchor(anchorId: string | undefined, point: FlowPoint, node: FlowPoint) {
   if (anchorId?.endsWith('_1') || anchorId?.endsWith('_3')) return true
   if (anchorId?.endsWith('_0') || anchorId?.endsWith('_2')) return false

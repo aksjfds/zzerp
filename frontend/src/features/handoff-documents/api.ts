@@ -1,12 +1,17 @@
 import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import { service } from '@/api/request'
 
+export type SalesHandoffLine = {
+  product_id: number; factory_code: string; product_name: string; version_value: string
+  quantity: number; status: 'pending' | 'received' | 'cancelled'
+}
 export type TraceDocument = {
   id: number; ticket_no: string; status: string; kind: string; version_value?: string
   order_no?: string; plan_no: string; factory_code: string; product_name: string; material_no: string; material_name: string
   source_department: string; target_department: string; quantity: number; receipt_quantity: number | null
   issued_actor: string; issued_at: string | null; receipt_actor: string | null; receipt_at: string | null
   issue_note: string; receipt_note: string | null
+  created_at: string; note: string; sales_lines?: SalesHandoffLine[]
 }
 export async function queryShippedQuantities(ids: number[]) {
   if (!ids.length) return []

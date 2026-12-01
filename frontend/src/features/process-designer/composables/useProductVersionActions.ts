@@ -3,7 +3,7 @@ import type { Router } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
 import type { useEngineeringProductsStore } from '../stores/engineeringProducts'
-import type { ProductForm } from '../domain/types'
+import type { ProductEditSection, ProductForm } from '../domain/types'
 
 type Options = {
   form: ProductForm
@@ -31,14 +31,14 @@ export function useProductVersionActions(options: Options) {
   let active = true
   onScopeDispose(() => { active = false })
 
-  function replaceMode(mode: 'view' | 'edit') {
+  function replaceMode(mode: 'view' | 'edit', section?: ProductEditSection) {
     return router.replace({
-      query: { mode, ...(form.version ? { version: String(form.version) } : {}) },
+      query: { mode, section, version: form.version ? String(form.version) : undefined },
     })
   }
 
-  async function enterEditMode() {
-    await replaceMode('edit')
+  async function enterEditMode(section: ProductEditSection) {
+    await replaceMode('edit', section)
   }
 
   async function returnViewMode() {
@@ -71,7 +71,7 @@ export function useProductVersionActions(options: Options) {
     const revision = form.revision
     const source = selectedVersion.value
     try {
-      const { value } = await ElMessageBox.prompt('', '创建新版本', {
+      const { value } = await ElMessageBox.prompt('', '新增版本', {
         inputPlaceholder: '例如：V2、金色、亮银',
         confirmButtonText: '创建',
         cancelButtonText: '取消',

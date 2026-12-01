@@ -1,40 +1,11 @@
 import type LogicFlow from '@logicflow/core'
+import { rebasePolylineEndpoints } from './routePolyline'
 
-export const PROCESS_FLOW_FONT_SIZE_STORAGE_KEY = 'zzerp.processFlow.fontSize'
-export const PROCESS_FLOW_NODE_SCALE_STORAGE_KEY = 'zzerp.processFlow.nodeScale'
 export const PROCESS_FLOW_MIN_CANVAS_SCALE = 0.02
 
-export function storedProcessFlowNumber(
-  key: string,
-  fallback: number,
-  minimum: number,
-  maximum = Number.POSITIVE_INFINITY,
-) {
-  const stored = localStorage.getItem(key)
-  if (stored === null || stored.trim() === '') return fallback
-  const value = Number(stored)
-  return Number.isFinite(value)
-    ? Math.min(maximum, Math.max(minimum, value))
-    : fallback
-}
-
-export function applyProcessNodeScale(
-  lf: LogicFlow,
-  scale: number,
-  nodeId?: string,
-) {
-  const nodeIds = nodeId ? [nodeId] : lf.graphModel.nodes.map(node => node.id)
-  nodeIds.forEach((id) => {
-    const model = lf.getNodeModelById(id)
-    if (model?.properties.__displayScale !== scale) {
-      lf.setProperties(id, { __displayScale: scale })
-    }
-  })
-  refreshProcessEdgeEndpoints(lf)
-}
-
-function refreshProcessEdgeEndpoints(lf: LogicFlow) {
+export function refreshProcessEdgeEndpoints(lf: LogicFlow, changedNodes?: ReadonlySet<string>) {
   lf.graphModel.edges.forEach((edge) => {
+    if (changedNodes && !changedNodes.has(edge.sourceNodeId) && !changedNodes.has(edge.targetNodeId)) return
     const startPoint = edge.getBeginAnchor(
       edge.sourceNode,
       edge.targetNode,
@@ -42,19 +13,15 @@ function refreshProcessEdgeEndpoints(lf: LogicFlow) {
     )
     const endPoint = edge.getEndAnchor(edge.targetNode, edge.targetAnchorId)
     if (!startPoint || !endPoint) return
-    const pointsList = edge.pointsList.length
-      ? edge.pointsList.map((point, index, points) => (
-          index === 0
-            ? { x: startPoint.x, y: startPoint.y }
-            : index === points.length - 1
-              ? { x: endPoint.x, y: endPoint.y }
-              : point
-        ))
-      : []
+    if (startPoint.x === edge.startPoint.x && startPoint.y === edge.startPoint.y
+      && endPoint.x === edge.endPoint.x && endPoint.y === edge.endPoint.y) return
+    const start = { x: startPoint.x, y: startPoint.y }
+    const end = { x: endPoint.x, y: endPoint.y }
+    const pointsList = rebasePolylineEndpoints(edge.pointsList, start, end, edge.sourceAnchorId, edge.targetAnchorId)
     edge.updateAttributes({
-      startPoint: { x: startPoint.x, y: startPoint.y },
-      endPoint: { x: endPoint.x, y: endPoint.y },
-      pointsList,
+      startPoint: start,
+      endPoint: end,
+      pointsList: pointsList ?? [],
     })
     edge.initPoints()
   })

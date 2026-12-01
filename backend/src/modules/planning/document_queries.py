@@ -12,39 +12,48 @@ from modules.planning.material_tickets import handoff_statement, serialize_ticke
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrder,
+    HandoffStockAllocation,
     ProductionPlan,
 )
-from modules.planning.sales_dispatch import serialize_sales_tickets
-from modules.planning.snapshots import material_labels
+from modules.planning.plan_design import material_labels
+from modules.planning.sales_dispatch import (
+    sales_quantities,
+    sales_shipment_index,
+    serialize_sales_shipments,
+)
 
 
 def sales_summary(order_ids):
     with SessionLocal() as session:
         return [{'order_id': order, 'product_id': product, 'quantity': int(quantity)} for order, product, quantity in session.execute(
-            select(DepartmentHandoffTicket.customer_order_id, DepartmentHandoffTicket.sales_product_id, func.sum(DepartmentHandoffTicket.quantity))
-            .where(DepartmentHandoffTicket.kind == 'sales', DepartmentHandoffTicket.status == 'received',
-                DepartmentHandoffTicket.customer_order_id.in_(order_ids)).group_by(
-                DepartmentHandoffTicket.customer_order_id, DepartmentHandoffTicket.sales_product_id))]
+            sales_quantities(order_ids, ('received',)))]
 
 
 def sales_dispatch_records(page):
     with SessionLocal() as session:
-        statement = select(DepartmentHandoffTicket.id).where(DepartmentHandoffTicket.kind == 'sales')
-        total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
-        ids = list(session.scalars(statement.order_by(DepartmentHandoffTicket.id.desc())
+        session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+        groups = sales_shipment_index().subquery()
+        total = session.scalar(select(func.count()).select_from(groups)) or 0
+        ids = list(session.scalars(select(groups.c.id).order_by(groups.c.id.desc())
             .offset((page - 1) * 50).limit(50)))
-        records = {row['id']: row for row in enrich_receipts(session, serialize_sales_tickets(session, ids))}
+        records = serialize_sales_shipments(session, ids)
         return {'data': [records[document_id] for document_id in ids], 'total': total}
 
 
 def sales_documents(order_id, product_id, page, table_filters=None):
     with SessionLocal() as session:
-        statement = select(DepartmentHandoffTicket.id).where(DepartmentHandoffTicket.kind == 'sales',
-            DepartmentHandoffTicket.status == 'received', DepartmentHandoffTicket.customer_order_id == order_id,
-            DepartmentHandoffTicket.sales_product_id == product_id)
-        total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
-        ids = list(session.scalars(statement.order_by(*time_ordering(table_filters, {'issued_at': DepartmentHandoffTicket.confirmed_at}, (DepartmentHandoffTicket.id.desc(),))).offset((page - 1) * 50).limit(50)))
-        return {'data': enrich_receipts(session, serialize_sales_tickets(session, ids)), 'total': total}
+        session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+        document = DepartmentHandoffTicket
+        groups = sales_shipment_index(received_only=True, matching=(document.customer_order_id == order_id)
+            & (HandoffStockAllocation.product_id == product_id)).subquery()
+        total = session.scalar(select(func.count()).select_from(groups)) or 0
+        ids = list(session.scalars(select(groups.c.id).order_by(*time_ordering(table_filters, {'issued_at': groups.c.created_at},
+            (groups.c.id.desc(),))).offset((page - 1) * 50).limit(50)))
+        result = []
+        for record in serialize_sales_shipments(session, ids).values():
+            line = next(line for line in record['sales_lines'] if line['product_id'] == product_id and line['status'] == 'received')
+            result.append(record | {key: line[key] for key in ('factory_code', 'product_name', 'version_value', 'quantity')})
+        return {'data': result, 'total': total}
 
 
 def trace_document(number, *, department_scope, sales_only=False):
@@ -57,7 +66,7 @@ def trace_document(number, *, department_scope, sales_only=False):
         if department_scope and department_scope not in {operating_department(document.department_code), operating_department(document.target_department_code)}:
             raise DomainError('document_scope', '只能查看本部门关联单据', status_code=403)
         if document.kind == 'sales':
-            rows = serialize_sales_tickets(session, [document.id])
+            return serialize_sales_shipments(session, [document.id])[document.id]
         elif document.status in {'cancelled', 'revoked'}:
             labels = material_labels(session, {document.work_order_id})[document.work_order_id]
             order = session.get(DepartmentWorkOrder, document.work_order_id)
@@ -86,14 +95,18 @@ def issued_documents(page, *, department_scope, department_code=None, table_filt
     ordinary = handoff_statement(department_scope=department_scope, department_code=department_code, direction='outgoing').subquery()
     indexes = [select(ordinary.c.handoff_id.label('id'), ordinary.c.created_at, literal(False).label('sales'))]
     if scope in {None, 'warehouse'}:
-        indexes.append(select(DepartmentHandoffTicket.id, DepartmentHandoffTicket.created_at, literal(True).label('sales')).where(
-            DepartmentHandoffTicket.kind == 'sales', DepartmentHandoffTicket.status == 'received'))
+        sales = sales_shipment_index(received_only=True).subquery()
+        indexes.append(select(sales.c.id, sales.c.created_at, literal(True).label('sales')))
     index = union_all(*indexes).subquery()
     with SessionLocal() as session:
+        if scope in {None, 'warehouse'}:
+            session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         total = session.scalar(select(func.count()).select_from(index)) or 0
         selected = session.execute(select(index).order_by(*time_ordering(table_filters, {'created_at': index.c.created_at}, (index.c.created_at.desc(), index.c.id.desc()))).offset((page - 1) * 50).limit(50)).all()
         ordinary_ids = {row.id for row in selected if not row.sales}
         documents = serialize_tickets(session, session.execute(select(ordinary).where(ordinary.c.handoff_id.in_(ordinary_ids))).all())
-        documents.extend(serialize_sales_tickets(session, {row.id for row in selected if row.sales}))
+        sales_records = serialize_sales_shipments(session, {row.id for row in selected if row.sales})
+        documents.extend(record | {'quantity': record['shipped_quantity'], 'created_at': record['issued_at']}
+                         for record in sales_records.values())
         by_id = {row['id']: row for row in documents}
         return {'data': [by_id[row.id] for row in selected], 'total': total}

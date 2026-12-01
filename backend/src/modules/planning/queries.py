@@ -5,6 +5,7 @@ from query_filters import search_term, time_ordering
 from sqlalchemy import case, func, select
 
 from modules.customer_orders.order_api import order_dates_projection
+from modules.engineering.model_api import Product, ProductBom
 from modules.errors import DomainError
 from modules.organization.read_api import department_label
 from modules.planning.persistence import (
@@ -12,7 +13,7 @@ from modules.planning.persistence import (
     ProductionPlan,
     ProductionPlanItem,
 )
-from modules.planning.preparation import execution_flow
+from modules.planning.plan_design import execution_design, plan_items
 from modules.planning.serializers import serialize_plans
 
 
@@ -63,8 +64,10 @@ def list_order_plan_links(customer_order_ids: list[int]) -> list[dict]:
 def plan_product_filter(term):
     pattern = literal_contains(term)
     item, route = ProductionPlanItem, PlanProductRoute
-    return select(item.product_id).where(item.production_plan_id == ProductionPlan.id,
-        item.factory_code.ilike(pattern, escape='!') | item.product_name.ilike(pattern, escape='!')
+    return select(item.product_id).join(Product, Product.id == item.product_id).where(item.production_plan_id == ProductionPlan.id,
+        Product.factory_code.ilike(pattern, escape='!') | Product.product_name.ilike(pattern, escape='!')
+        | select(ProductBom.id).where(ProductBom.product_id == item.product_id, ProductBom.product_version == item.version,
+            ProductBom.part_no.ilike(pattern, escape='!') | ProductBom.part_name.ilike(pattern, escape='!')).correlate(item).exists()
         | select(route.product_id).where(route.production_plan_id == item.production_plan_id,
             route.product_id == item.product_id,
             route.part_no.ilike(pattern, escape='!') | route.part_name.ilike(pattern, escape='!')).correlate(item).exists()).exists()
@@ -118,25 +121,28 @@ def list_plans(
 
 def get_plan(plan_id: int) -> dict:
     with SessionLocal() as session:
+        session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         return serialize_plans(session, [load_plan(session, plan_id)])[0]
 
 
-def get_plan_product_snapshot(plan_id: int, product_id: int, *, department_scope: str | None) -> dict:
+def get_plan_product_design(plan_id: int, product_id: int, *, department_scope: str | None) -> dict:
     if department_scope is not None:
-        raise DomainError("plan_snapshot_access_denied", "生产账号仅可查看所属部门工单", status_code=403)
+        raise DomainError("plan_design_access_denied", "生产账号仅可查看所属部门工单", status_code=403)
     with SessionLocal() as session:
-        item = session.get(ProductionPlanItem, (plan_id, product_id))
+        session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+        key = (plan_id, product_id)
+        item = plan_items(session, {key}, with_design=True).get(key)
         if item is None:
-            raise DomainError("plan_snapshot_not_found", "计划产品快照不存在", status_code=404)
-        stored_flow = execution_flow(item)
+            raise DomainError("plan_product_not_found", "计划产品不存在", status_code=404)
+        stored_flow, bom = execution_design(item)
         used_bom_ids = {node['bom_item_id'] for node in stored_flow['nodes'] if node['type'] == 'part'}
-        flow = stored_flow | {'nodes': [
+        flow = {key: value for key, value in stored_flow.items() if key != 'assembly_bom_labels'} | {'nodes': [
             node | {'label': department_label(node['department_code'], node['label'])}
             if node['type'] == 'department' else node for node in stored_flow['nodes']]}
         return {
             "product_id": item.product_id, "version": item.version,
             "version_value": item.version_value,
             "product_name": item.product_name, "factory_code": item.factory_code,
-            "customer_code": item.customer_code, "bom_items": [part for part in item.bom_snapshot if part['id'] in used_bom_ids] if item.preparation_parts else item.bom_snapshot,
+            "customer_code": item.customer_code, "bom_items": [part for part in bom if part['id'] in used_bom_ids] if item.preparation_parts else bom,
             "process_flow": flow,
         }

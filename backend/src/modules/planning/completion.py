@@ -8,7 +8,7 @@ from modules.planning.persistence import (
     DepartmentWorkOrderMovement,
     ProductionPlanItem,
 )
-from modules.planning.snapshots import order_department_filter
+from modules.planning.plan_design import order_department_filter
 
 
 def completed_quantities(session, orders):

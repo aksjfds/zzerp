@@ -4,8 +4,8 @@ import { useAuthStore } from '@/stores/auth'
 import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
 import { getApiErrorDetail } from '@/api/request'
 import { printElement } from '@/shared/printing/printElement'
-import ProductionDocumentSheet from './ProductionDocumentSheet.vue'
-import { dispatchOutsource, returnOutsource, type OutsourceReceipt, type OutsourceDispatch } from '../api/outsourcing'
+import ProductionDocumentSheet from '@/shared/printing/ProductionDocumentSheet.vue'
+import { dispatchOutsource, returnOutsource, type OutsourceReceipt, type OutsourceDispatch, type OutsourceProcess } from '../api/outsourcing'
 
 const props = defineProps<{
   context: { product: string; material: string; plan_no: string; plan_status: string }
@@ -17,7 +17,10 @@ const auth = useAuthStore()
 const availableReceipts = computed(() => props.receipts.filter(row => BigInt(row.quantity) > BigInt(row.dispatched_quantity)))
 const receiptId = ref(availableReceipts.value[0]?.id)
 const receipt = computed(() => availableReceipts.value.find(row => row.id === receiptId.value))
-const quantity = ref<number>(), process = ref<'etching' | 'plating'>('etching'), vendor = ref(''), note = ref('')
+const quantity = ref<number>(), selectedProcess = ref<OutsourceProcess>('etching'), vendor = ref(''), note = ref('')
+const requiredProcess = computed(() => receipt.value?.required_process)
+const process = computed(() => requiredProcess.value ?? selectedProcess.value)
+const processName = computed(() => process.value === 'etching' ? '蚀字' : '电镀')
 const saving = ref(false), printing = ref(false), error = ref('')
 const sheet = ref<InstanceType<typeof ProductionDocumentSheet>>()
 const limit = computed(() => props.dispatch
@@ -32,7 +35,7 @@ const fields = computed<[string, string | null, string?][]>(() => [
 ])
 const draftFields = computed<[string, string | null][]>(() => [
   ['产品', props.context.product], ['配件', props.context.material],
-  ['委外工艺', process.value === 'etching' ? '蚀字' : '电镀'], ['加工厂商', vendor.value.trim()],
+  ['委外工艺', processName.value], ['加工厂商', vendor.value.trim()],
   ['外发数量', String(quantity.value ?? '')], ['备注', note.value.trim()],
 ])
 let active = true
@@ -87,7 +90,10 @@ onBeforeUnmount(() => { active = false })
           </ElSelect>
         </ElFormItem>
         <ProductionDocumentSheet title="外发单据" number="未外发" :fields="fields">
-          <template #process><ElRadioGroup v-model="process" aria-label="委外工艺"><ElRadioButton value="etching">蚀字</ElRadioButton><ElRadioButton value="plating">电镀</ElRadioButton></ElRadioGroup></template>
+          <template #process>
+            <span v-if="requiredProcess">{{ processName }}</span>
+            <ElRadioGroup v-else v-model="selectedProcess" aria-label="委外工艺"><ElRadioButton value="etching">蚀字</ElRadioButton><ElRadioButton value="plating">电镀</ElRadioButton></ElRadioGroup>
+          </template>
           <template #vendor><ElInput v-model="vendor" aria-label="加工厂商" maxlength="100" /></template>
           <template #quantity><ElInputNumber v-model="quantity" aria-label="外发数量" :min="1" :max="Math.max(1, limit)" :precision="0" :disabled="limit <= 0" /><span class="available">可外发：{{ limit }}</span></template>
           <template #note><ElInput v-model="note" aria-label="备注" type="textarea" :rows="3" maxlength="1000" /></template>

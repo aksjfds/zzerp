@@ -1,32 +1,26 @@
-import { nextTick, onBeforeUnmount, onMounted, shallowRef, type Ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, shallowRef, watch, type Ref } from 'vue'
 import LogicFlow from '@logicflow/core'
 import { Control, Menu } from '@logicflow/extension'
+import type { ProductionDepartment } from '@/features/production-departments'
 import { registerProcessNodes } from '@/shared/process-flow/registerNodes'
-import {
-  fromLogicFlowData,
-  PROCESS_FLOW_GRID_Y,
-  toLogicFlowData,
-} from '@/shared/process-flow/adapter'
+import { fromLogicFlowData, toLogicFlowData } from '@/shared/process-flow/adapter'
+import { processRouteNumbers } from '@/shared/process-flow/routeNumbers'
+import { PROCESS_FLOW_GRID_SIZE } from '@/shared/process-flow/appearance'
 import { updateProcessCanvasScale } from '@/shared/process-flow/nodeTextScale'
-import {
-  applyProcessNodeScale,
-  PROCESS_FLOW_FONT_SIZE_STORAGE_KEY,
-  PROCESS_FLOW_MIN_CANVAS_SCALE,
-  PROCESS_FLOW_NODE_SCALE_STORAGE_KEY,
-  storedProcessFlowNumber,
-} from '@/shared/process-flow/canvasDisplay'
-import type { FlowEdge, FlowNode, ProcessFlow } from '../domain/types'
+import { PROCESS_FLOW_MIN_CANVAS_SCALE, refreshProcessEdgeEndpoints } from '@/shared/process-flow/canvasDisplay'
+import type { ProcessFlow } from '../domain/types'
 import { createCanvasPointerInteractions } from './canvasPointerInteractions'
 import { planAutoConnections } from './processAutoConnect'
 import { replanConnectedEdges, snapNodeToGrid, snapSelectionToGrid } from './processCanvasGrid'
+import { createProcessCanvasKeyboard } from './processCanvasKeyboard'
 
 type Callbacks = {
   initialFlow: () => ProcessFlow
+  partNames: () => ReadonlyMap<number, string>
+  departmentNodes: () => readonly ProductionDepartment[]
   readonly?: () => boolean
   onChange: (flow: ProcessFlow) => void
   onConnectionError: (message: string) => void
-  onSelectEdge: (edge: FlowEdge | null) => void
-  onSelectNode: (node: FlowNode | null) => void
 }
 
 type SelectedElements = ReturnType<LogicFlow['getSelectElements']>
@@ -35,29 +29,20 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
   const instance = shallowRef<LogicFlow | null>(null)
   let resizeObserver: ResizeObserver | null = null
   let resizeFrame: number | null = null
-  let fontSize = storedProcessFlowNumber(PROCESS_FLOW_FONT_SIZE_STORAGE_KEY, 13, 10)
-  let nodeDisplayScale = storedProcessFlowNumber(PROCESS_FLOW_NODE_SCALE_STORAGE_KEY, 1, 0.6)
-  let applyingDisplayScale = false
-  let batchConnecting = false
-  let batchDeleting = false
+  let applyingDisplayProperties = false
+  let editingGraph = false
   let panElement: HTMLDivElement | null = null
   const pointerInteractions = createCanvasPointerInteractions({
     container: () => panElement,
     logicFlow: () => instance.value,
     fitCanvas: fitCanvasToContent,
   })
-
-  function changeFontSize(delta: number) {
-    fontSize = Math.max(10, fontSize + delta)
-    container.value?.style.setProperty('--process-node-font-size', `${fontSize}px`)
-    localStorage.setItem(PROCESS_FLOW_FONT_SIZE_STORAGE_KEY, String(fontSize))
-  }
-
-  function changeNodeSize(delta: number) {
-    nodeDisplayScale = Math.max(0.6, Number((nodeDisplayScale + delta).toFixed(2)))
-    localStorage.setItem(PROCESS_FLOW_NODE_SCALE_STORAGE_KEY, String(nodeDisplayScale))
-    if (instance.value) applyNodeDisplayScale(instance.value)
-  }
+  const keyboard = createProcessCanvasKeyboard({
+    instance: () => instance.value,
+    departments: callbacks.departmentNodes,
+    readonly: () => callbacks.readonly?.() ?? false,
+    editGraph,
+  })
 
   function fitCanvasToContent(lf: LogicFlow) {
     requestAnimationFrame(() => {
@@ -67,39 +52,58 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
     })
   }
 
+  function editGraph(update: () => void) {
+    editingGraph = true
+    try {
+      update()
+    } finally {
+      editingGraph = false
+    }
+    emitChange()
+    if (instance.value) refreshNodeReadability(instance.value)
+  }
+
   function autoConnectSelectedNodes(lf: LogicFlow) {
-    planAutoConnections(lf, callbacks.onConnectionError, (edges) => {
-      batchConnecting = true
-      try {
-        edges.forEach(edge => lf.addEdge({ type: 'polyline', ...edge }))
-      } finally {
-        batchConnecting = false
-      }
+    planAutoConnections(lf, callbacks.onConnectionError, edges => editGraph(() => {
+      edges.forEach(edge => lf.addEdge({ type: 'polyline', ...edge }))
       lf.clearSelectElements()
-      emitChange()
-    })
+    }))
   }
 
   function deleteSelectedNodes(lf: LogicFlow, elements?: SelectedElements) {
     const selectedNodes = elements?.nodes ?? lf.getSelectElements().nodes
     if (!selectedNodes.length) return
-    batchDeleting = true
-    try {
+    editGraph(() => {
       lf.clearSelectElements()
       selectedNodes.forEach(node => lf.deleteNode(node.id))
-    } finally {
-      batchDeleting = false
-    }
-    callbacks.onSelectNode(null)
-    callbacks.onSelectEdge(null)
-    emitChange()
+    })
   }
 
-  function applyNodeDisplayScale(lf: LogicFlow, nodeId?: string) {
-    applyingDisplayScale = true
-    applyProcessNodeScale(lf, nodeDisplayScale, nodeId)
-    applyingDisplayScale = false
+  function updateDisplayProperties(update: () => void) {
+    applyingDisplayProperties = true
+    try {
+      update()
+    } finally {
+      applyingDisplayProperties = false
+    }
   }
+
+  watch(callbacks.partNames, names => {
+    const lf = instance.value
+    if (!lf) return
+    updateDisplayProperties(() => {
+      const changedNodes = new Set<string>()
+      for (const node of lf.graphModel.nodes) {
+        const id = node.properties.bomItemId
+        if (typeof id !== 'number') continue
+        const partDisplayName = names.get(id) ?? null
+        if (node.properties.partDisplayName === partDisplayName) continue
+        lf.setProperties(node.id, { partDisplayName })
+        changedNodes.add(node.id)
+      }
+      if (changedNodes.size) refreshProcessEdgeEndpoints(lf, changedNodes)
+    })
+  })
 
   function refreshNodeReadability(lf: LogicFlow) {
     requestAnimationFrame(() => {
@@ -125,6 +129,7 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
   function setReadonly(readonly: boolean) {
     const lf = instance.value
     if (!lf) return
+    if (readonly) keyboard.reset()
     lf.updateEditConfig({
       adjustEdge: !readonly,
       adjustEdgeEnd: !readonly,
@@ -132,7 +137,7 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
       adjustEdgeStart: !readonly,
       adjustEdgeStartAndEnd: !readonly,
       adjustNodePosition: !readonly,
-      allowResize: !readonly,
+      allowResize: false,
       allowRotate: !readonly,
       edgeTextDraggable: !readonly,
       edgeTextEdit: !readonly,
@@ -169,19 +174,30 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
 
   function currentFlow() {
     if (!instance.value) return callbacks.initialFlow()
-    return fromLogicFlowData(instance.value.getGraphRawData())
+    return fromLogicFlowData(instance.value.getGraphRawData(), callbacks.partNames())
   }
 
   function emitChange() {
     const flow = currentFlow()
+    const lf = instance.value
+    if (lf) {
+      const routeNumbers = processRouteNumbers(flow)
+      updateDisplayProperties(() => {
+        for (const node of lf.graphModel.nodes) {
+          const routeNumber = routeNumbers.get(node.id) ?? null
+          if (node.properties.routeNumber !== routeNumber) lf.setProperties(node.id, { routeNumber })
+        }
+      })
+    }
     callbacks.onChange(flow)
   }
 
   function renderFlow(flow: ProcessFlow) {
+    keyboard.reset()
     const lf = instance.value
-    lf?.renderRawData(toLogicFlowData(flow))
     if (lf) {
-      applyNodeDisplayScale(lf)
+      lf.renderRawData(toLogicFlowData(flow, callbacks.partNames()))
+      refreshProcessEdgeEndpoints(lf)
       refreshNodeReadability(lf)
     }
   }
@@ -189,10 +205,9 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
   onMounted(async () => {
     await nextTick()
     if (!container.value) return
-    container.value.style.setProperty('--process-node-font-size', `${fontSize}px`)
     const lf = new LogicFlow({
       container: container.value,
-      grid: { size: PROCESS_FLOW_GRID_Y, visible: true },
+      grid: { size: PROCESS_FLOW_GRID_SIZE, visible: false },
       snapGrid: false,
       edgeType: 'polyline',
       keyboard: { enabled: true },
@@ -212,13 +227,13 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
     setReadonly(callbacks.readonly?.() ?? false)
     panElement = container.value
     pointerInteractions.bind(panElement)
+    lf.on('node:click', () => {
+      if (!callbacks.readonly?.()) lf.container.focus({ preventScroll: true })
+    })
     lf.on('edge:add', () => {
-      if (!batchConnecting) emitChange()
+      if (!editingGraph) emitChange()
     })
-    lf.on('node:add,node:dnd-add', ({ data }) => {
-      applyNodeDisplayScale(lf, data.id)
-      snapNodeToGrid(lf, data.id)
-    })
+    lf.on('node:add,node:dnd-add', ({ data }) => snapNodeToGrid(lf, data.id))
     lf.on('node:drop', ({ data }) => {
       snapSelectionToGrid(lf, data.id)
       const selectedNodeIds = lf.getSelectElements().nodes.map(node => node.id)
@@ -231,24 +246,10 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
         lf.getSelectElements().nodes.map(node => node.id),
       )
     })
-    lf.on('node:click', ({ data }) => {
-      const node = currentFlow().nodes.find((item) => item.id === data.id) ?? null
-      callbacks.onSelectEdge(null)
-      callbacks.onSelectNode(node)
-    })
-    lf.on('edge:click', ({ data }) => {
-      const edge = currentFlow().edges.find((item) => item.id === data.id) ?? null
-      callbacks.onSelectNode(null)
-      callbacks.onSelectEdge(edge)
-    })
-    lf.on('blank:click', () => {
-      callbacks.onSelectNode(null)
-      callbacks.onSelectEdge(null)
-    })
     lf.on(
-      'node:add,node:dnd-add,node:delete,edge:delete,node:drop,node:rotate,node:resize,node:properties-change,edge:adjust,edge:exchange-node,text:update',
+      'node:add,node:dnd-add,node:delete,edge:delete,node:drop,node:rotate,node:properties-change,edge:adjust,edge:exchange-node,text:update',
       () => {
-        if (applyingDisplayScale || batchDeleting) return
+        if (applyingDisplayProperties || editingGraph) return
         emitChange()
         refreshNodeReadability(lf)
       },
@@ -281,10 +282,9 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
   })
 
   return {
-    changeFontSize,
-    changeNodeSize,
     currentFlow,
     emitChange,
+    handleKeydown: keyboard.handleKeydown,
     instance,
     renderFlow,
     setReadonly,

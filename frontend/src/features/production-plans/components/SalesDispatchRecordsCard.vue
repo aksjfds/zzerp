@@ -14,9 +14,9 @@ const props = defineProps<{ refreshVersion?: number }>()
 const rows = ref<SalesDispatchRecord[]>([]), loading = ref(false), keyword = ref(''), page = ref(1)
 const trace = ref<string>()
 const sort = ref<{ prop?: string; order: 'ascending' | 'descending' | null }>({ order: null })
-const statuses: Record<SalesDispatchRecord['status'], { label: string; type: 'warning' | 'success' | 'info' | 'danger' }> = {
-  pending: { label: '待出库', type: 'warning' }, confirmed: { label: '待出库', type: 'warning' },
-  received: { label: '已出库', type: 'success' }, cancelled: { label: '已取消', type: 'info' }, revoked: { label: '已撤回', type: 'danger' },
+const statuses: Record<SalesDispatchRecord['status'], { label: string; type: 'warning' | 'success' | 'info' }> = {
+  pending: { label: '待出库', type: 'warning' },
+  received: { label: '已出库', type: 'success' }, cancelled: { label: '已取消', type: 'info' },
 }
 let active = true, revision = 0
 async function load() {
@@ -62,10 +62,10 @@ onBeforeUnmount(() => { active = false; revision++ })
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row }">{{ materialIdentity(row)[field.key] }}</template>
       </ElTableColumn>
-      <ElTableColumn prop="quantity" label="数量" width="100" />
+      <ElTableColumn label="已出库 / 申请" min-width="120"><template #default="{ row }">{{ row.shipped_quantity }} / {{ row.quantity }}</template></ElTableColumn>
       <ElTableColumn label="状态" width="100"><template #default="{ row }"><ElTag :type="statuses[row.status as SalesDispatchRecord['status']].type">{{ statuses[row.status as SalesDispatchRecord['status']].label }}</ElTag></template></ElTableColumn>
       <ElTableColumn prop="created_at" label="申请时间" width="160" sortable="custom"><template #default="{ row }">{{ formatBusinessDateTime(row.created_at) }}</template></ElTableColumn>
-      <ElTableColumn prop="issued_at" label="出库时间" width="160" sortable="custom"><template #default="{ row }">{{ row.status === 'received' && row.issued_at ? formatBusinessDateTime(row.issued_at) : '—' }}</template></ElTableColumn>
+      <ElTableColumn prop="issued_at" label="出库时间" width="160" sortable="custom"><template #default="{ row }">{{ row.issued_at ? formatBusinessDateTime(row.issued_at) : '—' }}</template></ElTableColumn>
       <ElTableColumn prop="note" label="备注" min-width="150" show-overflow-tooltip />
       <ElTableColumn label="操作" width="100"><template #default="{ row }"><ElButton link type="primary" @click="trace = row.ticket_no">查看单据</ElButton></template></ElTableColumn>
     </ResizableTable>

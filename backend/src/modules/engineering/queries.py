@@ -1,5 +1,6 @@
 from database import SessionLocal
 
+from modules.engineering.command_support import VersionUsage
 from modules.engineering.mapper import (
     serialize_product_detail,
     serialize_product_summary,
@@ -47,8 +48,10 @@ def list_products(
 def get_product(
     product_id: int,
     version: int | None,
+    *, version_usage: VersionUsage,
 ) -> dict:
     with SessionLocal() as session:
+        session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         product = EngineeringProductRepository(session).get(product_id)
         if product is None:
             raise product_not_found()
@@ -58,6 +61,7 @@ def get_product(
             raise product_not_found()
         customer_names = customer_names_by_ids(session, {product.customer_id})
         readiness = get_product_design_readinesses(session, [product], {product.id: requested_version})[product.id]
+        locked_versions = version_usage(session, product_id)
         return serialize_product_detail(
             session,
             product,
@@ -66,8 +70,8 @@ def get_product(
             customer_name=customer_names[product.customer_id],
             design_ready=readiness.ready,
             design_ready_reason=readiness.reason,
-            base_info_editable=True,
-            version_editable=True,
+            base_info_editable=not locked_versions,
+            version_editable=requested_version not in locked_versions,
         )
 
 

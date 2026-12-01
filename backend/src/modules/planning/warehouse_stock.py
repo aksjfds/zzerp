@@ -9,6 +9,7 @@ from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrder,
     DepartmentWorkOrderMovement,
+    HandoffStockAllocation,
     ProductionPlanItem,
     WarehouseAllocation,
     WarehouseLot,
@@ -57,39 +58,61 @@ def has_stock_commitments(session, lot_ids):
     if not lot_ids:
         return False
     ticket = DepartmentHandoffTicket
-    return session.scalar(select_current(ticket.id).where(
-        (ticket.sales_lot_id.in_(lot_ids) & ticket.status.in_(('pending', 'received')))
-         | ((ticket.kind == 'warehouse') & (ticket.status == 'pending')
-            & ticket.payload['command']['frozen_lot_id'].as_integer().in_(lot_ids))).limit(1)) is not None
+    allocation = HandoffStockAllocation
+    return session.scalar(select_current(ticket.id).join(allocation, allocation.handoff_id == ticket.id)
+        .where(allocation.lot_id.in_(lot_ids), (ticket.status == 'pending') | (
+            (ticket.kind == 'sales') & (ticket.status == 'received'))).limit(1)) is not None
 
 
 
 def lot_balances(*, exclude_request_id=None):
     allocated = select_current(WarehouseAllocation.lot_id, func.sum(WarehouseAllocation.quantity).label('quantity')).group_by(WarehouseAllocation.lot_id).subquery()
-    sales = sales_stock_usage()
     ticket = DepartmentHandoffTicket
-    stock_lot = ticket.payload['command']['frozen_lot_id'].as_integer()
-    pending_query = select_current(stock_lot.label('lot_id'),
-        func.sum(ticket.quantity * ticket.source_units_per_item).label('quantity')).where(ticket.kind == 'warehouse', ticket.status == 'pending')
+    allocation = HandoffStockAllocation
+    usage_query = select_current(allocation.lot_id,
+        func.sum(case((ticket.status == 'pending', allocation.quantity), else_=0)).label('reserved'),
+        func.sum(case((ticket.status == 'received', allocation.quantity), else_=0)).label('sold')
+        ).join(ticket, ticket.id == allocation.handoff_id).where(
+            (ticket.status == 'pending') | ((ticket.kind == 'sales') & (ticket.status == 'received')))
     if exclude_request_id is not None:
-        pending_query = pending_query.where(ticket.request_id != exclude_request_id)
-    pending = pending_query.group_by(stock_lot).subquery()
-    reserved = func.coalesce(sales.c.pending, 0) + func.coalesce(pending.c.quantity, 0)
+        usage_query = usage_query.where(ticket.request_id != exclude_request_id)
+    usage = usage_query.group_by(allocation.lot_id).subquery()
+    reserved = func.coalesce(usage.c.reserved, 0)
     return select_current(WarehouseLot.id.label('lot_id'), WarehouseLot.warehouse_order_id.label('order_id'), WarehouseLot.frozen_issue_id,
         WarehouseLot.product_id, WarehouseLot.material_key, WarehouseLot.stock_location, WarehouseLot.version,
         WarehouseLot.version_value, WarehouseLot.created_at.label('arrived_at'), reserved.label('reserved_quantity'),
-        (WarehouseLot.quantity - func.coalesce(allocated.c.quantity, 0) - func.coalesce(sales.c.issued, 0) - reserved).label('available')
+        (WarehouseLot.quantity - func.coalesce(allocated.c.quantity, 0) - func.coalesce(usage.c.sold, 0) - reserved).label('available')
         ).select_from(WarehouseLot).outerjoin(allocated, allocated.c.lot_id == WarehouseLot.id).outerjoin(
-            sales, sales.c.lot_id == WarehouseLot.id).outerjoin(pending, pending.c.lot_id == WarehouseLot.id).subquery()
+            usage, usage.c.lot_id == WarehouseLot.id).subquery()
 
 
 
-def sales_stock_usage():
-    ticket = DepartmentHandoffTicket
-    return select_current(ticket.sales_lot_id.label('lot_id'),
-        func.sum(case((ticket.status == 'pending', ticket.quantity), else_=0)).label('pending'),
-        func.sum(case((ticket.status == 'received', ticket.quantity), else_=0)).label('issued')).where(
-        ticket.kind == 'sales', ticket.status.in_(('pending', 'received'))).group_by(ticket.sales_lot_id).subquery()
+def stock_distribution(lots, quantity):
+    remaining = quantity
+    allocated = []
+    for lot, available in lots:
+        taken = min(remaining, available)
+        if taken > 0:
+            allocated.append((lot, taken))
+            remaining -= taken
+        if remaining == 0:
+            return allocated
+    raise DomainError('warehouse_stock_insufficient', '可用库存不足，请刷新后重试', status_code=409)
+
+
+def save_handoff_stock(session, document, allocated):
+    session.add_all(HandoffStockAllocation(handoff_id=document.id, lot_id=lot.id,
+        product_id=lot.product_id, customer_order_id=document.customer_order_id, quantity=quantity) for lot, quantity in allocated)
+
+
+def lock_handoff_stock(session, document):
+    allocation = HandoffStockAllocation
+    rows = session.execute(select_current(WarehouseLot, allocation.quantity)
+        .join(allocation, allocation.lot_id == WarehouseLot.id).where(allocation.handoff_id == document.id)
+        .order_by(WarehouseLot.id).with_for_update(of=WarehouseLot)).all()
+    if sum(quantity for _, quantity in rows) != document.quantity * document.source_units_per_item:
+        raise DomainError('warehouse_stock_insufficient', '交接票预占库存已失效，请刷新后重试', status_code=409)
+    return rows
 
 
 

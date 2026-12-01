@@ -10,36 +10,39 @@ from modules.planning.persistence import (
     DepartmentWorkOrder,
     ProductionPlan,
 )
-from modules.planning.quality_timeline import batch_history, batch_page, build_batches
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
     item_key,
     material_number,
+    plan_items,
+    plan_material_context,
     route_key,
     route_references,
-    snapshot_context,
-    snapshot_items,
 )
+from modules.planning.quality_timeline import batch_history, batch_page, build_batches
 from modules.planning.work_order_access import load_scoped_order
 
 
-def order_labels(session, order_ids):
+def order_labels(session, order_ids, *, include_route_node_label=False):
     if not order_ids:
         return {}
     rows = session.execute(select(DepartmentWorkOrder, ProductionPlan).join(
         ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
         .where(DepartmentWorkOrder.id.in_(order_ids))).all()
-    items = snapshot_items(session, {item_key(order) for order, plan in rows})
+    items = plan_items(session, {item_key(order) for order, plan in rows}, with_design=True)
     refs = route_references(session, route_keys={route_key(order) for order, plan in rows})
     names = department_names(session)
-    contexts = {key: snapshot_context(item) for key, item in items.items()}
+    contexts = {key: plan_material_context(item) for key, item in items.items()}
     result = {}
     for order, plan in rows:
         item = items[item_key(order)]
         ref = refs[route_key(order)]
+        context = contexts[item_key(order)]
         result[order.id] = {'work_order_id': order.id, 'plan_no': plan.plan_no,
             'version_value': item.version_value, 'product': f'{item.factory_code} · {item.product_name}',
-            'material': f'{material_number(contexts[item_key(order)], order.material_node_id)} · {ref.part_name}',
+            'material': f'{material_number(context, order.material_node_id)} · {ref.part_name}',
             'department': names[ref.department_code], 'plan_status': plan.status}
+        if include_route_node_label:
+            result[order.id]['route_node_label'] = context['department_labels'][order.department_node_id]
     return result
 
 

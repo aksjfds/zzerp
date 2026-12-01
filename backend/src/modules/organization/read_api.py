@@ -37,7 +37,7 @@ def department_names(session, codes: set[str] | None = None) -> dict[str, str]:
 
 
 def department_label(code, stored_name):
-    return '成品入仓' if code == 'finished' else stored_name
+    return '成品入库' if code == 'finished' else stored_name
 
 
 def validate_departments(session, codes: set[str]) -> None:

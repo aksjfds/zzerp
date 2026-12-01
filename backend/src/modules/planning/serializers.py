@@ -1,27 +1,25 @@
 from domain.time import business_iso
 from sqlalchemy import select
-from sqlalchemy.orm import load_only
 
 from modules.customer_orders.order_api import order_numbers, order_source_records
+from modules.engineering.product_reference_api import product_design_values
 from modules.planning.completion import plan_completion
 from modules.planning.execution_history import plans_with_execution_history
 from modules.planning.persistence import (
     ProductionPlanItem,
 )
+from modules.planning.plan_design import item_key, plan_items
+from modules.planning.preparation import preparation_details
 from modules.sales.customer_api import customer_names_by_ids
 
 
 def serialize_plans(session, plans) -> list[dict]:
     if not plans:
         return []
-    items = list(session.scalars(select(ProductionPlanItem).options(load_only(
-            ProductionPlanItem.production_plan_id, ProductionPlanItem.product_id,
-            ProductionPlanItem.product_name, ProductionPlanItem.factory_code, ProductionPlanItem.customer_code,
-            ProductionPlanItem.freeze_note,
-            ProductionPlanItem.preparation_parts,
-            ProductionPlanItem.version, ProductionPlanItem.version_value, ProductionPlanItem.plan_quantity))
+    items = list(session.scalars(select(ProductionPlanItem)
         .where(ProductionPlanItem.production_plan_id.in_({plan.id for plan in plans}))
         .order_by(ProductionPlanItem.product_id)))
+    preparation_items = plan_items(session, {item_key(item) for item in items if item.preparation_parts}, with_design=True)
     started = plans_with_execution_history(session, {plan.id for plan in plans})
     frozen_plans = {item.production_plan_id for item in items if item.freeze_note is not None}
     completed, parts_completed = plan_completion(session, {plan.id for plan in plans if plan.confirmed_at is not None})
@@ -29,11 +27,11 @@ def serialize_plans(session, plans) -> list[dict]:
     plan_orders = {plan.id: plan.customer_order_id for plan in plans}
     by_plan = {}
     for item in items:
-        product = item
+        parts = preparation_details(*product_design_values(preparation_items[item_key(item)].design_version), item.preparation_parts) if item.preparation_parts else []
         by_plan.setdefault(item.production_plan_id, []).append({
-            "product_id": item.product_id, "product_name": product.product_name,
-            "preparation_parts": [part | {"completed_quantity": parts_completed.get((item.production_plan_id, item.product_id, part["part_node_id"]), 0)} for part in item.preparation_parts],
-            "factory_code": product.factory_code, "version": item.version,
+            "product_id": item.product_id, "product_name": item.product_name,
+            "preparation_parts": [part | {"completed_quantity": parts_completed.get((item.production_plan_id, item.product_id, part["part_node_id"]), 0)} for part in parts],
+            "factory_code": item.factory_code, "version": item.version,
             "version_value": item.version_value,
             "customer_code": item.customer_code, "order_quantity": order_sources.get(plan_orders[item.production_plan_id], {}).get('quantities', {}).get(item.product_id),
             "plan_quantity": item.plan_quantity,

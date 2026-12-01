@@ -19,12 +19,12 @@ from modules.planning.persistence import (
     ProductionPlan,
     ProductionPlanItem,
 )
-from modules.planning.quality_stock import quality_stock_by_source
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
     route_references,
 )
+from modules.planning.quality_stock import quality_stock_by_source
 from modules.planning.work_order_access import load_material_order
 
 
@@ -36,7 +36,7 @@ def order_context(session, order):
     context = handoff_contexts(session, {item_key(order)})[item_key(order)]
     key = (order.material_node_id, order.department_node_id)
     if key not in context["routes"].successors:
-        raise DomainError("handoff_route_missing", "工单与计划快照路线不一致", status_code=409)
+        raise DomainError("handoff_route_missing", "工单与计划执行路线不一致", status_code=409)
     return context, key
 
 

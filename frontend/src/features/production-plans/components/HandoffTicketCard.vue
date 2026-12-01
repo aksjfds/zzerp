@@ -15,6 +15,7 @@ import { useAuthStore } from '@/stores/auth'
 import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
+import { HandoffTraceDialog } from '@/features/handoff-documents'
 import DepartmentMovementDialog from './DepartmentMovementDialog.vue'
 import HandoffReceiptDialog from './HandoffReceiptDialog.vue'
 import ProductionDocumentPrintDialog from './ProductionDocumentPrintDialog.vue'
@@ -37,7 +38,7 @@ async function act(row: HandoffTicket, action: 'confirm' | 'cancel') {
   try {
     await actOnHandoff(row, action)
     if (!active) return
-    ElMessage.success(action === 'confirm' ? '出料已确认' : '交接票已取消')
+    ElMessage.success(action === 'confirm' ? (row.kind === 'sales' ? '销售出库已确认' : '出料已确认') : '交接票已取消')
     changed()
   } catch (cause) { if (active) error.value = getApiErrorDetail(cause)?.message || '票据操作失败，请刷新后重试' }
   finally { busy.value = false }
@@ -47,6 +48,11 @@ const opening = ref(false)
 const frozenTicket = ref<HandoffTicket>()
 const reworkTicket = ref<HandoffTicket>()
 const printTicket = ref<HandoffTicket>()
+const salesTicketNumber = ref<string>()
+function openDocument(row: HandoffTicket) {
+  if (row.kind === 'sales') salesTicketNumber.value = row.ticket_no
+  else printTicket.value = row
+}
 function rowKey(row: HandoffTicket) { return row.id }
 function ticketType(row: HandoffTicket) {
   if (row.kind === 'sales') return '销售出库'
@@ -55,7 +61,7 @@ function ticketType(row: HandoffTicket) {
   if (row.kind === 'scrap') return '报废入仓'
   if (row.kind === 'rework') return '返修交接'
   if (row.kind === 'return') return '返修回交'
-  if (row.is_finished) return '成品入仓'
+  if (row.is_finished) return '成品入库'
   if (row.kind === 'warehouse') return '仓库出料'
   if (row.kind === 'terminal') return '终端出料'
   if (row.document_type === 'piecework') return '磨房计件'
@@ -163,7 +169,8 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
         <template v-if="!history">
             <div class="ticket-actions">
           <template v-if="row.status === 'pending' && canConfirm(row)">
-            <ElButton link type="primary" :disabled="loading || busy || !['confirmed', 'completed'].includes(row.plan_status)" @click="act(row, 'confirm')">确认出料</ElButton>
+            <ElButton v-if="row.kind === 'sales'" link type="primary" :disabled="loading || busy" @click="openDocument(row)">单据</ElButton>
+            <ElButton link type="primary" :disabled="loading || busy || !['confirmed', 'completed'].includes(row.plan_status)" @click="act(row, 'confirm')">{{ row.kind === 'sales' ? '确认出库' : '确认出料' }}</ElButton>
             <ElButton link type="danger" :disabled="loading || busy" @click="act(row, 'cancel')">取消</ElButton>
           </template>
           <template v-else-if="row.direction === 'incoming' && canRegisterReceipt">
@@ -172,7 +179,7 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
           <span v-else>—</span>
 
             </div>
-        </template><ElButton v-else link type="primary" :disabled="loading" @click="printTicket = row">打印</ElButton>
+        </template><ElButton v-else link type="primary" :disabled="loading" @click="openDocument(row)">打印</ElButton>
       </template></ElTableColumn>
       <ElTableColumn label="备注" width="85"><template #default="{ row }">
         <ElTooltip v-if="row.issue_note || row.receipt_note" trigger="click" placement="top" effect="light">
@@ -187,6 +194,7 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
     <DepartmentMovementDialog v-if="ticket && order" :order="order" direction="receipt" :ticket="ticket" @close="ticket = undefined; order = undefined" @changed="changed" />
 
     <ProductionDocumentPrintDialog v-if="printTicket" :document="{ kind: 'handoff', record: printTicket }" @close="printTicket = undefined" />
+    <HandoffTraceDialog v-if="salesTicketNumber" :number="salesTicketNumber" @close="salesTicketNumber = undefined" />
 </DataTableCard>
 </template>
 <style scoped>

@@ -1,6 +1,5 @@
 """Plan-owned component preparation choices and deterministic short routes."""
 
-from dataclasses import asdict
 from itertools import pairwise
 from json import dumps
 from uuid import NAMESPACE_URL, uuid5
@@ -9,12 +8,8 @@ from database import SessionLocal
 from domain.process_flow import validate_process_flow
 from schemas.engineering import ProcessFlowPayload
 
-from modules.engineering.product_reference_api import (
-    capture_product_snapshot,
-    get_product_reference,
-)
+from modules.engineering.product_reference_api import read_product_design
 from modules.errors import DomainError
-from modules.planning.persistence import ProductionPlanItem
 
 
 def part_choices(flow, bom):
@@ -33,9 +28,8 @@ def part_choices(flow, bom):
     return sorted(result, key=lambda part: (part['part_no'], part['part_node_id']))
 
 
-def normalize_preparation_parts(flow, bom, selections):
+def validate_preparation_parts(flow, bom, selections):
     choices = {part['part_node_id']: part for part in part_choices(flow, bom)}
-    normalized = []
     seen = set()
     for selection in selections:
         part = choices.get(selection['part_node_id'])
@@ -45,13 +39,21 @@ def normalize_preparation_parts(flow, bom, selections):
         if first is None:
             raise DomainError('preparation_first_step_invalid', f'{part["part_name"]}：请选择流程图中该配件的一个有效首步')
         seen.add(selection['part_node_id'])
-        normalized.append({**selection, 'part_no': part['part_no'], 'part_name': part['part_name'],
-                           'first_department_name': first['name'], 'first_department_code': first['code']})
-    return normalized
+
+
+def preparation_details(flow, bom, selections):
+    choices = {part['part_node_id']: part for part in part_choices(flow, bom)}
+    for selection in selections:
+        part = choices.get(selection['part_node_id'])
+        first = next((target for target in part['first_departments'] if target['id'] == selection['first_department_node_id']), None) if part else None
+        yield {**selection, 'part_no': part['part_no'] if part else '—',
+               'part_name': part['part_name'] if part else '配件已移除',
+               'first_department_name': first['name'] if first else '首步待重选',
+               'first_department_code': first['code'] if first else ''}
 
 
 def preparation_flow(flow, bom, selections):
-    selections = normalize_preparation_parts(flow, bom, selections)
+    validate_preparation_parts(flow, bom, selections)
     originals = {node['id']: node for node in flow['nodes']}
     nodes, edges = [], []
     for index, part in enumerate(selections):
@@ -71,17 +73,7 @@ def preparation_flow(flow, bom, selections):
     return result
 
 
-def execution_flow(item):
-    return preparation_flow(item.process_flow_snapshot, item.bom_snapshot, item.preparation_parts) if item.preparation_parts else item.process_flow_snapshot
-
-
-def preparation_options(product_id, version, plan_id=None):
+def preparation_options(product_id, version):
     with SessionLocal() as session:
-        previous = session.get(ProductionPlanItem, (plan_id, product_id)) if plan_id else None
-        if previous is not None and previous.version == version:
-            return part_choices(previous.process_flow_snapshot, previous.bom_snapshot)
-        product = get_product_reference(session, product_id)
-        if product is None:
-            raise DomainError('product_missing', '产品不存在', status_code=404)
-        snapshot = capture_product_snapshot(session, product_id, product.customer_id, version)
-        return part_choices(snapshot.process_flow_snapshot, [asdict(part) for part in snapshot.bom_snapshot])
+        session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+        return part_choices(*read_product_design(session, product_id, version))

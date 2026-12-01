@@ -1,7 +1,8 @@
 import type { TableQuery } from '@/shared/table/useTableTimeSort'
+import type { SalesHandoffLine } from '@/features/handoff-documents'
 import { service } from '@/api/request'
 import type { Operation } from './operations'
-import type { PlanAction, PlanProductSnapshot, ProductionPlan, ProductionPlanInput } from '../domain/types'
+import type { PlanAction, PlanProductDesign, ProductionPlan, ProductionPlanInput } from '../domain/types'
 
 export type PlanSort = 'status' | 'order_date' | 'delivery_date'
 
@@ -22,9 +23,9 @@ export async function queryOrderPlanLinks(orderIds: number[], signal: AbortSigna
 }
 
 export type PreparationPartChoice = { part_node_id: string; part_no: string; part_name: string; first_departments: { id: string; name: string; code: string }[] }
-export async function queryPreparationParts(productId: number, version: number, planId?: number) {
+export async function queryPreparationParts(productId: number, version: number) {
   return (await service.get<{ data: PreparationPartChoice[] }>('/production-plans/preparation-parts', {
-    params: { product_id: productId, version, plan_id: planId },
+    params: { product_id: productId, version },
   })).data.data
 }
 
@@ -294,6 +295,7 @@ export type HandoffTicket = {
   frozen_product?: boolean
   source_record_id: number | null; revision: number; department_code: string
   status: 'pending' | 'confirmed' | 'received' | 'cancelled' | 'revoked'
+  sales_lines?: SalesHandoffLine[]
   is_finished: boolean
   outsource_available_quantity: string | null
   outsource_pending_return: boolean
@@ -302,6 +304,8 @@ export type HandoffTicket = {
   piecework_process: string
   kind: 'normal' | 'rework' | 'return' | 'warehouse' | 'frozen' | 'component' | 'scrap' | 'terminal' | 'sales'
   order_no?: string | null
+  version_value?: string
+  issued_at?: string | null
   action: 'none' | 'receive' | 'inspect' | 'rework_receive' | 'rework_return' | 'outsource' | 'confirm' | 'frozen_receive' | 'qc_receive' | 'cleanup_receive'
   receipt_id: number | null
   can_receive: boolean
@@ -318,9 +322,9 @@ export async function queryHandoffTickets(params: { page: number; unreceived: bo
 }
 
 
-export async function queryPlanProductSnapshot(planId: number, productId: number) {
-  const response = await service.get<{ data: PlanProductSnapshot }>(
-    `/production-plans/${planId}/products/${productId}/snapshot`,
+export async function queryPlanProductDesign(planId: number, productId: number) {
+  const response = await service.get<{ data: PlanProductDesign }>(
+    `/production-plans/${planId}/products/${productId}/design`,
   )
   return response.data.data
 }

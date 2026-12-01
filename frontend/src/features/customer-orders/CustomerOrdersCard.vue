@@ -16,7 +16,7 @@ import { queryProductVersions, type ProductVersionChoice } from '@/features/proc
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import { queryOrders, createOrder, queryOrderProducts, type CustomerOrder, type OrderInput, type OrderFilters, type OrderProduct, type ProductChoice } from './api'
-const props = defineProps<{ expandedOrderId?: number; refreshVersion?: number; focusOrder?: { orderId: number } }>()
+const props = defineProps<{ refreshVersion?: number; focusOrder?: { orderId: number } }>()
 const shippingProduct = ref<{ orderId: number; productId: number }>()
 const shipped = ref<Record<string, number>>({})
 const closedFilter = ref<boolean>()
@@ -145,7 +145,7 @@ function productLabel(product: OrderProduct) {
       <template #actions><ElButton :loading="loading" @click="load">刷新</ElButton><ElButton v-if="auth.hasPermission('order:add')" type="primary" @click="open">录入订单</ElButton></template>
       <template #before-filters><LoadErrorAlert :message="error" :loading="loading" @retry="load" /><slot name="feedback" /></template>
       <template #filters><ElFormItem><ElSelect v-model="closedFilter" placeholder="结单状态" clearable><ElOption label="未结单" :value="false" /><ElOption label="已结单" :value="true" /></ElSelect></ElFormItem></template>
-      <ResizableTable width-key="sales.customer-orders" @sort-change="onTimeSort" :data="localRows" row-key="key" :expand-row-keys="expandedOrderId || focusedOrderId ? [`order:${expandedOrderId || focusedOrderId}`] : undefined"
+      <ResizableTable width-key="sales.customer-orders" @sort-change="onTimeSort" :data="localRows" row-key="key" :expand-row-keys="focusedOrderId ? [`order:${focusedOrderId}`] : undefined"
         highlight-current-row :current-row-key="focusedOrderId ? `order:${focusedOrderId}` : undefined" v-loading="loading">
         <ElTableColumn label="订单号" width="180">
           <template #default="{ row }">
@@ -158,10 +158,7 @@ function productLabel(product: OrderProduct) {
         </ElTableColumn>
         <ElTableColumn label="厂编/配件/版本" min-width="300" class-name="data-primary">
           <template #default="{ row }">
-            <template v-if="row.product">
-              <slot name="product-prefix" :order="row.order" :product="row.product" />
-              {{ productLabel(row.product) }}
-            </template>
+            <template v-if="row.product">{{ productLabel(row.product) }}</template>
           </template>
         </ElTableColumn>
         <ElTableColumn label="已交货/订单数" width="154"><template #default="{ row }"><span v-if="row.product" class="delivery-quantity"><ElButton link type="primary" :aria-label="`查看${row.product.product_name}已交货销售票`" @click="shippingProduct = { orderId: row.order.id, productId: row.product.product_id }">{{ shipped[`${row.order.id}:${row.product.product_id}`] || 0 }}</ElButton><span>/ {{ row.product.order_quantity }}</span></span></template></ElTableColumn>

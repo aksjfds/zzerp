@@ -12,12 +12,13 @@ from modules.errors import DomainError
 from modules.planning.material_movements import ensure_plan_without_movements
 from modules.planning.persistence import (
     DepartmentWorkOrder,
+    PlanProductRoute,
     ProductionPlan,
     ProductionPlanItem,
 )
+from modules.planning.plan_design import lock_plan_products, prepare_plan_references
 from modules.planning.queries import load_plan
 from modules.planning.serializers import serialize_plans
-from modules.planning.snapshots import create_snapshot_routes, prepare_snapshots
 from modules.planning.work_orders import rebuild_work_orders
 
 
@@ -30,13 +31,10 @@ def ensure_revision(plan: ProductionPlan, expected_revision: int) -> None:
         )
 
 
-def create_plan_items(session, plan, items, snapshots):
+def create_plan_items(session, plan, items, references):
     for item in items:
-        record = ProductionPlanItem(production_plan_id=plan.id, customer_order_id=plan.customer_order_id,
-                                    **item.model_dump(exclude={"version", "preparation_parts"}), **snapshots[item.product_id])
-        session.add(record)
-        session.flush()
-        create_snapshot_routes(session, record)
+        session.add(ProductionPlanItem(production_plan_id=plan.id, customer_order_id=plan.customer_order_id,
+            product_id=item.product_id, plan_quantity=item.plan_quantity, **references[item.product_id]))
     session.flush()
 
 
@@ -76,9 +74,9 @@ def raise_plan_integrity_error(exc: IntegrityError) -> None:
 def create_plan(payload: ProductionPlanCreate) -> dict:
     try:
         with SessionLocal.begin() as session:
-            snapshots = prepare_snapshots(session, payload)
+            references = prepare_plan_references(session, payload)
             values = payload.model_dump(exclude={"items"})
-            values['customer_id'] = next(iter(snapshots.values()))['customer_id'] if payload.kind == 'order' else None
+            values['customer_id'] = next(iter(references.values()))['customer_id'] if payload.kind == 'order' else None
             values['plan_no'] = values['plan_no'].strip()
             if not values['plan_no']:
                 values['id'] = session.scalar(ProductionPlan.__table__.c.id.default.next_value())
@@ -86,7 +84,7 @@ def create_plan(payload: ProductionPlanCreate) -> dict:
             plan = ProductionPlan(**values)
             session.add(plan)
             session.flush()
-            create_plan_items(session, plan, payload.items, snapshots)
+            create_plan_items(session, plan, payload.items, references)
             return serialize_plans(session, [plan])[0]
     except IntegrityError as exc:
         raise_plan_integrity_error(exc)
@@ -106,7 +104,7 @@ def update_plan(plan_id: int, payload: ProductionPlanUpdate) -> dict:
                 )
 
             ensure_plan_without_movements(session, plan.id)
-            snapshots = prepare_snapshots(session, payload, plan)
+            references = prepare_plan_references(session, payload, plan)
             # Remove old customer-bound details before changing the plan customer.
             session.execute(delete(DepartmentWorkOrder).where(DepartmentWorkOrder.production_plan_id == plan.id))
             session.flush()
@@ -119,7 +117,7 @@ def update_plan(plan_id: int, payload: ProductionPlanUpdate) -> dict:
             plan.revision += 1
             plan.updated_at = utc_now()
             session.flush()
-            create_plan_items(session, plan, payload.items, snapshots)
+            create_plan_items(session, plan, payload.items, references)
             return serialize_plans(session, [plan])[0]
     except IntegrityError as exc:
         raise_plan_integrity_error(exc)
@@ -156,9 +154,12 @@ def change_plan_status(
             if session.scalar(frozen) is not None:
                 raise DomainError('plan_has_frozen_products', '请先解冻计划内的产品，再撤回确认', status_code=409)
             ensure_plan_without_movements(session, plan.id)
+            lock_plan_products(session, plan.id)
             session.execute(delete(DepartmentWorkOrder).where(
                 DepartmentWorkOrder.production_plan_id == plan.id))
+            session.execute(delete(PlanProductRoute).where(PlanProductRoute.production_plan_id == plan.id))
         if action == "confirm":
+            lock_plan_products(session, plan.id)
             rebuild_work_orders(session, plan)
             plan.confirmed_at = now
             plan.confirmed_by = actor_username
@@ -194,4 +195,5 @@ def delete_plan(plan_id: int, expected_revision: int) -> None:
         if session.scalar(frozen) is not None:
             raise DomainError('plan_has_frozen_products', '请先解冻计划内的产品，再删除计划', status_code=409)
 
+        lock_plan_products(session, plan.id)
         session.delete(plan)

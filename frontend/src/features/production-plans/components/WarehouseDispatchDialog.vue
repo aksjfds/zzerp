@@ -7,7 +7,7 @@ import { dispatchWarehouse, queryDispatchPlans, queryDispatchTargets, type Wareh
 import { dispatchPurchase, queryPurchaseDispatchTargets } from '../api/purchasing'
 import type { DepartmentWorkOrder } from '../api/plans'
 import { printElement } from '@/shared/printing/printElement'
-import ProductionDocumentSheet from './ProductionDocumentSheet.vue'
+import ProductionDocumentSheet from '@/shared/printing/ProductionDocumentSheet.vue'
 
 const props = defineProps<{ stock?: WarehouseStock; purchaseOrder?: DepartmentWorkOrder }>()
 const emit = defineEmits<{ close: []; saved: [] }>()

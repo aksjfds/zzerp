@@ -118,6 +118,7 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
       <ElTableColumn label="关联单号" width="180"><template #default="{ row }"><ElButton v-for="number in row.ticket_nos" :key="number" link type="primary" @click="traceNumber = number">{{ number }}</ElButton></template></ElTableColumn>
       <ElTableColumn label="操作" width="130"><template #default="{ row }">
         <ElButton v-if="!row.revoked_at && row.movement?.direction === 'issue' && (row.movement.ticket_no || row.movement.quality_status === 'scrap')" link type="primary" @click="print(row)">打印</ElButton>
+        <ElButton v-else-if="row.kind === 'sales'" link type="primary" @click="traceNumber = row.ticket_nos[0]">打印</ElButton>
         <span v-if="canOperate" :title="row.revoke_blocker || ''"><ElButton link type="danger" :disabled="saving || !row.can_revoke" @click="openRevoke(row)">撤回</ElButton></span>
       </template></ElTableColumn>
       <ElTableColumn class-name="data-secondary" label="备注" min-width="240"><template #default="{ row }">{{ row.note }}<div v-if="row.revoked_at" class="revocation-meta"><strong>撤回：{{ row.revoke_reason }}</strong><div>{{ row.revoked_by }} · {{ formatBusinessDateTime(row.revoked_at) }}</div></div></template></ElTableColumn>

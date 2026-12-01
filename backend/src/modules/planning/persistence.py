@@ -1,4 +1,4 @@
-"""Plan-owned product snapshots, route projections and production history."""
+"""Production plans, execution routes and production history."""
 
 from datetime import date, datetime
 from uuid import UUID
@@ -22,7 +22,9 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from modules.engineering.model_api import Product, ProductVersion
 
 JSON_TYPE = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
 
@@ -31,9 +33,7 @@ class DepartmentHandoffTicket(Base):
     __tablename__ = 'department_handoff_ticket'
     __table_args__ = (
         CheckConstraint("kind IN ('movement', 'warehouse', 'rework', 'repair', 'sales')", name='ck_handoff_kind'),
-        ForeignKeyConstraint(['customer_order_id', 'sales_product_id'], ['customer_order_item.order_id', 'customer_order_item.product_id'], name='fk_handoff_sales_item'),
-        ForeignKeyConstraint(['sales_lot_id', 'sales_product_id'], ['warehouse_lot.id', 'warehouse_lot.product_id'], name='fk_handoff_sales_lot', use_alter=True),
-        CheckConstraint("(kind = 'sales' AND work_order_id IS NULL AND customer_order_id IS NOT NULL AND sales_product_id IS NOT NULL AND sales_lot_id IS NOT NULL AND department_code = 'warehouse' AND target_work_order_id IS NULL AND target_department_code IS NULL AND source_units_per_item = 1 AND status IN ('pending', 'cancelled', 'received')) OR (kind <> 'sales' AND work_order_id IS NOT NULL AND customer_order_id IS NULL AND sales_product_id IS NULL AND sales_lot_id IS NULL)", name='ck_handoff_sales'),
+        CheckConstraint("(kind = 'sales' AND work_order_id IS NULL AND customer_order_id IS NOT NULL AND department_code = 'warehouse' AND target_work_order_id IS NULL AND target_department_code IS NULL AND source_units_per_item = 1 AND status IN ('pending', 'cancelled', 'received')) OR (kind <> 'sales' AND work_order_id IS NOT NULL AND customer_order_id IS NULL)", name='ck_handoff_sales'),
         CheckConstraint("status IN ('pending', 'confirmed', 'received', 'cancelled', 'revoked')", name='ck_handoff_status'),
         CheckConstraint('revision > 0', name='ck_handoff_revision'),
         CheckConstraint('quantity > 0 AND quantity <= 9007199254740991 AND source_units_per_item > 0', name='ck_handoff_quantity'),
@@ -47,16 +47,11 @@ class DepartmentHandoffTicket(Base):
         Index('idx_handoff_target', 'target_work_order_id', 'id'),
         Index('idx_handoff_department', 'department_code', 'status', 'id'),
         Index('idx_handoff_recipient', 'target_department_code', 'status', 'id'),
-        Index('idx_handoff_pending_stock', text("((payload->'command'->>'frozen_lot_id')::BIGINT)"), postgresql_where=text("kind = 'warehouse' AND status = 'pending'")),
-        Index('idx_handoff_sales_lot', 'sales_lot_id', 'status'),
-        Index('idx_handoff_sales_order', 'customer_order_id', 'sales_product_id', 'status'),
-        Index('idx_handoff_sales_request', text("(payload->>'request_id')"), postgresql_where=text("kind = 'sales'")),
+        Index('idx_handoff_sales_order', 'customer_order_id', 'status'),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     work_order_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('department_work_order.id', ondelete='CASCADE'), nullable=True)
-    customer_order_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    sales_product_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    sales_lot_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    customer_order_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('customer_order.id'), nullable=True)
     department_code: Mapped[str] = mapped_column(Text, ForeignKey('production_department.code'), nullable=False)
     target_department_code: Mapped[str | None] = mapped_column(Text, ForeignKey('production_department.code'), nullable=True)
     target_work_order_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('department_work_order.id'), nullable=True)
@@ -216,15 +211,17 @@ class ProductionPlanItem(Base):
         ForeignKeyConstraint(["production_plan_id"], ["production_plan.id"],
             name="fk_production_plan_item_plan", ondelete="CASCADE"),
         ForeignKeyConstraint(["product_id", "customer_id"], ["product.id", "product.customer_id"], name="fk_production_plan_item_product"),
+        ForeignKeyConstraint(["product_id", "version"], ["product_version.product_id", "product_version.version"], name="fk_production_plan_item_version"),
         ForeignKeyConstraint(['production_plan_id', 'customer_order_id'], ['production_plan.id', 'production_plan.customer_order_id']),
-        ForeignKeyConstraint(['customer_order_id', 'product_id'], ['customer_order_item.order_id', 'customer_order_item.product_id']),
+        ForeignKeyConstraint(['customer_order_id', 'product_id', 'version'],
+            ['customer_order_item.order_id', 'customer_order_item.product_id', 'customer_order_item.version'],
+            name='fk_production_plan_item_order_version'),
         CheckConstraint("version > 0", name="ck_plan_item_version"),
         CheckConstraint("jsonb_typeof(preparation_parts) = 'array'", name='ck_plan_item_preparation_parts'),
         CheckConstraint("customer_order_id IS NULL OR preparation_parts = '[]'::jsonb", name='ck_plan_item_order_without_preparation'),
         CheckConstraint("freeze_note IS NULL OR (length(freeze_note) <= 1000 AND freeze_note ~ '[^[:space:]]')", name="ck_plan_item_freeze_note"),
-        CheckConstraint("length(btrim(version_value)) BETWEEN 1 AND 100", name="ck_plan_item_version_value"),
         CheckConstraint("plan_quantity > 0", name="ck_production_plan_item_plan_quantity"),
-        Index("idx_production_plan_item_product", "product_id"),
+        Index("idx_production_plan_item_product_version", "product_id", "version"),
     )
     production_plan_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     product_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -233,13 +230,25 @@ class ProductionPlanItem(Base):
     freeze_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     plan_quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
-    version_value: Mapped[str] = mapped_column(Text, nullable=False)
-    product_name: Mapped[str] = mapped_column(Text, nullable=False)
-    factory_code: Mapped[str] = mapped_column(Text, nullable=False)
-    customer_code: Mapped[str] = mapped_column(Text, nullable=False)
-    bom_snapshot: Mapped[list[dict]] = mapped_column(JSON_TYPE, nullable=False)
     preparation_parts: Mapped[list[dict]] = mapped_column(JSON_TYPE, nullable=False, default=list, server_default=text("'[]'"))
-    process_flow_snapshot: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False)
+    product: Mapped[Product] = relationship(viewonly=True, lazy="joined", innerjoin=True)
+    design_version: Mapped[ProductVersion] = relationship(viewonly=True, lazy="joined", innerjoin=True)
+
+    @property
+    def product_name(self) -> str:
+        return self.product.product_name
+
+    @property
+    def factory_code(self) -> str:
+        return self.product.factory_code
+
+    @property
+    def customer_code(self) -> str:
+        return self.product.customer_code
+
+    @property
+    def version_value(self) -> str:
+        return self.design_version.value
 
 
 
@@ -608,12 +617,28 @@ class WarehouseAllocation(Base):
     quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
+class HandoffStockAllocation(Base):
+    __tablename__ = 'handoff_stock_allocation'
+    __table_args__ = (
+        ForeignKeyConstraint(['lot_id', 'product_id'], ['warehouse_lot.id', 'warehouse_lot.product_id'], name='fk_handoff_allocation_lot'),
+        ForeignKeyConstraint(['customer_order_id', 'product_id'], ['customer_order_item.order_id', 'customer_order_item.product_id'], name='fk_handoff_allocation_item'),
+        CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_handoff_allocation_quantity'),
+        Index('idx_handoff_allocation_lot', 'lot_id'),
+    )
+    handoff_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_handoff_ticket.id', ondelete='CASCADE'), primary_key=True)
+    lot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    product_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    customer_order_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class MaterialRequest(Base):
     __tablename__ = 'material_request'
     __table_args__ = (
         CheckConstraint("status IN ('pending', 'ticketed', 'rejected', 'cancelled')", name='ck_material_request_status'),
         CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_material_request_quantity'),
         CheckConstraint('revision > 0', name='ck_material_request_revision'),
+        CheckConstraint("jsonb_typeof(stock_group) = 'object' AND stock_group ? 'key'", name='ck_material_request_stock_group'),
         CheckConstraint("(status = 'ticketed') = (handoff_id IS NOT NULL)", name='ck_material_request_handoff'),
         CheckConstraint("(status = 'pending' AND handled_at IS NULL AND handled_by IS NULL) OR (status <> 'pending' AND handled_at IS NOT NULL AND handled_by IS NOT NULL)", name='ck_material_request_handled'),
         UniqueConstraint('request_id', name='uq_material_request_uuid'),
@@ -624,7 +649,7 @@ class MaterialRequest(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     work_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order.id', ondelete='CASCADE'), nullable=False)
     warehouse_order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('department_work_order.id', ondelete='CASCADE'), nullable=False)
-    lot_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('warehouse_lot.id'), nullable=False)
+    stock_group: Mapped[dict] = mapped_column(JSON_TYPE, nullable=False)
     quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)
     note: Mapped[str] = mapped_column(Text, nullable=False, default='', server_default=text("''"))
     status: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'pending'"))

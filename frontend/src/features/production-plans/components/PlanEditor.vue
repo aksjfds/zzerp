@@ -5,7 +5,7 @@ import { getApiErrorDetail } from '@/api/request'
 import { queryProductVersions, type ProductVersionChoice } from '@/features/process-designer'
 import { queryOrders, getOrder, type CustomerOrder } from '@/features/customer-orders'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
-import PlanProductSnapshot from './PlanProductSnapshot.vue'
+import PlanProductDesign from './PlanProductDesign.vue'
 import { queryPlanProducts, queryPreparationParts, savePlan, type PlanProduct, type PreparationPartChoice } from '../api/plans'
 import type { PreparationPart, ProductionPlan, ProductionPlanInput, ProductionPlanItemInput } from '../domain/types'
 
@@ -35,8 +35,8 @@ const versionError = ref('')
 let versionSequence = 0
 const productLoading = ref(false)
 const saving = ref(false)
-const snapshotProductId = ref<number>()
-function closeSnapshot(visible: boolean) { if (!visible) snapshotProductId.value = undefined }
+const designProductId = ref<number>()
+function closeDesign(visible: boolean) { if (!visible) designProductId.value = undefined }
 const productError = ref('')
 const partOptions = ref<Record<number, PreparationPartChoice[]>>({})
 const partsLoading = ref(false), partsError = ref('')
@@ -86,7 +86,7 @@ async function loadPartOptions() {
   partsLoading.value = true
   try {
     const values = await Promise.all(items.map(async item => [item.product_id,
-      item.version ? await queryPreparationParts(item.product_id, item.version, props.plan?.id) : []] as const))
+      item.version ? await queryPreparationParts(item.product_id, item.version) : []] as const))
     if (active && current === partsRevision) partOptions.value = Object.fromEntries(values)
   } catch (cause) {
     if (active && current === partsRevision) partsError.value = getApiErrorDetail(cause)?.message || '配件及首步加载失败'
@@ -263,14 +263,14 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
     </ElFormItem>
     <section v-for="(item, index) in form.items" :key="item.product_id" class="product-item card-motion">
       <span class="line-number">明细 {{ String(index + 1).padStart(2, '0') }}</span>
-      <div v-if="readonly"><h3>{{ productLabel(item.product_id) }}</h3><button type="button" class="snapshot-link" @click="snapshotProductId = item.product_id">查看计划产品快照</button></div>
+      <div v-if="readonly"><h3>{{ productLabel(item.product_id) }}</h3><button type="button" class="design-link" @click="designProductId = item.product_id">查看计划产品设计</button></div>
       <h3 v-else>{{ productLabel(item.product_id) }}</h3>
       <ElFormItem v-if="!readonly && form.kind === 'stock'" label="版本" required>
-        <ElSelect v-model="item.version" :loading="versionLoading" :disabled="versionLoading || !!versionError" placeholder="选择创建快照的版本" @change="changeVersion(item)">
+        <ElSelect v-model="item.version" :loading="versionLoading" :disabled="versionLoading || !!versionError" placeholder="选择工程版本" @change="changeVersion(item)">
           <ElOption v-for="version in appearanceVersions[item.product_id] || []" :key="version.version" :value="version.version" :label="version.value" />
         </ElSelect>
       </ElFormItem>
-      <p v-else class="snapshot-source">{{ productVersionValue(item.product_id) }}</p>
+      <p v-else class="design-version">{{ productVersionValue(item.product_id) }}</p>
       <ElFormItem v-if="form.kind === 'stock'" label="备料类型" required>
         <span v-if="readonly">{{ isParts(item) ? '生产配件' : '生产成品' }}</span>
         <ElRadioGroup v-else v-model="item.preparationType" @change="changePreparationType(item)">
@@ -286,7 +286,8 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
           </ElSelect>
         </ElFormItem>
         <section v-for="part in item.preparation_parts || []" :key="part.part_node_id" class="preparation-part card-motion">
-          <h4>{{ partChoice(item.product_id, part)?.part_no }} · {{ partChoice(item.product_id, part)?.part_name }}</h4>
+          <h4 v-if="partChoice(item.product_id, part)">{{ partChoice(item.product_id, part)?.part_no }} · {{ partChoice(item.product_id, part)?.part_name }}</h4>
+          <h4 v-else>配件已移除，请重新选择</h4>
           <ElFormItem label="第一步" required><ElSelect v-model="part.first_department_node_id" placeholder="选择一个首步">
             <ElOption v-for="first in partChoice(item.product_id, part)?.first_departments || []" :key="first.id" :value="first.id" :label="first.name" />
           </ElSelect></ElFormItem>
@@ -305,8 +306,8 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
     <footer v-if="!readonly" class="form-submit">
     <ElButton v-if="!readonly" type="primary" native-type="submit" :loading="saving" :disabled="productLoading || versionLoading || partsLoading || !!productError || !!versionError || !!partsError">{{ plan ? '保存计划' : '创建计划' }}</ElButton></footer>
   </ElForm>
-  <ElDialog :model-value="snapshotProductId !== undefined" @update:model-value="closeSnapshot" title="计划产品快照" width="min(1120px, 96vw)" destroy-on-close>
-    <PlanProductSnapshot v-if="snapshotProductId && plan" :key="`${plan.id}:${snapshotProductId}`" :plan-id="plan.id" :product-id="snapshotProductId" />
+  <ElDialog :model-value="designProductId !== undefined" @update:model-value="closeDesign" title="计划产品设计" width="min(1120px, 96vw)" destroy-on-close>
+    <PlanProductDesign v-if="designProductId && plan" :key="`${plan.id}:${designProductId}`" :plan-id="plan.id" :product-id="designProductId" />
   </ElDialog>
 </template>
 
@@ -327,6 +328,6 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
 .line-number { display: block; margin-bottom: 8px; font-size: 11px; color: var(--erp-text-muted); }.product-item :deep(.el-input-number) { width: 100%; }.product-item .plan-form { margin-top: 16px; }
 
 .form-submit { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; padding-top: 24px; border-top: 1px solid var(--erp-border); }
-.snapshot-source { font-size: 12px; color: var(--erp-text-muted); }
-.snapshot-link { min-height: 44px; padding: 8px 0; border: 0; background: transparent; color: var(--erp-primary); font: inherit; font-size: 14px; cursor: pointer; }
+.design-version { font-size: 12px; color: var(--erp-text-muted); }
+.design-link { min-height: 44px; padding: 8px 0; border: 0; background: transparent; color: var(--erp-primary); font: inherit; font-size: 14px; cursor: pointer; }
 </style>

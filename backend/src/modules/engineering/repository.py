@@ -12,7 +12,7 @@ from modules.engineering.persistence import (
     ProductProcessFlow,
     ProductVersion,
 )
-from modules.engineering.routing import synchronize_routes
+from modules.engineering.routing import assembly_generation_routes, synchronize_routes
 from modules.sales.customer_api import customer_ids_matching_name
 
 
@@ -132,8 +132,14 @@ class EngineeringProductRepository:
         self, product: Product, product_version: int, flow_json: dict
     ) -> None:
         payload = ProcessFlowPayload.model_validate(flow_json)
+        process_flow = self.process_flow_for_update(product, product_version)
+        if process_flow is not None:
+            previous = ProcessFlowPayload.model_validate(process_flow.flow_json)
+            payload.assembly_bom_labels = previous.assembly_bom_labels
+        if payload.assembly_bom_labels:
+            generators = assembly_generation_routes(payload)
+            payload.assembly_bom_labels = {key: value for key, value in payload.assembly_bom_labels.items() if key in generators} or None
         drawing = payload.model_dump(exclude_none=True)
-        process_flow = self._process_flow_for_update(product, product_version)
         if process_flow is None:
             process_flow = ProductProcessFlow(product_version=product_version, flow_json=drawing)
             product.process_flows.append(process_flow)
@@ -147,7 +153,7 @@ class EngineeringProductRepository:
     def set_process_flow_draft(
         self, product: Product, product_version: int, flow_json: dict | None
     ) -> None:
-        process_flow = self._process_flow_for_update(product, product_version)
+        process_flow = self.process_flow_for_update(product, product_version)
         if process_flow is None:
             product.process_flows.append(
                 ProductProcessFlow(
@@ -158,7 +164,7 @@ class EngineeringProductRepository:
         else:
             process_flow.draft_flow_json = flow_json
 
-    def _process_flow_for_update(
+    def process_flow_for_update(
         self,
         product: Product,
         product_version: int,
@@ -171,6 +177,7 @@ class EngineeringProductRepository:
                     ProductProcessFlow.product_version == product_version,
                 )
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
         if stored is not None and stored not in product.process_flows:
             product.process_flows.append(stored)

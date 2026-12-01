@@ -25,8 +25,8 @@ from modules.planning.persistence import (
     QcRepairCase,
     QcReworkEvent,
 )
+from modules.planning.plan_design import handoff_contexts, item_key
 from modules.planning.quality_queries import order_labels
-from modules.planning.snapshots import handoff_contexts, item_key
 from modules.planning.work_order_access import require_product_unfrozen
 
 

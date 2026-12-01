@@ -1,13 +1,15 @@
-import { ref, type Ref } from 'vue'
+import { ref, type ComputedRef, type Ref } from 'vue'
 import type { Router } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
 import type { ApiErrorDetail } from '@/api/types'
 import type { useEngineeringProductsStore } from '../stores/engineeringProducts'
 import {
+  type AssemblyBomLabelUpdate,
   type BomItem,
   type EngineeringProduct,
   type ProcessFlow,
+  type ProductEditSection,
   type ProductFields,
   type ProductForm,
 } from '../domain/types'
@@ -20,10 +22,11 @@ export type FlowEditorApi = {
 
 type EditorFormApi = {
   applyProduct: (product: EngineeringProduct) => void
+  assemblyUpdates: ComputedRef<AssemblyBomLabelUpdate[]>
   bomSnapshot: Ref<string>
   flowSnapshot: Ref<string>
   form: ProductForm
-  markSaved: (sections: Array<'base' | 'bom' | 'flow'>) => void
+  markSaved: (sections: ProductEditSection[]) => void
   normalizedBom: () => BomItem[]
   normalizedFields: () => ProductFields
   validateBom: () => string | null
@@ -40,7 +43,7 @@ type Options = EditorFormApi & {
 
 export function useProductSaveActions(options: Options) {
   const {
-    applyProduct, bomSnapshot, editorReady, flowEditor, flowSnapshot, form,
+    applyProduct, assemblyUpdates, bomSnapshot, editorReady, flowEditor, flowSnapshot, form,
     markSaved, normalizedBom, normalizedFields, productId, router, store,
     validateBase, validateBom,
   } = options
@@ -55,20 +58,25 @@ export function useProductSaveActions(options: Options) {
       const product = await store.createProduct(form)
       applyProduct(product)
       editorReady.value = true
-      markSaved(['base', 'bom', 'flow'])
-      ElMessage.success('基础信息和 BOM 已保存，请继续配置流程')
-      await router.replace(`/products/${product.id}`)
+      markSaved(['base', 'bom', 'assembly', 'flow'])
+      ElMessage.success('产品已创建')
+      await router.replace({ path: `/products/${product.id}`, query: { mode: 'view' } })
     } catch (error) {
       showSaveError(error, '产品创建失败')
     }
   }
 
-  async function saveBom() {
-    if (!productId.value || form.revision === null || form.version === null) return
+  async function saveBom(): Promise<boolean> {
+    if (!productId.value || form.revision === null || form.version === null) return false
     const bomError = validateBom()
-    if (bomError) return ElMessage.error(bomError)
+    if (bomError) {
+      ElMessage.error(bomError)
+      return false
+    }
     try {
-      const localFlow = flowEditor.value?.getGraphData() ?? form.process_flow
+      const localFlow = flowSnapshot.value !== JSON.stringify(form.process_flow)
+        ? flowEditor.value?.getGraphData() ?? form.process_flow
+        : undefined
       const product = await store.saveProductBom(
         productId.value,
         form.revision,
@@ -78,23 +86,47 @@ export function useProductSaveActions(options: Options) {
       form.version = product.version
       form.revision = product.revision
       form.bom_items = product.bom_items.map((item) => ({ ...item }))
-      form.process_flow = localFlow
+      form.assembly_bom_items = product.assembly_bom_items
+      markSaved(['assembly'])
+      form.process_flow = localFlow ?? product.process_flow
       flowEditor.value?.reload(form.process_flow)
       bomSnapshot.value = JSON.stringify(form.bom_items)
       flowSnapshot.value = JSON.stringify(product.process_flow)
       ElMessage.success('BOM 已保存')
+      return true
     } catch (error) {
       showSaveError(error, 'BOM 保存失败')
+      return false
     }
   }
 
-  async function saveProductInfo() {
-    if (!productId.value || form.revision === null || !await validateBase()) return
+  async function saveAssemblyBom(): Promise<boolean> {
+    if (!productId.value || form.revision === null || form.version === null || !assemblyUpdates.value.length) return false
+    if (assemblyUpdates.value.some(item => item.assembly_no === '' || item.assembly_name === '')) {
+      ElMessage.error('厂编和装配体名称不能为空')
+      return false
+    }
+    try {
+      const product = await store.saveAssemblyBom(productId.value, form.revision, form.version, assemblyUpdates.value)
+      form.revision = product.revision
+      form.assembly_bom_items = product.assembly_bom_items
+      markSaved(['assembly'])
+      ElMessage.success('装配体BOM已保存')
+      return true
+    } catch (error) {
+      showSaveError(error, '装配体BOM保存失败')
+      return false
+    }
+  }
+
+  async function saveProductInfo(): Promise<boolean> {
+    if (!productId.value || form.revision === null || form.version === null || !await validateBase()) return false
     try {
       const fields = normalizedFields()
       const product = await store.saveProductInfo(
         productId.value,
         form.revision,
+        form.version,
         fields,
       )
       Object.assign(form, fields, {
@@ -104,20 +136,19 @@ export function useProductSaveActions(options: Options) {
         factory_code: product.factory_code,
         customer_code: product.customer_code,
         revision: product.revision,
+        assembly_bom_items: product.assembly_bom_items,
       })
-      form.process_flow = product.process_flow
-      form.process_flow_is_draft = product.process_flow_is_draft
-      flowEditor.value?.reload(product.process_flow)
-      flowSnapshot.value = JSON.stringify(product.process_flow)
-      markSaved(['base', 'flow'])
+      markSaved(['base', 'assembly'])
       ElMessage.success('产品基础信息已保存')
+      return true
     } catch (error) {
       showSaveError(error, '产品基础信息保存失败')
+      return false
     }
   }
 
-  async function saveFlow() {
-    if (!productId.value || form.revision === null || form.version === null || !flowEditor.value) return
+  async function saveFlow(): Promise<boolean> {
+    if (!productId.value || form.revision === null || form.version === null || !flowEditor.value) return false
     flowSaveError.value = null
     form.process_flow = flowEditor.value.getGraphData()
     try {
@@ -129,18 +160,21 @@ export function useProductSaveActions(options: Options) {
       )
       form.version = product.version
       form.revision = product.revision
+      form.assembly_bom_items = product.assembly_bom_items
       form.process_flow = product.process_flow
       form.process_flow_is_draft = product.process_flow_is_draft
       flowEditor.value.reload(product.process_flow)
-      markSaved(['flow'])
+      markSaved(['flow', 'assembly'])
       ElMessage.success('工序流程已保存')
+      return true
     } catch (error) {
       showSaveError(error, '流程保存失败', true)
+      return false
     }
   }
 
-  async function saveFlowDraft() {
-    if (!productId.value || form.revision === null || form.version === null || !flowEditor.value) return
+  async function saveFlowDraft(): Promise<boolean> {
+    if (!productId.value || form.revision === null || form.version === null || !flowEditor.value) return false
     flowSaveError.value = null
     form.process_flow = flowEditor.value.getGraphData()
     try {
@@ -157,8 +191,10 @@ export function useProductSaveActions(options: Options) {
       flowEditor.value.reload(product.process_flow)
       markSaved(['flow'])
       ElMessage.success('流程草稿已保存')
+      return true
     } catch (error) {
       showSaveError(error, '流程暂存失败', true)
+      return false
     }
   }
 
@@ -186,6 +222,7 @@ export function useProductSaveActions(options: Options) {
     clearFlowSaveError,
     createProduct,
     flowSaveError,
+    saveAssemblyBom,
     saveBom,
     saveFlow,
     saveFlowDraft,

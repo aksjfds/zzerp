@@ -9,7 +9,7 @@ from schemas.planning import PlanningModel
 class MaterialRequestCreate(PlanningModel):
     work_order_id: int = Field(strict=True, gt=0)
     warehouse_order_id: int = Field(strict=True, gt=0)
-    lot_id: int = Field(strict=True, gt=0)
+    group_key: str = Field(pattern=r'^[0-9a-f]{64}$')
     quantity: int = Field(strict=True, gt=0, le=9007199254740991)
     note: str = Field(default='', max_length=1000)
     request_id: UUID

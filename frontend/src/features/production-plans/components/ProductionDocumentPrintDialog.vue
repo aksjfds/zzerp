@@ -2,16 +2,19 @@
 import { formatBusinessDateTime } from '@/shared/format/dateTime'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { SalesHandoffSheet } from '@/features/handoff-documents'
 import { printElement } from '@/shared/printing/printElement'
+import ProductionDocumentSheet from '@/shared/printing/ProductionDocumentSheet.vue'
 import type { DepartmentLedgerMovement, HandoffTicket } from '../api/plans'
 import type { WarehousePick } from '../api/warehouse'
 import type { QualityRow } from '../api/quality'
-import ProductionDocumentSheet from './ProductionDocumentSheet.vue'
 
 const props = defineProps<{ inline?: boolean; document: { kind: 'handoff'; record: HandoffTicket } | { kind: 'quality'; record: QualityRow } | { kind: 'issue'; record: DepartmentLedgerMovement } | { kind: 'warehouse'; record: WarehousePick } }>()
 const emit = defineEmits<{ close: [] }>()
 const sheet = ref<HTMLElement>()
 const printing = ref(false)
+const sales = computed(() => props.document.kind === 'handoff' && props.document.record.kind === 'sales'
+  ? props.document.record : undefined)
 const title = computed(() => {
   const doc = props.document
   if (doc.kind === 'quality') return 'QC质检单'
@@ -79,9 +82,15 @@ defineExpose({ print })
 </script>
 
 <template>
-  <div v-if="inline" ref="sheet"><ProductionDocumentSheet :title="title" :number="number" :fields="fields" :time="document.kind === 'quality' ? undefined : document.record.created_at" :quality="document.kind === 'quality'" /></div>
+  <div v-if="inline" ref="sheet">
+    <SalesHandoffSheet v-if="sales" :record="sales" />
+    <ProductionDocumentSheet v-else :title="title" :number="number" :fields="fields" :time="document.kind === 'quality' ? undefined : document.record.created_at" :quality="document.kind === 'quality'" />
+  </div>
   <ElDialog v-else :model-value="true" :title="title" width="min(760px, 96vw)" :close-on-click-modal="!printing" :close-on-press-escape="!printing" :show-close="!printing" @close="emit('close')">
-    <div ref="sheet"><ProductionDocumentSheet :title="title" :number="number" :fields="fields" :time="document.kind === 'quality' ? undefined : document.record.created_at" :quality="document.kind === 'quality'" /></div>
+    <div ref="sheet">
+      <SalesHandoffSheet v-if="sales" :record="sales" />
+      <ProductionDocumentSheet v-else :title="title" :number="number" :fields="fields" :time="document.kind === 'quality' ? undefined : document.record.created_at" :quality="document.kind === 'quality'" />
+    </div>
     <template #footer><ElButton :disabled="printing" @click="emit('close')">关闭</ElButton><ElButton type="primary" :loading="printing" @click="print">打印</ElButton></template>
   </ElDialog>
 </template>

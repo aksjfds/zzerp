@@ -3,6 +3,7 @@
 from modules.engineering.commands import (
     replace_product_bom,
     save_product_process_flow_draft,
+    update_assembly_bom,
     update_product_info,
     update_product_process_flow,
 )
@@ -12,6 +13,7 @@ __all__ = [
     "create_product_version",
     "replace_product_bom",
     "save_product_process_flow_draft",
+    "update_assembly_bom",
     "update_product_info",
     "update_product_process_flow",
 ]

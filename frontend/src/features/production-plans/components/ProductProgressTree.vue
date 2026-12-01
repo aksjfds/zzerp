@@ -45,7 +45,7 @@ async function saveSchedule() {
   } finally { if (active) saving.value = false }
 }
 const percentage = computed(() => quantityPercentage(props.product.completed_quantity, props.product.plan_quantity))
-const completedLabel = computed(() => props.product.preparation_type === 'parts' ? '配件完成' : '成品入仓')
+const completedLabel = computed(() => props.product.preparation_type === 'parts' ? '配件完成' : '成品入库')
 const regionId = computed(() => `product-route-${props.planId}-${props.product.product_id}`)
 const statuses = { draft: '草稿', confirmed: '已确认', cancelled: '已取消', completed: '已完成' }
 const status = computed(() => orders.value[0] ? statuses[orders.value[0].plan_status] : '—')

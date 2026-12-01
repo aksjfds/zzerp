@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 
 from pydantic import Field, model_validator
@@ -7,7 +8,6 @@ from schemas.planning import PlanningModel
 
 class SalesDispatchLine(PlanningModel):
     product_id: int = Field(gt=0)
-    lot_id: int = Field(gt=0)
     quantity: int = Field(strict=True, gt=0, le=2147483647)
 
 
@@ -17,18 +17,19 @@ class SalesDispatchCreate(PlanningModel):
     lines: list[SalesDispatchLine] = Field(min_length=1, max_length=200)
 
     @model_validator(mode='after')
-    def unique_lots(self):
-        if len({line.lot_id for line in self.lines}) != len(self.lines):
-            raise ValueError('同一库存只能选择一次')
+    def unique_products(self):
+        if len({line.product_id for line in self.lines}) != len(self.lines):
+            raise ValueError('同一成品只能填写一次出库数')
         return self
 
 
 class SalesStockChoice(PlanningModel):
-    id: int
     product_id: int
+    stock_location: Literal['finished']
+    factory_code: str
+    product_name: str
     version_value: str
-    available_quantity: int
-    arrival_date: str
+    available_quantity: str
 
 
 class SalesStockChoicesEnvelope(PlanningModel):
@@ -37,4 +38,4 @@ class SalesStockChoicesEnvelope(PlanningModel):
 
 
 class SalesDispatchEnvelope(PlanningModel):
-    ids: list[int]
+    id: int

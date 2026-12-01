@@ -24,8 +24,8 @@ from modules.planning.persistence import (
     WarehouseAllocation,
     WarehouseLot,
 )
+from modules.planning.plan_design import route_key, route_references
 from modules.planning.queries import load_plan
-from modules.planning.snapshots import route_key, route_references
 from modules.planning.warehouse_stock import (
     has_stock_commitments,
 )
@@ -181,7 +181,7 @@ def revocation_blocker(session, kind, row, order, *, department_scope, plan_stat
     if kind in {'frozen_receipt', 'cleanup_receipt'} and department_scope != 'warehouse':
         return '冻结转仓到料仅仓库可撤回'
     if kind in {'movement', 'rework'} and department_scope in {'purchase', 'finished'}:
-        return '外购及成品入仓由仓库负责'
+        return '外购及成品入库由仓库负责'
     if plan_status not in {'confirmed', 'completed'}:
         return '仅已确认或已完成计划允许撤回操作'
     try:

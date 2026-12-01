@@ -24,7 +24,7 @@ from modules.planning.persistence import (
     WarehouseLot,
     WarehousePick,
 )
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
     material_labels,
@@ -102,8 +102,13 @@ def stock_page(session, statement, balances, page, page_size, table_filters=None
     total = session.scalar(select_current(func.count()).select_from(statement.subquery())) or 0
     rows = session.execute(statement.order_by(*time_ordering(table_filters, {'arrival_date': balances.c.arrived_at}, (balances.c.arrived_at.desc(), balances.c.lot_id.desc())))
                            .offset((page - 1) * page_size).limit(page_size)).all()
+    return serialize_stock_rows(session, rows), total
+
+
+def serialize_stock_rows(session, rows, *, lots=None):
     labels = material_labels(session, {row.order_id for row in rows if row.order_id is not None})
-    lots = {lot.id: lot for lot in session.scalars(select_current(WarehouseLot).where(WarehouseLot.id.in_({row.lot_id for row in rows})))}
+    if lots is None:
+        lots = {lot.id: lot for lot in session.scalars(select_current(WarehouseLot).where(WarehouseLot.id.in_({row.lot_id for row in rows})))}
     names = department_names(session)
     sources = stock_source_labels(session, lots.values(), names)
     return [{'stock_location': row.stock_location, 'id': row.lot_id, 'product_id': row.product_id, 'material_key': row.material_key,
@@ -115,7 +120,7 @@ def stock_page(session, statement, balances, page, page_size, table_filters=None
         'product': lots[row.lot_id].product_label if row.order_id is None else f"{labels[row.order_id]['factory_code']} · {labels[row.order_id]['product_name']}",
         'material': '成品' if row.stock_location == 'finished' else lots[row.lot_id].material_label if lots[row.lot_id].material_label else f"{labels[row.order_id]['material_no']} · {labels[row.order_id]['material_name']}",
         'available_quantity': str(int(row.available)), 'reserved_quantity': str(int(row.reserved_quantity)),
-        'arrival_date': business_iso(row.arrived_at)} for row in rows], total
+        'arrival_date': business_iso(row.arrived_at, seconds=True)} for row in rows]
 
 
 

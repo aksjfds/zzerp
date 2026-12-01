@@ -5,12 +5,13 @@ from decimal import Decimal
 
 from database import SessionLocal
 from domain.time import business_now
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import func, select, tuple_
 
 from modules.customer_orders.order_api import (
     order_dates_projection,
     order_source_records,
 )
+from modules.engineering.model_api import Product
 from modules.errors import DomainError
 from modules.organization.read_api import department_names
 from modules.planning.completion import completed_quantities
@@ -20,12 +21,12 @@ from modules.planning.persistence import (
     ProductionPlan,
     ProductionPlanItem,
 )
-from modules.planning.report_workbook import ReportColumn, ReportSheet, build_workbook
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
     item_key,
     order_department_filter,
-    snapshot_department_orders,
+    plan_department_orders,
 )
+from modules.planning.report_workbook import ReportColumn, ReportSheet, build_workbook
 from modules.planning.work_orders import serialize_work_orders
 from modules.sales.customer_api import customer_names_by_ids
 
@@ -93,7 +94,7 @@ def report_batches(session, statement, department_code, product=""):
             orders_query = orders_query.where(order_department_filter(department_code))
         rows = session.execute(orders_query).all()
         orders = serialize_work_orders(session, rows, include_components=False, include_assignments=False)
-        ranks = snapshot_department_orders(session, {item_key(order) for order, _ in rows})
+        ranks = plan_department_orders(session, {item_key(order) for order, _ in rows})
         by_id = {plan.id: plan for plan in plans}
         orders.sort(key=lambda order: (sources.get(by_id[order['production_plan_id']].customer_order_id, {}).get('delivery_date') or date.max,
             order['production_plan_id'], order['product_id'],
@@ -169,11 +170,9 @@ def export_production_report(*, report_type, department_code, plan_nos, delivery
         statement = report_plan_query(None, delivery_from, delivery_to, department_code, plan_nos=selected)
         if product.strip():
             term = product.strip()
-            matching_plans = select(ProductionPlanItem.production_plan_id).where(or_(
-                ProductionPlanItem.factory_code.icontains(term, autoescape=True),
-                ProductionPlanItem.product_name.icontains(term, autoescape=True))).union(
-                    select(DepartmentWorkOrder.production_plan_id).where(
-                        DepartmentWorkOrder.id.in_(matching_material_orders(term))))
+            matching_plans = select(ProductionPlanItem.production_plan_id).join(Product, Product.id == ProductionPlanItem.product_id).where(
+                Product.factory_code.icontains(term, autoescape=True) | Product.product_name.icontains(term, autoescape=True),
+            ).union(select(DepartmentWorkOrder.production_plan_id).where(DepartmentWorkOrder.id.in_(matching_material_orders(term))))
             statement = statement.where(ProductionPlan.id.in_(matching_plans))
         if session.scalar(statement.limit(1)) is None:
             raise DomainError('report_empty', '筛选范围内暂无可导出数据', status_code=404)

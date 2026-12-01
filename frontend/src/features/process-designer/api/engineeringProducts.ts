@@ -1,6 +1,7 @@
 import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import { service } from '@/api/request'
 import type {
+  AssemblyBomLabelUpdate,
   BomItem,
   CreateProductPayload,
   EngineeringProduct,
@@ -51,11 +52,12 @@ export async function createProduct(payload: CreateProductPayload) {
 export async function updateProductInfo(
   productId: number,
   expectedRevision: number,
+  productVersion: number,
   payload: ProductFields,
 ) {
   const response = await service.put<{ data: EngineeringProduct }>(
     `/products/${productId}`,
-    { ...payload, expected_revision: expectedRevision },
+    { ...payload, expected_revision: expectedRevision, product_version: productVersion },
   )
   return response.data.data
 }
@@ -83,6 +85,13 @@ export async function updateProductProcessFlow(
     `/products/${productId}/process-flow`,
     { expected_revision: expectedRevision, product_version: productVersion, process_flow: processFlow },
   )
+  return response.data.data
+}
+
+export async function updateAssemblyBom(productId: number, expectedRevision: number, productVersion: number, items: AssemblyBomLabelUpdate[]) {
+  const response = await service.put<{ data: EngineeringProduct }>(`/products/${productId}/assembly-bom`, {
+    expected_revision: expectedRevision, product_version: productVersion, items,
+  })
   return response.data.data
 }
 

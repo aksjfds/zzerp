@@ -1,4 +1,4 @@
-"""Physical material identity independent of plan snapshot node IDs."""
+"""Physical material identity independent of plan route node IDs."""
 
 import json
 from hashlib import sha256
@@ -28,7 +28,7 @@ def finished_source_units(context, material_id):
     target = context['product_requirements']
     incoming = context['requirements'][material_id]
     if not target or incoming.keys() != target.keys() or any(target[part] % units for part, units in incoming.items()):
-        raise DomainViolation('finished_product_incomplete', '交给成品入仓的上游必须包含完整产品组成，不能把部分配件当成成品', status_code=409)
+        raise DomainViolation('finished_product_incomplete', '交给成品入库的上游必须包含完整产品组成，不能把部分配件当成成品', status_code=409)
     factors = {target[part] // units for part, units in incoming.items()}
     if len(factors) != 1:
         raise DomainViolation('finished_product_units', '上游物料不能按整件产品换算', status_code=409)

@@ -1,6 +1,6 @@
 from domain.models import BomItemCommand
 from domain.process_flow import validate_process_flow
-from schemas.engineering import BomItemPayload, ProcessFlowPayload
+from schemas.engineering import BomItemPayload, ProcessFlowDrawing
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -24,7 +24,7 @@ def bom_commands(items: list[BomItemPayload]) -> list[BomItemCommand]:
     ]
 
 
-def validated_flow(flow: ProcessFlowPayload) -> dict:
+def validated_flow(flow: ProcessFlowDrawing) -> dict:
     return validate_process_flow(flow).model_dump(exclude_none=True)
 
 

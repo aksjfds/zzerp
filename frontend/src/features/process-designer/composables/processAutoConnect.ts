@@ -1,5 +1,4 @@
 import type LogicFlow from '@logicflow/core'
-import { PROCESS_FLOW_GRID_X, PROCESS_FLOW_GRID_Y } from '@/shared/process-flow/adapter'
 
 export function planAutoConnections(
   lf: LogicFlow,
@@ -10,8 +9,7 @@ export function planAutoConnections(
   if (selected.length < 2) return onError('请先框选至少两个节点')
   const xs = selected.map(node => node.x)
   const ys = selected.map(node => node.y)
-  const horizontal = (Math.max(...xs) - Math.min(...xs)) / PROCESS_FLOW_GRID_X
-    > (Math.max(...ys) - Math.min(...ys)) / PROCESS_FLOW_GRID_Y
+  const horizontal = Math.max(...xs) - Math.min(...xs) > 2 * (Math.max(...ys) - Math.min(...ys))
   const nodes = [...selected].sort((a, b) => horizontal
     ? a.x - b.x || a.y - b.y || a.id.localeCompare(b.id)
     : a.y - b.y || a.x - b.x || a.id.localeCompare(b.id))

@@ -1,7 +1,7 @@
 """Persist the version and exact source route checkpoint of physical stock."""
 
 from modules.planning.persistence import ProductionPlanItem
-from modules.planning.snapshots import item_key
+from modules.planning.plan_design import item_key
 
 
 def stock_source_labels(session, lots, names):

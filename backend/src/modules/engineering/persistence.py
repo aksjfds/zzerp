@@ -120,6 +120,8 @@ class ProductVersion(Base):
         foreign_keys=[product_id],
         primaryjoin="Product.id == ProductVersion.product_id",
     )
+    bom_items: Mapped[list[ProductBom]] = relationship(viewonly=True, order_by="ProductBom.sort_order")
+    process_flow: Mapped[ProductProcessFlow | None] = relationship(viewonly=True)
 
 
 class ProductBom(Base):

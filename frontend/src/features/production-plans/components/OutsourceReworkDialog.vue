@@ -9,7 +9,7 @@ import { getApiErrorDetail } from '@/api/request'
 import { printElement } from '@/shared/printing/printElement'
 import type { HandoffTicket } from '../api/plans'
 import { queryOutsourceRework, dispatchOutsourceRework, returnOutsource, type OutsourceRework, type OutsourceDispatch } from '../api/outsourcing'
-import ProductionDocumentSheet from './ProductionDocumentSheet.vue'
+import ProductionDocumentSheet from '@/shared/printing/ProductionDocumentSheet.vue'
 const props = defineProps<{ ticket: HandoffTicket }>()
 const emit = defineEmits<{ close: []; changed: []; qcReturn: [] }>()
 const data = ref<OutsourceRework>(), error = ref(''), saveError = ref(''), loading = ref(false), saving = ref(false), printing = ref(false)

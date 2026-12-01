@@ -5,7 +5,6 @@ from domain.time import business_iso, utc_now
 from domain.warehouse import finished_source_units, handoff_quantity
 from schemas.planning import DepartmentMovementCreate
 from schemas.quality import QcReworkAction
-from schemas.warehouse import WarehouseDispatchCreate
 from sqlalchemy import func, select
 
 from modules.errors import DomainError
@@ -32,6 +31,12 @@ from modules.planning.persistence import (
     QcInspection,
     QcRepairCase,
 )
+from modules.planning.plan_design import (
+    handoff_contexts,
+    item_key,
+    material_labels,
+    material_number,
+)
 from modules.planning.quality_commands import (
     ensure_rework_sequence,
     record_rework_in_session,
@@ -39,17 +44,15 @@ from modules.planning.quality_commands import (
     validate_rework_quantity,
 )
 from modules.planning.queries import load_plan
-from modules.planning.snapshots import (
-    handoff_contexts,
-    item_key,
-    material_labels,
-    material_number,
-)
 from modules.planning.warehouse_commands import (
     dispatch_warehouse_in_session,
     validate_dispatch_source,
 )
-from modules.planning.warehouse_stock import lock_available_lots
+from modules.planning.warehouse_stock import (
+    lock_available_lots,
+    save_handoff_stock,
+    stock_distribution,
+)
 from modules.planning.work_order_access import (
     load_material_order,
     load_scoped_order,
@@ -141,7 +144,7 @@ def create_warehouse_handoff(order_id, payload, *, department_scope, actor_user_
         return create_warehouse_handoff_in_session(session, order_id, payload, actor_user_id=actor_user_id)
 
 
-def create_warehouse_handoff_in_session(session, order_id, payload, *, actor_user_id, purchase_dispatch=None):
+def create_warehouse_handoff_in_session(session, order_id, payload, *, actor_user_id, purchase_dispatch=None, grouped_lots=None):
     target = load_scoped_order(session, order_id, None)
     plan = load_plan(session, target.production_plan_id, for_update=True)
     target = load_scoped_order(session, order_id, None)
@@ -153,19 +156,21 @@ def create_warehouse_handoff_in_session(session, order_id, payload, *, actor_use
         return handoff_summary(previous)
     require_open(plan)
     require_product_unfrozen(session, target)
-    source, context = validate_dispatch_source(session, target, payload)
+    grouped_allocation = None if grouped_lots is None else stock_distribution(grouped_lots, payload.quantity)
+    source, context = validate_dispatch_source(session, target, payload,
+        selected_lots=None if grouped_allocation is None else [lot for lot, _ in grouped_allocation])
     if context['departments'][source.department_node_id] == 'purchase' and payload.quantity > plan_output_remaining(session, source, 'purchase'):
         raise DomainError('plan_output_exceeded', '外购工单累计出料不能超过计划数', status_code=409)
-    lots = lock_available_lots(session, source.product_id, payload.material_key, frozen_lot_id=payload.frozen_lot_id)
-    if not lots:
-        raise DomainError('warehouse_stock_insufficient', '所选库存已无可用数量，无法生成交接票，请刷新库存后重试', status_code=409)
-    if payload.quantity > sum(quantity for _, quantity in lots):
-        raise DomainError('warehouse_stock_insufficient', '仓库可用库存不足，无法生成交接票，请刷新库存后重试', status_code=409)
+    allocated = grouped_allocation
+    if allocated is None:
+        lots = lock_available_lots(session, source.product_id, payload.material_key, frozen_lot_id=payload.frozen_lot_id)
+        allocated = stock_distribution(lots, payload.quantity)
     row = DepartmentHandoffTicket(kind='warehouse', work_order_id=source.id, department_code='warehouse',
         payload=data, request_id=payload.request_id, actor_user_id=actor_user_id)
     configure_handoff(session, row)
     session.add(row)
     session.flush()
+    save_handoff_stock(session, row, allocated)
     return handoff_summary(row)
 
 
@@ -240,8 +245,7 @@ def act_on_handoff(draft_id, payload, *, confirm, department_scope, actor_user_i
                     department_scope=department_scope, actor_user_id=actor_user_id)
                 row.issue_movement_id = result['id']
             elif row.kind == 'warehouse':
-                result = dispatch_warehouse_in_session(session, row.payload['target_order_id'],
-                    WarehouseDispatchCreate.model_validate(command), department_scope=department_scope, actor_user_id=actor_user_id)
+                result = dispatch_warehouse_in_session(session, row, department_scope=department_scope, actor_user_id=actor_user_id)
                 row.warehouse_pick_id = result['id']
             else:
                 result = record_rework_in_session(session, row.payload['ticket_id'], QcReworkAction.model_validate(command),

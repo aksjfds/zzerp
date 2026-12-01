@@ -13,7 +13,7 @@ import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import { ElMessage } from 'element-plus'
 import ProductionDocumentPrintDialog from './ProductionDocumentPrintDialog.vue'
-import ProductionDocumentSheet from './ProductionDocumentSheet.vue'
+import ProductionDocumentSheet from '@/shared/printing/ProductionDocumentSheet.vue'
 import ActualReceiptSheet from './ActualReceiptSheet.vue'
 import { printElement } from '@/shared/printing/printElement'
 import {

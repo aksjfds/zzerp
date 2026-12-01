@@ -23,13 +23,13 @@ from modules.planning.persistence import (
     ProductionPlan,
     WarehouseLot,
 )
-from modules.planning.queries import load_plan
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
     material_number,
-    snapshot_items,
+    plan_items,
 )
+from modules.planning.queries import load_plan
 from modules.planning.stock_metadata import stock_metadata
 
 
@@ -51,7 +51,7 @@ def pending_transfers(page, page_size, *, department_scope):
         total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
         rows = session.execute(statement.order_by(issue.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
         keys = {item_key(order) for _, order, _ in rows}
-        contexts, items = handoff_contexts(session, keys), snapshot_items(session, keys)
+        contexts, items = handoff_contexts(session, keys), plan_items(session, keys)
         names = department_names(session)
         numbers = dict(session.execute(select_current(DepartmentHandoffTicket.issue_movement_id, DepartmentHandoffTicket.id)
             .where(DepartmentHandoffTicket.issue_movement_id.in_({movement.id for movement, _, _ in rows}))).all())

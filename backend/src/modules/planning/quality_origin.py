@@ -14,7 +14,7 @@ from modules.planning.persistence import (
     QcReworkEvent,
     WarehousePick,
 )
-from modules.planning.snapshots import route_key, route_references
+from modules.planning.plan_design import route_key, route_references
 
 
 def batch_origin(session, kind, source_id):

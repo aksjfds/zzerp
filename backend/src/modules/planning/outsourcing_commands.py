@@ -1,11 +1,13 @@
 """External processing of received material, serialized by its parent plan."""
 
 from database import SessionLocal
+from domain.outsourcing import OUTSOURCE_PROCESS_BY_NODE_LABEL
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from modules.errors import DomainError
 from modules.planning.current_records import require_effective, select_current
+from modules.planning.handoffs import order_context
 from modules.planning.persistence import (
     DepartmentWorkOrderMovement,
     OutsourceDispatch,
@@ -65,7 +67,13 @@ def dispatch_outsource(payload, *, department_scope, actor_user_id):
             require_open_plan(plan)
             if plan.status == 'completed':
                 raise DomainError('completed_plan_warehouse_only', '计划已完成，不能再外发，只能转入仓库', status_code=409)
-            require_product_unfrozen(session, load_scoped_order(session, receipt.work_order_id, 'outsource'))
+            order = load_scoped_order(session, receipt.work_order_id, 'outsource')
+            require_product_unfrozen(session, order)
+            context, _ = order_context(session, order)
+            label = context['department_labels'][order.department_node_id]
+            required_process = OUTSOURCE_PROCESS_BY_NODE_LABEL.get(label)
+            if required_process is not None and payload.process != required_process:
+                raise DomainError('outsource_process_mismatch', f'{label}工序只能开对应工艺的外发单', path='process', status_code=409)
             dispatched = session.scalar(select_current(func.coalesce(func.sum(OutsourceDispatch.quantity), 0)).where(
                 OutsourceDispatch.receipt_id == receipt.id))
             if payload.quantity > receipt.quantity - int(dispatched):

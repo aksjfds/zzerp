@@ -37,6 +37,7 @@ class CustomerOrder(Base):
 class CustomerOrderItem(Base):
     __tablename__ = 'customer_order_item'
     __table_args__ = (ForeignKeyConstraint(['order_id', 'customer_id'], ['customer_order.id', 'customer_order.customer_id']),
+        UniqueConstraint('order_id', 'product_id', 'version', name='uq_customer_order_item_product_version'),
         ForeignKeyConstraint(['product_id', 'customer_id'], ['product.id', 'product.customer_id']),
         ForeignKeyConstraint(['product_id', 'version'], ['product_version.product_id', 'product_version.version']),
         Index('idx_customer_order_item_version', 'product_id', 'version'), CheckConstraint('order_quantity > 0'),)

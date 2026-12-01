@@ -11,11 +11,11 @@ from modules.planning.persistence import (
     ProductionPlan,
     ProductionPlanItem,
 )
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
     order_product_filter,
-    snapshot_department_orders,
+    plan_department_orders,
 )
 from modules.planning.work_orders import serialize_work_orders
 from modules.sales.customer_api import customer_names_by_ids
@@ -44,7 +44,7 @@ def group_progress(orders, route_orders, product_ids, plan_quantities):
         materials = list(product["materials"].values())
         for material in materials:
             if any(order["department_node_id"] not in ranks for order in material["work_orders"]):
-                raise DomainError("progress_route_missing", "工单部门不在计划快照流程中", status_code=409)
+                raise DomainError("progress_route_missing", "工单部门不在计划执行流程中", status_code=409)
             material["work_orders"].sort(key=lambda order: (
                 ranks[order["department_node_id"]], order["id"]))
         materials.sort(key=lambda material: (
@@ -100,7 +100,7 @@ def list_production_progress(page, page_size, *, department_scope, plan_no=None,
         orders = serialize_work_orders(session, rows, include_components=False)
         contexts = handoff_contexts(session, {item_key(order) for order, plan in rows})
         attach_progress_connections(orders, contexts)
-        route_orders = snapshot_department_orders(session, {item_key(order) for order, plan in rows})
+        route_orders = plan_department_orders(session, {item_key(order) for order, plan in rows})
         progress = group_plan_progress(orders, route_orders, plan_ids, plan_quantities)
         completed = completed_quantities(session, orders)
         for plan in progress:
@@ -135,7 +135,7 @@ def attach_progress_connections(orders, contexts):
         key = (order['material_node_id'], order['department_node_id'])
         routes = contexts[item]['routes'].successors
         if key not in routes:
-            raise DomainError('progress_route_missing', '工单不在计划快照路线中，无法展示完整进度', status_code=409)
+            raise DomainError('progress_route_missing', '工单不在计划执行路线中，无法展示完整进度', status_code=409)
         successors = routes[key]
         if any((*item, *target) not in by_route for target in successors):
             raise DomainError('progress_target_missing', '生产路线的下游工单缺失，无法展示完整进度', status_code=409)

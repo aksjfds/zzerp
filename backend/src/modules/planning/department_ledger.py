@@ -4,8 +4,9 @@ from database import SessionLocal
 from domain.time import BUSINESS_TIMEZONE
 from domain.warehouse import STOCK_LOCATIONS
 from query_filters import search_term, time_ordering
-from sqlalchemy import case, func, literal, or_, select, union_all
+from sqlalchemy import case, func, literal, or_, select, tuple_, union_all
 
+from modules.customer_orders.order_api import matching_shipment_items
 from modules.errors import DomainError
 from modules.identity.read_api import usernames_by_ids
 from modules.organization.read_api import department_names
@@ -17,6 +18,7 @@ from modules.planning.persistence import (
     DepartmentWorkOrder,
     DepartmentWorkOrderMovement,
     GrindingAssignment,
+    HandoffStockAllocation,
     OutsourceDispatch,
     OutsourceReturn,
     PurchaseOrder,
@@ -29,16 +31,20 @@ from modules.planning.persistence import (
     WarehouseLot,
     WarehousePick,
 )
-from modules.planning.quality_queries import order_labels
-from modules.planning.revocations import manual_stock_blocker, revocation_blocker
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
     material_number,
     order_department_filter,
+    plan_items,
     route_key,
     route_references,
-    snapshot_items,
+)
+from modules.planning.quality_queries import order_labels
+from modules.planning.revocations import manual_stock_blocker, revocation_blocker
+from modules.planning.sales_dispatch import (
+    sales_shipment_index,
+    serialize_sales_shipments,
 )
 from modules.planning.work_order_access import load_scoped_order
 
@@ -81,12 +87,12 @@ def history_queries(scope):
     if scope in {None, 'warehouse'}:
         queries.append(select(*operation_columns('cleanup_receipt', WarehouseLot, WarehouseLot.warehouse_order_id,
             literal('完成转仓到料'), WarehouseLot.quantity)).where(WarehouseLot.cleanup_handoff_id.is_not(None)))
-        document = DepartmentHandoffTicket
-        queries.append(select(literal('sales').label('kind'), document.id, literal(None).label('order_id'),
-            literal('销售出库').label('label'), document.quantity, document.confirmed_by.label('actor_id'),
-            document.confirmed_at.label('created_at'), document.payload['note'].as_string().label('note'),
+        sales = sales_shipment_index(received_only=True).subquery()
+        queries.append(select(literal('sales').label('kind'), sales.c.id, literal(None).label('order_id'),
+            literal('销售出库').label('label'), sales.c.quantity, literal(None).label('actor_id'),
+            sales.c.created_at, sales.c.note,
             literal(None).label('revoked_at'), literal(None).label('revoked_by'), literal(None).label('revoke_reason'),
-            literal(None).label('input_material')).where(document.kind == 'sales', document.status == 'received'))
+            literal(None).label('input_material')))
         queries.append(select(*operation_columns('manual_stock', WarehouseLot, literal(None),
             literal('无来源入库'), WarehouseLot.quantity)).where(WarehouseLot.warehouse_order_id.is_(None)))
         queries.append(select(*operation_columns('frozen_receipt', WarehouseLot, WarehouseLot.warehouse_order_id,
@@ -281,6 +287,9 @@ def list_department_movements(page, page_size, *, department_scope, department_c
         raise DomainError('department_access_denied', '只能查看本部门流水', status_code=403)
     scope = department_scope or department_code
     with SessionLocal() as session:
+        include_sales = scope in {None, 'warehouse'} and work_order_id is None
+        if include_sales:
+            session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         if scope is not None and scope not in department_names(session):
             raise DomainError('department_not_found', '生产部门不存在', status_code=404)
         operations = union_all(*history_queries(scope)).subquery()
@@ -289,12 +298,13 @@ def list_department_movements(page, page_size, *, department_scope, department_c
             operations = select(operations).where(operations.c.order_id == work_order_id).subquery()
         query = select(operations)
         if plan_no.strip() or product.strip() or search_term(table_filters):
-            from modules.customer_orders.order_api import matching_shipment_orders
-
             condition = operations.c.order_id.in_(matching_material_orders(product, plan_no, search=search_term(table_filters)))
-            sales_ids = select(DepartmentHandoffTicket.id).where(DepartmentHandoffTicket.kind == 'sales',
-                DepartmentHandoffTicket.customer_order_id.in_(matching_shipment_orders(plan_no, product, search=search_term(table_filters))))
-            condition = condition | ((operations.c.kind == 'sales') & operations.c.id.in_(sales_ids))
+            if include_sales:
+                document = DepartmentHandoffTicket
+                matched = tuple_(document.customer_order_id, HandoffStockAllocation.product_id).in_(
+                    matching_shipment_items(plan_no, product, search=search_term(table_filters)))
+                sales = sales_shipment_index(received_only=True, matching=matched).subquery()
+                condition = condition | ((operations.c.kind == 'sales') & operations.c.id.in_(select(sales.c.id)))
             if not plan_no.strip():
                 manual_ids = select(WarehouseLot.id).where(or_(
                     WarehouseLot.product_label.icontains(search_term(table_filters) or product.strip(), autoescape=True),
@@ -310,22 +320,24 @@ def list_department_movements(page, page_size, *, department_scope, department_c
         orders = context['orders']
         labels = order_labels(session, {row.order_id for row in rows if row.order_id is not None})
         contexts = handoff_contexts(session, {item_key(orders[row.order_id]) for row in rows if row.order_id is not None})
-        items = snapshot_items(session, {item_key(orders[row.order_id]) for row in rows if row.order_id is not None})
-        users = usernames_by_ids(session, {row.actor_id for row in rows} | {row.revoked_by for row in rows if row.revoked_by})
+        items = plan_items(session, {item_key(orders[row.order_id]) for row in rows if row.order_id is not None})
+        users = usernames_by_ids(session, {row.actor_id for row in rows if row.actor_id is not None} | {row.revoked_by for row in rows if row.revoked_by})
         printable = [record for record in context['records']['movement'].values() if record.revoked_at is None]
         prints = {record['id']: record for record in serialize_movements(session, printable)}
         result = []
-        from modules.planning.sales_dispatch import serialize_sales_tickets
-
-        sales = {record['id']: record for record in serialize_sales_tickets(session, {row.id for row in rows if row.kind == 'sales'})}
+        sales = serialize_sales_shipments(session, {row.id for row in rows if row.kind == 'sales'})
         for row in rows:
             if row.kind == 'sales':
                 record = sales[row.id]
-                result.append({'kind': 'sales', 'id': row.id, 'label': '销售出库', 'version_value': record.get('version_value', ''), 'ticket_nos': [record['ticket_no']], 'plan_no': '', 'order_no': record['order_no'],
-                    'product': f"{record['factory_code']} · {record['product_name']}", 'material': '成品',
-                    'quantity': str(row.quantity), 'created_at': timestamp(row.created_at), 'actor_username': users[row.actor_id],
-                    'note': row.note, 'handoff': f'{context["names"]["warehouse"]} → 客户', 'revoked_at': None, 'revoked_by': None, 'revoke_reason': None,
-                    'movement': None, 'can_revoke': False, 'revoke_blocker': '销售出库已完成'})
+                shipped = [line for line in record['sales_lines'] if line['status'] == 'received']
+                codes = '、'.join(dict.fromkeys(line['factory_code'] for line in shipped))
+                products = '、'.join(dict.fromkeys(line['product_name'] for line in shipped))
+                versions = '、'.join(dict.fromkeys(line['version_value'] for line in shipped))
+                result.append({'kind': 'sales', 'id': row.id, 'label': '销售出库', 'version_value': versions, 'ticket_nos': [record['ticket_no']], 'plan_no': '', 'order_no': record['order_no'],
+                    'product': f'{codes} · {products}', 'material': '成品',
+                    'quantity': str(row.quantity), 'created_at': timestamp(row.created_at), 'actor_username': record['issued_actor'],
+                    'note': row.note, 'handoff': f"{record['source_department']} → {record['target_department']}", 'revoked_at': None, 'revoked_by': None, 'revoke_reason': None,
+                    'movement': None, 'can_revoke': False, 'revoke_blocker': '已出库的数量不可撤回'})
                 continue
             if row.kind == 'manual_stock':
                 lot = context['records']['manual_stock'][row.id]

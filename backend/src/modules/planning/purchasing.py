@@ -18,8 +18,8 @@ from modules.planning.persistence import (
     PurchaseReceipt,
     WarehouseLot,
 )
+from modules.planning.plan_design import order_department_filter
 from modules.planning.queries import load_plan
-from modules.planning.snapshots import order_department_filter
 from modules.planning.stock_metadata import stock_metadata
 from modules.planning.warehouse_stock import lot_balances
 from modules.planning.work_order_access import load_scoped_order

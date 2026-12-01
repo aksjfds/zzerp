@@ -5,19 +5,25 @@ from application.engineering import (
     get_product,
     replace_product_bom,
     save_product_process_flow_draft,
+    update_assembly_bom,
     update_product_info,
     update_product_process_flow,
 )
 from authorization import require_any_permission
 from domain.permissions import PLAN_VIEW, PRODUCT_ADD, PRODUCT_EDIT, PRODUCT_VIEW
 from fastapi import APIRouter, Depends, Query, status
-from modules.engineering.api import create_product, list_product_versions, list_products
+from modules.engineering.api import (
+    create_product,
+    list_product_versions,
+    list_products,
+)
 from schemas.engineering import (
     CreateProductPayload,
     ProductDetailEnvelope,
     ProductListEnvelope,
     ProductVersionsEnvelope,
     ReplaceBomPayload,
+    UpdateAssemblyBomPayload,
     UpdateProcessFlowPayload,
     UpdateProductPayload,
 )
@@ -108,6 +114,15 @@ def product_bom_replace(
             payload.bom_items,
         )
     }
+
+
+@router.put("/{product_id}/assembly-bom", response_model=ProductDetailEnvelope)
+def product_assembly_bom_update(
+    product_id: int,
+    payload: UpdateAssemblyBomPayload,
+    *, _user: ProductEditor,
+):
+    return {"data": update_assembly_bom(product_id, payload)}
 
 
 @router.put("/{product_id}/process-flow", response_model=ProductDetailEnvelope)

@@ -2,7 +2,7 @@
 
 from database import SessionLocal
 from query_filters import search_term, time_ordering
-from sqlalchemy import delete, func
+from sqlalchemy import delete, func, select
 
 from modules.customer_orders.order_api import order_source_records
 from modules.errors import DomainError
@@ -28,17 +28,19 @@ from modules.planning.persistence import (
     ProductionPlanItem,
     QcReceipt,
 )
-from modules.planning.quality_totals import inspection_totals
-from modules.planning.snapshots import (
+from modules.planning.plan_design import (
+    create_plan_routes,
     item_key,
     material_number,
     order_department_filter,
     order_product_filter,
+    plan_items,
+    plan_material_context,
     route_key,
     route_references,
-    snapshot_context,
-    snapshot_items,
+    with_plan_design,
 )
+from modules.planning.quality_totals import inspection_totals
 from modules.planning.warehouse_stock import warehouse_dispatched
 from modules.sales.customer_api import customer_names_by_ids
 
@@ -46,16 +48,19 @@ from modules.sales.customer_api import customer_names_by_ids
 def rebuild_work_orders(session, plan: ProductionPlan) -> None:
     ensure_plan_without_movements(session, plan.id)
     quantities = []
-    items = list(session.scalars(select_current(ProductionPlanItem)
-        .where(ProductionPlanItem.production_plan_id == plan.id).order_by(ProductionPlanItem.product_id)))
+    items = list(session.scalars(with_plan_design(select(ProductionPlanItem)
+        .where(ProductionPlanItem.production_plan_id == plan.id).order_by(ProductionPlanItem.product_id))))
     if not items:
         raise DomainError("plan_products_required", "生产计划至少需要一个产品")
+    for item in items:
+        create_plan_routes(session, item)
+    session.flush()
     routes_by_product = {}
     for route in route_references(session, item_keys={item_key(item) for item in items}).values():
         routes_by_product.setdefault(route.product_id, []).append(route)
     for item in items:
         if item.product_id not in routes_by_product:
-            raise DomainError("plan_snapshot_routes_missing", "计划产品快照缺少路线，不能确认计划", status_code=409)
+            raise DomainError("plan_product_routes_missing", "计划产品缺少执行路线，不能确认计划", status_code=409)
         part_quantities = {part['part_node_id']: part['plan_quantity'] for part in item.preparation_parts}
         for route in routes_by_product[item.product_id]:
             if part_quantities:
@@ -174,14 +179,14 @@ def serialize_work_orders(session, rows, *, include_components=True, include_ass
     if not rows:
         return []
     routes = route_references(session, route_keys={route_key(order) for order, plan in rows})
-    items = snapshot_items(session, {item_key(order) for order, plan in rows})
+    items = plan_items(session, {item_key(order) for order, plan in rows}, with_design=True)
     customers = customer_names_by_ids(session, {plan.customer_id for order, plan in rows})
     if departments is None:
         departments = department_names(session)
     if any(route_key(order) not in routes for order, plan in rows):
-        raise DomainError("department_work_order_route_missing", "部门工单关联的计划快照路线不存在，请检查计划资料", status_code=409)
+        raise DomainError("department_work_order_route_missing", "部门工单关联的计划执行路线不存在，请检查计划资料", status_code=409)
     orders = [order for order, plan in rows]
-    contexts = {key: snapshot_context(item) for key, item in items.items()}
+    contexts = {key: plan_material_context(item) for key, item in items.items()}
     neighbors = {key: route_neighbor_names(context) for key, context in contexts.items()}
     components = assembly_components(session, orders, routes, contexts) if include_components else {}
     totals = movement_totals(session, orders, contexts)

@@ -22,8 +22,8 @@ from modules.planning.persistence import (
     QcReceipt,
     QcWorker,
 )
+from modules.planning.plan_design import material_labels
 from modules.planning.queries import load_plan
-from modules.planning.snapshots import material_labels
 from modules.planning.work_order_access import load_scoped_order
 
 

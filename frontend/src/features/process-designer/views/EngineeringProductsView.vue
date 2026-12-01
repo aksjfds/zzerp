@@ -79,7 +79,7 @@ onMounted(loadProducts)
           </template>
         </ElTableColumn>
         <ElTableColumn sortable prop="updated_at" label="更新时间" width="160"  :formatter="formatTimeCell" />
-        <ElTableColumn label="操作" width="120" :fixed="compact ? false : 'right'">
+        <ElTableColumn label="操作" width="90" :fixed="compact ? false : 'right'">
           <template #default="{ row }">
             <div class="row-actions">
               <ElButton
@@ -87,12 +87,6 @@ onMounted(loadProducts)
                 link
                 @click="router.push({ path: `/products/${row.id}`, query: { mode: 'view'} })"
               >查看</ElButton>
-              <ElButton
-                v-permission="PRODUCT_PERMISSIONS.edit"
-                link
-                type="primary"
-                @click="router.push({ path: `/products/${row.id}`, query: { mode: 'edit' } })"
-              >编辑</ElButton>
             </div>
           </template>
         </ElTableColumn>

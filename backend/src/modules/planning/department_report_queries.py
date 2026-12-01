@@ -74,7 +74,7 @@ def issue_rows(session, code, filters):
             received = row['receipt_quantity']
             yield {'product': f"{row['factory_code']} · {row['product_name']}", 'material': row['material_name'], 'material_no': row['material_no'], 'identity_finished': '1' if row['is_finished'] else '0',
                 'version_value': row['version_value'], 'status': '已出料' if row['kind'] == 'terminal' else {'confirmed': '待接收', 'received': '已接收'}[row['status']], 'receiver': row['receipt_actor'], 'plan_no': row['plan_no'], 'ticket': row['ticket_no'],
-                'type': '成品入仓' if row['is_finished'] else '磨房计件' if row['document_type'] == 'piecework' else TYPE_NAMES[row['kind']],
+                'type': '成品入库' if row['is_finished'] else '磨房计件' if row['document_type'] == 'piecework' else TYPE_NAMES[row['kind']],
                 'target': row['target_department'],
                 'quantity': str(row['quantity']), 'received': str(received) if received is not None else None,
                 'actor': row['issued_actor'], 'time': row['issued_at'], 'received_at': row['receipt_at'],

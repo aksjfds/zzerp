@@ -29,7 +29,7 @@ from modules.planning.api import (
     export_production_report,
     get_handoff_options,
     get_plan,
-    get_plan_product_snapshot,
+    get_plan_product_design,
     get_schedule_context,
     issued_documents,
     list_department_materials,
@@ -72,7 +72,7 @@ from schemas.planning import (
     HandoffOptionsResponse,
     HandoffTicketListEnvelope,
     OrderPlanLinksEnvelope,
-    PlanProductSnapshotEnvelope,
+    PlanProductDesignEnvelope,
     PreparationPartsEnvelope,
     ProductFreezeUpdate,
     ProductionPlanCreate,
@@ -272,9 +272,8 @@ def order_plan_links(customer_order_ids: Annotated[list[int], Query(min_length=1
 
 
 @router.get('/preparation-parts', response_model=PreparationPartsEnvelope)
-def preparation_parts(product_id: int = Query(gt=0), version: int = Query(gt=0),
-                      plan_id: int | None = Query(default=None, gt=0), *, _: PlanReader):
-    return {'data': preparation_options(product_id, version, plan_id)}
+def preparation_parts(product_id: int = Query(gt=0), version: int = Query(gt=0), *, _: PlanReader):
+    return {'data': preparation_options(product_id, version)}
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=ProductionPlanEnvelope)
@@ -429,9 +428,9 @@ def report_orders(
         department_scope=user['department_code'])}
 
 
-@router.get("/{plan_id}/products/{product_id}/snapshot", response_model=PlanProductSnapshotEnvelope)
-def plan_product_snapshot(plan_id: int, product_id: int, *, user: PlanReader):
-    return {"data": get_plan_product_snapshot(plan_id, product_id, department_scope=user["department_code"])}
+@router.get("/{plan_id}/products/{product_id}/design", response_model=PlanProductDesignEnvelope)
+def plan_product_design(plan_id: int, product_id: int, *, user: PlanReader):
+    return {"data": get_plan_product_design(plan_id, product_id, department_scope=user["department_code"])}
 
 
 

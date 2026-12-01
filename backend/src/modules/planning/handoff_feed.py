@@ -2,7 +2,7 @@
 
 from database import SessionLocal
 from query_filters import search_term, time_ordering
-from sqlalchemy import func, literal, select, union_all
+from sqlalchemy import func, literal, select, tuple_, union_all
 
 from modules.planning.current_records import select_current
 from modules.planning.handoff_documents import serialize_pending_handoffs
@@ -14,7 +14,10 @@ from modules.planning.persistence import (
     DepartmentWorkOrder,
     ProductionPlan,
 )
-from modules.planning.sales_dispatch import serialize_sales_tickets
+from modules.planning.sales_dispatch import (
+    sales_shipment_index,
+    serialize_sales_tickets,
+)
 
 
 def ticket_index(statement, direction):
@@ -43,9 +46,13 @@ def list_handoff_feed(page, page_size, *, history, department_scope, department_
         sales = select(literal('sales').label('direction'), DepartmentHandoffTicket.id, DepartmentHandoffTicket.created_at).where(
             DepartmentHandoffTicket.kind == 'sales', DepartmentHandoffTicket.status == ('received' if history else 'pending'))
         if plan_no.strip() or product.strip() or search_term(table_filters):
-            from modules.customer_orders.order_api import matching_shipment_orders
+            from modules.customer_orders.order_api import matching_shipment_items
+            from modules.planning.persistence import HandoffStockAllocation
 
-            sales = sales.where(DepartmentHandoffTicket.customer_order_id.in_(matching_shipment_orders(plan_no, product, search=search_term(table_filters))))
+            matched = tuple_(DepartmentHandoffTicket.customer_order_id, HandoffStockAllocation.product_id).in_(
+                matching_shipment_items(plan_no, product, search=search_term(table_filters)))
+            documents = sales_shipment_index(matching=matched).subquery()
+            sales = sales.where(DepartmentHandoffTicket.id.in_(select(documents.c.id)))
         indexes.append(sales)
     entries = union_all(*indexes).subquery() if len(indexes) > 1 else indexes[0].subquery()
     if plan_no.strip() or product.strip() or search_term(table_filters):

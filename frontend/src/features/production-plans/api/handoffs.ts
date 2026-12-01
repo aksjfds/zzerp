@@ -16,6 +16,6 @@ export async function queryHandoffFeed(page: number, history: boolean, departmen
     params: { page, history, department_code: departmentCode, ...filters },
   })).data
 }
-export async function actOnHandoff(row: HandoffTicket, action: 'confirm' | 'cancel') {
+export async function actOnHandoff(row: Pick<HandoffTicket, 'id' | 'revision'>, action: 'confirm' | 'cancel') {
   await service.post(`/production-plans/handoffs/${row.id}/${action}`, { expected_revision: row.revision })
 }

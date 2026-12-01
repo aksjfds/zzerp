@@ -1,10 +1,10 @@
 <script setup lang="ts">
-defineProps<{ sectionName: string; pageTitle?: string }>()
+defineProps<{ sectionName: string; pageTitle?: string; actionsMotion?: boolean }>()
 </script>
 <template>
   <header class="page-heading">
     <div class="page-heading-copy"><span class="eyebrow">{{ sectionName }}</span><h1>{{ pageTitle || `${sectionName}工作台` }}</h1></div>
-    <div v-if="$slots.actions" class="page-heading-actions"><slot name="actions" /></div>
+    <div v-if="$slots.actions" class="page-heading-actions" :class="{ 'card-motion': actionsMotion }"><slot name="actions" /></div>
   </header>
 </template>
 <style scoped>

@@ -13,26 +13,4 @@ class ProductReference:
     version: int
 
 
-@dataclass(frozen=True, slots=True)
-class SnapshotBomItem:
-    id: int
-    part_name: str
-    part_no: str
-    pcs: int
-    remark: str
-    sort_order: int
-
-
-@dataclass(frozen=True, slots=True)
-class ProductDesignSnapshot:
-    product_id: int
-    version: int
-    version_value: str
-    product_name: str
-    factory_code: str
-    customer_code: str
-    bom_snapshot: tuple[SnapshotBomItem, ...]
-    process_flow_snapshot: dict[str, object]
-
-
-__all__ = ["ProductDesignSnapshot", "ProductReference", "SnapshotBomItem"]
+__all__ = ["ProductReference"]

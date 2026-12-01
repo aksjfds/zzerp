@@ -117,7 +117,7 @@ export function createCanvasPointerInteractions(options: InteractionOptions) {
     ]
     logicFlow.graphModel
       .getAreaElement(leftTop, rightBottom, true, false, true)
-      .filter(item => Boolean(logicFlow.getNodeModelById(item.id)))
+      .filter(item => logicFlow.getNodeModelById(item.id)?.isHittable)
       .forEach(node => logicFlow.selectElementById(node.id, true))
   }
 

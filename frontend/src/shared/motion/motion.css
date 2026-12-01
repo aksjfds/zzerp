@@ -1,3 +1,5 @@
+:root { --erp-control-lift: 1px; }
+
 :root .el-button,
 :root .el-input__wrapper,
 :root .el-select__wrapper,
@@ -31,13 +33,13 @@
 @media (hover: hover) and (pointer: fine) {
   :root :is(.el-input__wrapper, .el-select__wrapper, .el-textarea__inner, .el-input-number):where(:not(.is-disabled):not(:disabled):not(:has(:disabled))):hover,
   :root button:where(:not(:disabled):not(.is-disabled):not(.is-loading):not(.card-motion)):hover {
-    transform: translateY(-1px);
+    transform: translateY(calc(-1 * var(--erp-control-lift)));
   }
 }
 
 :root :is(.el-input__wrapper, .el-select__wrapper, .el-textarea__inner, .el-input-number):where(:not(.is-disabled):not(:disabled):not(:has(:disabled))):focus-within,
 :root button:where(:not(:disabled):not(.is-disabled):not(.is-loading):not(.card-motion)):focus-visible {
-  transform: translateY(-1px);
+  transform: translateY(calc(-1 * var(--erp-control-lift)));
 }
 
 :root :is(.el-input__wrapper, .el-select__wrapper, .el-textarea__inner, .el-input-number):where(:not(.is-disabled):not(:disabled):not(:has(:disabled))):active,

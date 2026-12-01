@@ -1,2 +1,3 @@
 export { default as HandoffTraceDialog } from './HandoffTraceDialog.vue'
-export { queryShippedQuantities } from './api'
+export { default as SalesHandoffSheet } from './SalesHandoffSheet.vue'
+export { queryShippedQuantities, type SalesHandoffLine } from './api'

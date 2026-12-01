@@ -4,15 +4,19 @@ import { materialIdentity, materialIdentityColumns } from '@/shared/format/mater
 import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
 const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
+import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
+import { useAuthStore } from '@/stores/auth'
 import { HandoffTraceDialog } from '@/features/handoff-documents'
 import { formatBusinessDateTime } from '@/shared/format/dateTime'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import MaterialRequestsPanel from './MaterialRequestsPanel.vue'
+import { actOnHandoff } from '../api/handoffs'
 import { queryDepartmentTodos, type DepartmentTodo } from '../api/workbench'
 const props = defineProps<{ warehouse?: boolean }>()
 const emit = defineEmits<{ navigate: [tab: string]; changed: [] }>()
+const auth = useAuthStore(), confirming = ref(false)
 const rows = ref<DepartmentTodo[]>([]), total = ref(0), page = ref(1), loading = ref(false), trace = ref<string>()
 const requests = ref<InstanceType<typeof MaterialRequestsPanel>>()
 let active = true, revision = 0
@@ -27,6 +31,18 @@ async function load() {
   finally { if (active && current === revision) loading.value = false }
 }
 function refresh() { void load(); void requests.value?.refresh() }
+async function confirmSale(row: DepartmentTodo) {
+  if (row.kind !== 'sales' || confirming.value || !auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)) return
+  confirming.value = true
+  try {
+    await ElMessageBox.confirm(`确认按待办数量 ${row.quantity} 件出库？`, '销售出库', { confirmButtonText: '确认出库', cancelButtonText: '取消' })
+    if (!active) return
+    await actOnHandoff({ id: row.handoff_id, revision: row.revision }, 'confirm')
+    if (active) { ElMessage.success('销售出库已确认'); emit('changed'); await load() }
+  } catch (cause) {
+    if (active && cause !== 'cancel' && cause !== 'close') ElMessage.error(getApiErrorDetail(cause)?.message || '确认出库失败')
+  } finally { confirming.value = false }
+}
 defineExpose({ refresh })
 onMounted(() => { void load(); timer = setInterval(onVisibility, 30000); document.addEventListener('visibilitychange', onVisibility) }); onBeforeUnmount(() => { active = false; revision++; clearInterval(timer); document.removeEventListener('visibilitychange', onVisibility) })
 </script>
@@ -43,9 +59,13 @@ onMounted(() => { void load(); timer = setInterval(onVisibility, 30000); documen
         </template>
       </ElTableColumn><ElTableColumn prop="quantity" label="待处理物料" min-width="190" />
         <ElTableColumn prop="note" label="事项" min-width="220"><template #default="{ row }"><span class="todo-note">{{ row.note }}</span></template></ElTableColumn><ElTableColumn sortable prop="created_at" label="时间" width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.created_at) }}</template></ElTableColumn>
-        <ElTableColumn label="操作" width="150"><template #default="{ row }"><ElButton link type="primary" @click="emit('navigate', row.tab)">去处理</ElButton><ElButton v-if="row.ticket_no" link @click="trace = row.ticket_no">单据</ElButton></template></ElTableColumn>
+        <ElTableColumn label="操作" width="150"><template #default="{ row }">
+          <ElButton v-if="row.kind === 'sales' && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)" link type="primary" :disabled="confirming" @click="confirmSale(row)">确认出库</ElButton>
+          <ElButton v-else-if="row.kind !== 'sales'" link type="primary" @click="emit('navigate', row.tab)">去处理</ElButton>
+          <ElButton v-if="row.ticket_no" link @click="trace = row.ticket_no">单据</ElButton>
+        </template></ElTableColumn>
       </ResizableTable>
-      <ElPagination v-model:current-page="page" :total="rows.length" :page-size="50" layout="prev, pager, next, total"  />
+      <ElPagination v-model:current-page="page" :total="total" :page-size="50" layout="prev, pager, next, total" @current-change="load" />
     </DataTableCard>
   </section>
   <HandoffTraceDialog v-if="trace" :number="trace" @close="trace = undefined" />

@@ -12,6 +12,7 @@ import { getApiErrorDetail } from '@/api/request'
 import { formatBusinessDateTime } from '@/shared/format/dateTime'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import { queryMaterialRequests, actMaterialRequest, type MaterialRequest } from '../api/workbench'
+import { stockLocationNames, type StockLocation } from '../api/warehouse'
 const props = defineProps<{ warehouse?: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 const auth = useAuthStore(), rows = ref<MaterialRequest[]>([]), page = ref(1)
@@ -41,7 +42,7 @@ async function act(row: MaterialRequest, action: 'ticket' | 'reject' | 'cancel')
   let note = ''
   try {
     if (action === 'reject') note = (await ElMessageBox.prompt('可填写驳回备注', '驳回领料申请', { inputType: 'textarea', confirmButtonText: '驳回', cancelButtonText: '取消' })).value || ''
-    else await ElMessageBox.confirm(action === 'ticket' ? '生成仓库出料交接票？此时将占用库存，仍需到物料交接确认出料。' : '取消这条领料申请？', '领料申请', { confirmButtonText: '确认', cancelButtonText: '取消' })
+    else await ElMessageBox.confirm(action === 'ticket' ? `按待办数量 ${row.quantity} 生成一张出料交接票？` : '取消这条领料申请？', '领料申请', { confirmButtonText: '确认', cancelButtonText: '取消' })
   } catch { return }
   if (!active) return
   busy.value = true
@@ -70,11 +71,13 @@ const visibleRows = computed(() => sortedRows.value.slice((page.value - 1) * 50,
     <ResizableTable :width-key="`planning.material-requests.${warehouse ? 'todos' : 'records'}`" @sort-change="onTimeSort" :data="visibleRows" v-loading="loading" row-key="id">
       <ElTableColumn prop="department" label="申请部门" min-width="110" />
       <ElTableColumn prop="plan_no" label="计划号" width="160" />
+      <ElTableColumn label="仓位" width="110"><template #default="{ row }">{{ stockLocationNames[row.stock_location as StockLocation] }}</template></ElTableColumn>
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row: materialRow }">
           {{ materialIdentity(materialRow)[field.key] }}
         </template>
       </ElTableColumn>
+      <ElTableColumn label="来源部门/加工状态" min-width="190"><template #default="{ row }">{{ row.source_department || '—' }} / {{ row.processing_status || '—' }}</template></ElTableColumn>
       <ElTableColumn prop="quantity" label="申请数" width="110" />
       <ElTableColumn label="状态" min-width="150"><template #default="{ row }"><div class="request-status"><ElTag :type="statusTypes[row.status as MaterialRequest['status']]" effect="light">{{ statuses[row.status as MaterialRequest['status']] }}</ElTag><ElButton v-if="row.ticket_no" link type="primary" @click="trace = row.ticket_no">{{ row.ticket_no }}</ElButton></div></template></ElTableColumn>
       <ElTableColumn sortable="custom" prop="created_at" label="申请时间" width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.created_at) }}</template></ElTableColumn>
