@@ -6,7 +6,7 @@ import { queryProductVersions, type ProductVersionChoice } from '@/features/proc
 import { queryOrders, getOrder, type CustomerOrder } from '@/features/customer-orders'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import PlanProductDesign from './PlanProductDesign.vue'
-import { queryPlanProducts, queryPreparationParts, savePlan, type PlanProduct, type PreparationPartChoice } from '../api/plans'
+import { queryOrderPlanProducts, queryPlanProducts, queryPreparationParts, savePlan, type PlanProduct, type PreparationPartChoice } from '../api/plans'
 import type { PreparationPart, ProductionPlan, ProductionPlanInput, ProductionPlanItemInput } from '../domain/types'
 
 const props = defineProps<{ plan?: ProductionPlan; readonly?: boolean; initialKind?: 'order' | 'stock'; fixedKind?: boolean }>()
@@ -72,6 +72,7 @@ const options = computed(() => {
   return [...byId.values()]
 })
 const disabled = computed(() => props.readonly || saving.value)
+const hasOrderSource = computed(() => props.plan?.kind === 'order' || Boolean(sourceOrder.value))
 
 function changeVersion(item: ProductionPlanItemInput) {
   item.preparation_parts = []
@@ -114,15 +115,17 @@ async function searchProducts(keyword = '') {
   const sequence = ++searchSequence
   products.value = []
   productError.value = ''
-  if (form.kind === 'order' && !sourceOrder.value) {
+  if (form.kind === 'order' && !hasOrderSource.value) {
     productLoading.value = false
     return
   }
   productLoading.value = true
   try {
-    const result = form.kind === 'order' && sourceOrder.value
-      ? sourceOrder.value.items.filter(item => `${item.factory_code} ${item.product_name}`.includes(keyword)).map(item => ({ ...item, id: item.product_id }))
-      : await queryPlanProducts(undefined, keyword)
+    let result: PlanProduct[]
+    if (form.kind === 'stock') result = await queryPlanProducts(undefined, keyword)
+    else if (props.plan) result = await queryOrderPlanProducts(props.plan.id, keyword)
+    else result = (sourceOrder.value?.items ?? []).filter(item => `${item.factory_code} ${item.product_name}`.includes(keyword))
+      .map(item => ({ ...item, id: item.product_id }))
     if (active && sequence === searchSequence) products.value = result
   } catch (error) {
     if (active && sequence === searchSequence) productError.value = getApiErrorDetail(error)?.message || '产品列表加载失败'
@@ -159,7 +162,7 @@ function chooseProducts(ids: number[]) {
   const previous = new Map(form.items.map(item => [item.product_id, item]))
   selectedProducts.value = options.value.filter(item => ids.includes(item.id))
   form.items = ids.map(product_id => previous.get(product_id)
-    ?? { product_id, preparationType: 'finished', preparation_parts: [], plan_quantity: 1, version: options.value.find(item => item.id === product_id)?.version })
+    ?? { product_id, preparationType: 'finished', preparation_parts: [], plan_quantity: 1 })
   void loadAppearanceVersions()
   void loadPartOptions()
 }
@@ -180,7 +183,7 @@ async function save() {
     ElMessage.warning('请选择配件、填写实际件数，并为每个配件选择一个首步')
     return
   }
-  if (form.kind === 'order' && !sourceOrder.value) { ElMessage.warning('请等待关联订单加载完成'); return }
+  if (form.kind === 'order' && !hasOrderSource.value) { ElMessage.warning('请等待关联订单加载完成'); return }
   const items = form.items.map((item): ProductionPlanItemInput => {
     const parts = isParts(item) ? item.preparation_parts || [] : []
     return {
@@ -222,10 +225,7 @@ async function save() {
 }
 
 onMounted(() => {
-  if (form.kind === 'order') void loadSourceOrders()
-  if (form.customer_order_id) {
-    void getOrder(form.customer_order_id).then(order => { if (active && form.kind === 'order' && form.customer_order_id === order.id) { sourceOrder.value = order; void searchProducts() } }).catch(cause => { if (active) productError.value = getApiErrorDetail(cause)?.message || '客户订单加载失败' })
-  }
+  if (!props.plan && form.kind === 'order') void loadSourceOrders()
   if (!props.readonly) {
     void searchProducts()
     void loadAppearanceVersions()
@@ -237,7 +237,7 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
 
 <template>
   <ElForm label-position="top" :disabled="disabled" @submit.prevent="save">
-    <LoadErrorAlert :message="productError" :loading="productLoading" @retry="form.kind === 'order' && !sourceOrder ? changeSource() : searchProducts()" />
+    <LoadErrorAlert :message="productError" :loading="productLoading" @retry="form.kind === 'order' && !hasOrderSource ? changeSource() : searchProducts()" />
     <LoadErrorAlert :message="versionError" :loading="versionLoading" @retry="loadAppearanceVersions" />
     <LoadErrorAlert :message="partsError" :loading="partsLoading" @retry="loadPartOptions" />
     <section class="form-section">
@@ -257,7 +257,7 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
     <section class="form-section">
       <header class="form-section-heading"><span>02</span><div><h3>产品与数量</h3></div></header>
     <ElFormItem v-if="!readonly" label="产品（可多选）" required>
-      <ElSelect :model-value="selectedIds" multiple filterable remote :remote-method="searchProducts" :loading="productLoading" :disabled="(form.kind === 'order' && !sourceOrder)" placeholder="选择一个或多个产品" @change="chooseProducts">
+      <ElSelect :model-value="selectedIds" multiple filterable remote :remote-method="searchProducts" :loading="productLoading" :disabled="form.kind === 'order' && !hasOrderSource" placeholder="选择一个或多个产品" @change="chooseProducts">
         <ElOption v-for="item in options" :key="item.id" :label="`${item.factory_code} · ${item.product_name}`" :value="item.id" />
       </ElSelect>
     </ElFormItem>
@@ -266,7 +266,8 @@ onBeforeUnmount(() => { active = false; searchSequence += 1; versionSequence += 
       <div v-if="readonly"><h3>{{ productLabel(item.product_id) }}</h3><button type="button" class="design-link" @click="designProductId = item.product_id">查看计划产品设计</button></div>
       <h3 v-else>{{ productLabel(item.product_id) }}</h3>
       <ElFormItem v-if="!readonly && form.kind === 'stock'" label="版本" required>
-        <ElSelect v-model="item.version" :loading="versionLoading" :disabled="versionLoading || !!versionError" placeholder="选择工程版本" @change="changeVersion(item)">
+        <ElSelect v-model="item.version" :loading="versionLoading" :disabled="versionLoading || !!versionError"
+          placeholder="选择已发布版本" no-data-text="暂无已发布且未停用的版本" @change="changeVersion(item)">
           <ElOption v-for="version in appearanceVersions[item.product_id] || []" :key="version.version" :value="version.version" :label="version.value" />
         </ElSelect>
       </ElFormItem>

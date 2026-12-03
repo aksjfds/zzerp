@@ -1,12 +1,14 @@
-"""Small, typed XLSX tables streamed into an in-memory ZIP; no formulas or files."""
+"""Write typed XLSX rows into a ZIP with bounded in-memory storage."""
 
 import re
 from collections.abc import Iterable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from io import BytesIO
 from math import ceil
+from tempfile import SpooledTemporaryFile
+from typing import BinaryIO
 from unicodedata import east_asian_width
 from xml.sax.saxutils import escape, quoteattr
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -127,17 +129,24 @@ STYLES = f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </styleSheet>'''
 
 
-def build_workbook(sheets: Sequence[ReportSheet], subtitle: str) -> bytes:
-    buffer = BytesIO()
-    with ZipFile(buffer, 'w', compression=ZIP_DEFLATED) as archive:
-        archive.writestr('_rels/.rels', f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL_NS}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
-        archive.writestr('xl/styles.xml', STYLES)
-        names = ''.join(f'<sheet name={quoteattr(sheet.name)} sheetId="{index}" r:id="rId{index}"/>' for index, sheet in enumerate(sheets, 1))
-        archive.writestr('xl/workbook.xml', f'<workbook xmlns="{MAIN_NS}" xmlns:r="{REL_NS}"><bookViews><workbookView/></bookViews><sheets>{names}</sheets></workbook>')
-        relationships = ''.join(f'<Relationship Id="rId{index}" Type="{REL_NS}/worksheet" Target="worksheets/sheet{index}.xml"/>' for index in range(1, len(sheets) + 1))
-        archive.writestr('xl/_rels/workbook.xml.rels', f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{relationships}<Relationship Id="styles" Type="{REL_NS}/styles" Target="styles.xml"/></Relationships>')
-        overrides = ''.join(f'<Override PartName="/xl/worksheets/sheet{index}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for index in range(1, len(sheets) + 1))
-        archive.writestr('[Content_Types].xml', f'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>{overrides}</Types>')
-        for index, sheet in enumerate(sheets, 1):
-            write_sheet(archive, f'xl/worksheets/sheet{index}.xml', sheet, subtitle)
-    return buffer.getvalue()
+def build_workbook(sheets: Sequence[ReportSheet], subtitle: str) -> BinaryIO:
+    with ExitStack() as stack:
+        buffer = stack.enter_context(SpooledTemporaryFile(max_size=8 * 1024 * 1024))
+        with ZipFile(buffer, 'w', compression=ZIP_DEFLATED) as archive:
+            write_workbook(archive, sheets, subtitle)
+        buffer.seek(0)
+        stack.pop_all()
+        return buffer
+
+
+def write_workbook(archive: ZipFile, sheets: Sequence[ReportSheet], subtitle: str) -> None:
+    archive.writestr('_rels/.rels', f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL_NS}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+    archive.writestr('xl/styles.xml', STYLES)
+    names = ''.join(f'<sheet name={quoteattr(sheet.name)} sheetId="{index}" r:id="rId{index}"/>' for index, sheet in enumerate(sheets, 1))
+    archive.writestr('xl/workbook.xml', f'<workbook xmlns="{MAIN_NS}" xmlns:r="{REL_NS}"><bookViews><workbookView/></bookViews><sheets>{names}</sheets></workbook>')
+    relationships = ''.join(f'<Relationship Id="rId{index}" Type="{REL_NS}/worksheet" Target="worksheets/sheet{index}.xml"/>' for index in range(1, len(sheets) + 1))
+    archive.writestr('xl/_rels/workbook.xml.rels', f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{relationships}<Relationship Id="styles" Type="{REL_NS}/styles" Target="styles.xml"/></Relationships>')
+    overrides = ''.join(f'<Override PartName="/xl/worksheets/sheet{index}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for index in range(1, len(sheets) + 1))
+    archive.writestr('[Content_Types].xml', f'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>{overrides}</Types>')
+    for index, sheet in enumerate(sheets, 1):
+        write_sheet(archive, f'xl/worksheets/sheet{index}.xml', sheet, subtitle)

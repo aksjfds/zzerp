@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 import sys
 
+from database_sql import SCHEMA_FILES
+
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend" / "src"
@@ -253,7 +255,7 @@ def split_items(block: str) -> list[str]:
 
 
 def sql_schema() -> tuple[dict[str, dict], set[str]]:
-    sql = (ROOT / "zzerp.sql").read_text(encoding="utf-8")
+    sql = "\n".join(path.read_text(encoding="utf-8") for path in SCHEMA_FILES)
     sql = re.sub(r"--[^\n]*", "", sql)
     result = {}
     for match in re.finditer(r"CREATE TABLE\s+([a-z_][a-z0-9_]*)\s*\(", sql, re.I):

@@ -5,6 +5,7 @@ import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
 const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useAuthStore } from '@/stores/auth'
 import { getApiErrorDetail } from '@/api/request'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
@@ -16,6 +17,7 @@ const props = defineProps<{ number?: string; orderId?: number; productId?: numbe
 const emit = defineEmits<{ close: [] }>()
 const rows = ref<TraceDocument[]>([]), selected = ref<TraceDocument>(), page = ref(1), total = ref(0)
 const loading = ref(false), error = ref('')
+const auth = useAuthStore()
 const salesSheet = ref<HTMLElement>(), printing = ref(false)
 let active = true, revision = 0
 const statuses: Record<string, string> = { pending: '待确认', confirmed: '待接收', received: '已完成', cancelled: '已取消', revoked: '已撤回' }
@@ -32,7 +34,7 @@ async function load() {
 }
 async function printSales() {
   const record = selected.value
-  if (!salesSheet.value || record?.kind !== 'sales' || printing.value) return
+  if (!auth.hasPermission('document:print') || !salesSheet.value || record?.kind !== 'sales' || printing.value) return
   printing.value = true
   try { await printElement(salesSheet.value, `物料交接单 - 销售出库-${record.ticket_no}`) }
   catch (cause) { if (active) ElMessage.error(cause instanceof Error ? cause.message : '打印失败，请重试') }
@@ -43,7 +45,7 @@ onBeforeUnmount(() => { active = false; revision++ })
 </script>
 <template>
   <ElDialog :model-value="true" :title="number ? '关联交接单' : '已出库销售票'" width="min(900px, 94vw)" align-center
-    :show-close="!printing" :close-on-click-modal="!printing" :close-on-press-escape="!printing" @close="emit('close')">
+    :show-close="!printing" :close-on-click-modal="!printing" :close-on-press-escape="!printing" @closed="emit('close')">
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     <DataTableCard v-if="!number" embedded>
       <ResizableTable width-key="handoffs.trace" @sort-change="onTimeSort" :data="rows" v-loading="loading" row-key="id">
@@ -72,7 +74,7 @@ onBeforeUnmount(() => { active = false; revision++ })
       <ElDescriptionsItem label="交出备注">{{ selected.issue_note || '—' }}</ElDescriptionsItem>
       <ElDescriptionsItem label="接收备注">{{ selected.receipt_note || '—' }}</ElDescriptionsItem>
     </ElDescriptions>
-    <template v-if="selected?.kind === 'sales'" #footer><ElButton type="primary" :loading="printing" @click="printSales">打印</ElButton></template>
+    <template v-if="selected?.kind === 'sales' && auth.hasPermission('document:print')" #footer><ElButton type="primary" :loading="printing" @click="printSales">打印</ElButton></template>
   </ElDialog>
 </template>
 <style scoped>

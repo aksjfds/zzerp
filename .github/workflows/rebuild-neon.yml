@@ -6,7 +6,9 @@ on:
       - main
       - mes
     paths:
-      - zzerp.sql
+      - database/drop_and_recreate_public_schema.sql
+      - database/schema/**
+      - database/rules/**
       - .github/workflows/rebuild-neon.yml
   workflow_dispatch:
 
@@ -19,7 +21,7 @@ concurrency:
 
 jobs:
   rebuild:
-    name: Rebuild Neon from zzerp.sql
+    name: Rebuild Neon from schema and seed files
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: NEON_DATABASE_URL

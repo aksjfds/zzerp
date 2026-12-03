@@ -1,9 +1,9 @@
 import type LogicFlow from '@logicflow/core'
 import type { ProductionDepartment } from '@/features/production-departments'
-import { nextProcessNodePosition, processFlowDisplayLabel, processFlowNodeSize } from '@/shared/process-flow/appearance'
+import { nextProcessNodePosition, processFlowNodeSize } from '@/shared/process-flow/appearance'
 import { ProcessPolylineEdgeModel } from '@/shared/process-flow/registerNodes'
 import { replanConnectedEdges } from './processCanvasGrid'
-import { departmentShortcutKey, processDepartmentNodeConfig } from './processDepartmentNodes'
+import { departmentShortcutKey, processDepartmentLabel, processDepartmentNodeConfig } from './processDepartmentNodes'
 
 const directionKeys = ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft']
 const defaultDirection = 1
@@ -27,7 +27,7 @@ export function createProcessCanvasKeyboard(options: {
   let resumed: { nodeId: string; direction: number } | null = null
 
   function append(lf: LogicFlow, source: NodeModel, department: ProductionDepartment, direction: number) {
-    const size = processFlowNodeSize(processFlowDisplayLabel(department.name, undefined, department.code))
+    const size = processFlowNodeSize(processDepartmentLabel(department))
     const position = nextProcessNodePosition(lf.graphModel.nodes, source, size, direction)
     options.editGraph(() => {
       const target = lf.addNode({ ...processDepartmentNodeConfig(department), ...position })

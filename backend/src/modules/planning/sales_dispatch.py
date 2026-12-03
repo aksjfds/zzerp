@@ -2,12 +2,12 @@
 
 from collections import defaultdict
 
-from database import SessionLocal
 from domain.time import business_iso, utc_now
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.exc import IntegrityError
 
-from modules.customer_orders.order_api import shipment_source
+from database import SessionLocal
+from modules.customer_orders.order_api import shipment_source, shipment_sources
 from modules.errors import DomainError
 from modules.identity.read_api import usernames_by_ids
 from modules.planning.current_records import select_current
@@ -155,7 +155,7 @@ def serialize_sales_shipments(session, ids, *, details=True):
         return {}
     document, allocation = DepartmentHandoffTicket, HandoffStockAllocation
     rows = list(session.scalars(select(document).where(document.id.in_(ids), document.kind == 'sales')))
-    sources = {order_id: shipment_source(session, order_id) for order_id in {row.customer_order_id for row in rows}}
+    sources = shipment_sources(session, {row.customer_order_id for row in rows})
     customers = customer_names_by_ids(session, {source['customer_id'] for source in sources.values()})
     names = usernames_by_ids(session, {row.confirmed_by or row.actor_user_id for row in rows}) if details else {}
     lines = defaultdict(list)

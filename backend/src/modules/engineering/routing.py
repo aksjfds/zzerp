@@ -1,6 +1,6 @@
 """Current route projection derived solely from the formal node graph."""
 
-from domain.outsourcing import OUTSOURCE_PROCESS_BY_NODE_LABEL
+from domain.outsourcing import validate_outsource_processes
 from domain.process_flow import material_routes
 from sqlalchemy import delete, select
 
@@ -21,6 +21,7 @@ def assembly_generation_routes(flow):
 
 def validate_nodes(session, product_id, version, flow):
     material_routes(flow)
+    validate_outsource_processes(flow)
     bom = {row.id: row for row in session.scalars(select(ProductBom).where(
         ProductBom.product_id == product_id, ProductBom.product_version == version,
     ))}
@@ -35,7 +36,7 @@ def validate_nodes(session, product_id, version, flow):
         if node.type == "part":
             row = bom[node.bom_item_id]
             node.label = f"{row.part_no} · {row.part_name}"
-        elif not (node.department_code == "outsource" and node.label in OUTSOURCE_PROCESS_BY_NODE_LABEL):
+        elif node.department_code != 'outsource':
             node.label = names[node.department_code]
     return result
 

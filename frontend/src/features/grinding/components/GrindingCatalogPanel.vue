@@ -6,12 +6,11 @@ import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
-import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
 import { getApiErrorDetail } from '@/api/request'
 import { queryGrindingRecords, saveGrindingRecord, type CatalogKind, type GrindingRecord } from '../api'
 const auth = useAuthStore()
-const canManage = auth.user?.department_code === 'grinding' && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)
-const kind = ref<CatalogKind>('workers'), rows = ref<GrindingRecord[]>([]), keyword = ref(''), page = ref(1), total = ref(0)
+const canManage = localComputed(() => auth.hasPermission(`grinding:${kind.value}:manage`))
+const kind = ref<CatalogKind>(auth.hasPermission('grinding:workers:manage') ? 'workers' : 'processes'), rows = ref<GrindingRecord[]>([]), keyword = ref(''), page = ref(1), total = ref(0)
 const loading = ref(false), saving = ref(false), error = ref(''), saveError = ref(''), editing = ref(false)
 const recordId = ref<number>(), name = ref(''), enabled = ref(true)
 let active = true, sequence = 0
@@ -27,7 +26,7 @@ function resetSearch() { keyword.value = ''; search() }
 function search() { page.value = 1; void load() }
 function open(row?: GrindingRecord) { recordId.value = row?.id; name.value = row?.name || ''; enabled.value = row?.enabled ?? true; saveError.value = ''; editing.value = true }
 async function save() {
-  if (saving.value || !canManage) return
+  if (saving.value || !canManage.value) return
   if (!name.value.trim()) { saveError.value = '请填写名称'; return }
   saving.value = true; saveError.value = ''
   try { await saveGrindingRecord(kind.value, { name: name.value.trim(), enabled: enabled.value }, recordId.value); if (active) { editing.value = false; ElMessage.success('档案已保存'); await load() } }
@@ -47,18 +46,18 @@ const localRows = localComputed(() => localFilter(rows.value, keyword.value, ['n
 <ElButton v-if="canManage" @click="open()">{{ kind === 'workers' ? '新增工人' : '新增工艺' }}</ElButton></template>
 
 <template #before-filters>
-    <ElTabs v-model="kind" ><ElTabPane label="工人管理" name="workers" /><ElTabPane label="工艺管理" name="processes" /></ElTabs>
+    <ElTabs v-model="kind" ><ElTabPane v-if="auth.hasPermission('grinding:workers:manage')" label="工人管理" name="workers" /><ElTabPane v-if="auth.hasPermission('grinding:processes:manage')" label="工艺管理" name="processes" /></ElTabs>
 
     </template>
 
 
     <ElAlert v-if="error" :title="error" type="error" :closable="false" /><ElButton v-if="error" @click="load">重新加载</ElButton>
-    <ResizableTable :width-key="`grinding.catalog.${kind}`" v-else v-loading="loading" :data="localRows" row-key="id" empty-text="暂无档案">
+    <ResizableTable :width-key="`grinding.catalog.${kind}`" v-loading="loading" :data="localRows" row-key="id" empty-text="暂无档案">
       <ElTableColumn prop="name" :label="kind === 'workers' ? '工人姓名' : '工艺名称'" min-width="200" />
       <ElTableColumn label="状态" width="110"><template #default="{ row }"><ElTag :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</ElTag></template></ElTableColumn>
       <ElTableColumn v-if="canManage" label="操作" width="110"><template #default="{ row }"><ElButton link type="primary" @click="open(row)">编辑</ElButton></template></ElTableColumn>
     </ResizableTable>
-    <ElPagination v-model:current-page="page" :page-size="20" :total="localRows.length" layout="prev, pager, next, total"  />
+    <ElPagination v-model:current-page="page" :page-size="20" :total="total" @current-change="load" layout="prev, pager, next, total" />
     <ElDialog v-model="editing" :title="`${recordId ? '编辑' : '新增'}${kind === 'workers' ? '工人' : '工艺'}`" width="min(460px, 94vw)" align-center :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving">
       <ElAlert v-if="saveError" :title="saveError" type="error" :closable="false" />
       <ElForm label-position="top" :disabled="saving" @submit.prevent="save"><ElFormItem label="名称" required><ElInput v-model="name" maxlength="100" show-word-limit /></ElFormItem><ElFormItem label="状态"><ElSwitch v-model="enabled" active-text="启用" inactive-text="停用" /></ElFormItem></ElForm>

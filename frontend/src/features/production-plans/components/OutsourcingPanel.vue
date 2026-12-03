@@ -8,6 +8,7 @@ import { formatBusinessDateTime, formatTimeCell } from '@/shared/format/dateTime
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
+import { outsourceProcessNames } from '@/shared/outsourcing/processes'
 import {
   queryOutsourceReceipts,
   type OutsourceReceipt, type OutsourceDispatch,
@@ -18,7 +19,6 @@ const rows = ref<OutsourceReceipt[]>([]), page = ref(1), total = ref(0)
 const loading = ref(false), error = ref('')
 let active = true, revision = 0
 function remaining(quantity: string, used: string) { return Number(BigInt(quantity) - BigInt(used)) }
-function processName(value: string) { return value === 'etching' ? '蚀字' : '电镀' }
 async function load() {
   const current = ++revision; loading.value = true; error.value = ''
   try {
@@ -48,7 +48,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
         <div class="processing-history">
           <ElEmpty v-if="!row.dispatches.length" description="尚未外发" :image-size="48" />
           <article v-for="batch in (row.dispatches as OutsourceDispatch[])" :key="batch.id" class="processing-batch card-motion">
-            <div class="batch-heading"><strong>外发 #{{ batch.id }} · {{ processName(batch.process) }} · {{ batch.vendor }}</strong>
+            <div class="batch-heading"><strong>外发 #{{ batch.id }} · {{ outsourceProcessNames[batch.process] }} · {{ batch.vendor }}</strong>
               <span class="batch-quantities">外发 <b>{{ batch.quantity }}</b> / 回料 <b class="returned">{{ batch.returned_quantity }}</b></span>
             </div>
             <p class="event-meta">{{ batch.actor_username }} · {{ formatBusinessDateTime(batch.created_at) }}<span v-if="batch.note"> · {{ batch.note }}</span></p>

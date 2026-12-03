@@ -1,18 +1,15 @@
 <script setup lang="ts">
 import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
-import { computed as localComputed } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
 import { useTableTimeSort } from '@/shared/table/useTableTimeSort'
 const { timeQuery, onTimeSort } = useTableTimeSort(() => { page.value = 1; void load() })
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
-import type { MaterialHistoryFilters } from '../api/plans'
 import QcReworkDialog from './QcReworkDialog.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { formatBusinessDateTime } from '@/shared/format/dateTime'
 import { useAuthStore } from '@/stores/auth'
-import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import { HandoffTraceDialog } from '@/features/handoff-documents'
@@ -28,11 +25,17 @@ const rows = ref<HandoffFeedEntry[]>([]), total = ref(0), page = ref(1)
 const loading = ref(false), error = ref('')
 const busy = ref(false)
 function refresh() { void load() }
-function canConfirm(row: HandoffTicket) {
-  return !props.history && canRegisterReceipt.value && auth.user?.department_code === row.department_code
+function canAct(row: HandoffTicket, action: 'confirm' | 'cancel') {
+  if (props.history || auth.user?.department_code !== row.department_code) return false
+  if (row.kind === 'sales') return auth.hasPermission(`warehouse:sales-${action}`)
+  if (action === 'cancel') return auth.hasPermission('handoff:cancel')
+  const permission = row.kind === 'scrap' ? 'qc:scrap-confirm'
+    : row.kind === 'frozen' || row.kind === 'component' ? 'transfer:confirm'
+      : row.kind === 'return' ? 'repair:confirm' : 'handoff:confirm'
+  return auth.hasPermission(permission)
 }
 async function act(row: HandoffTicket, action: 'confirm' | 'cancel') {
-  if (busy.value || !canConfirm(row)) return
+  if (busy.value || !canAct(row, action)) return
   busy.value = true
   error.value = ''
   try {
@@ -67,6 +70,23 @@ function ticketType(row: HandoffTicket) {
   if (row.document_type === 'piecework') return '磨房计件'
   return '普通交接'
 }
+const historyTypeFilters = computed(() => Array.from(new Set(rows.value.map(ticketType)), type => ({ text: type, value: type })))
+function matchesTicketType(type: string, row: HandoffTicket) {
+  return ticketType(row) === type
+}
+function handoffLabel(row: HandoffTicket) {
+  const { source_department: source, target_department: target, worker_name: worker } = row
+  if (props.history && (props.departmentCode === 'qc' || props.departmentCode === 'grinding') && worker) {
+    const returnsToQc = row.kind === 'return' && row.target_work_order_id !== null
+    if (row.department_code === 'grinding' && (row.document_type === 'piecework' || returnsToQc)) {
+      return `${source} ${worker} → ${target}`
+    }
+    if (row.department_code === 'qc' && row.kind === 'rework' && target === '磨房') {
+      return `${source} → ${target} ${worker}`
+    }
+  }
+  return `${source} → ${target}`
+}
 function readonlyLabel(row: HandoffFeedEntry) {
   if (row.kind === 'sales' && row.status === 'received') return '已出库'
   if (row.kind === 'terminal' && row.status === 'received') return '已出料'
@@ -75,28 +95,28 @@ function readonlyLabel(row: HandoffFeedEntry) {
 function actionLabel(row: HandoffTicket) {
   return { none: '—', receive: '登记到料', inspect: '质检', rework_receive: '接收返修', rework_return: '回交QC', outsource: '外发', confirm: '确认出料', frozen_receive: '登记到料', qc_receive: '登记到料', cleanup_receive: '登记到料' }[row.action]
 }
-const canRegisterReceipt = computed(() => Boolean(auth.user?.department_code)
-  && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE))
+function hasReceiptPermission(row: HandoffTicket) {
+  const grant = row.action === 'qc_receive' ? 'qc:receive'
+    : row.action === 'frozen_receive' || row.action === 'cleanup_receive' ? 'warehouse:transfer-receive'
+      : row.action === 'rework_receive' ? 'repair:receive'
+        : row.action === 'rework_return' ? 'repair:return'
+          : row.is_finished ? 'warehouse:finished-receive' : 'handoff:receive'
+  return !!auth.user?.department_code && auth.hasPermission(grant)
+}
 function hasReceiptAction(row: HandoffTicket) {
   return row.action !== 'none' && row.action !== 'outsource'
     && !(row.action === 'rework_return' && auth.user?.department_code === 'outsource')
 }
 function canReceive(row: HandoffTicket) {
-  return !props.history && canRegisterReceipt.value && hasReceiptAction(row)
+  return !props.history && hasReceiptPermission(row) && hasReceiptAction(row)
     && ['confirmed', 'completed'].includes(row.plan_status)
 }
-const planNo = ref('')
-const appliedFilters = ref<MaterialHistoryFilters>({})
-function search() {
-  appliedFilters.value = { search: planNo.value.trim() }
-  page.value = 1; void load()
-}
-function resetSearch() { planNo.value = ''; search() }
+const keyword = ref('')
 let active = true, revision = 0
 async function load() {
   const current = ++revision; loading.value = true; error.value = ''
   try {
-    const result = await queryHandoffFeed(page.value, !!props.history, props.departmentCode, { ...appliedFilters.value, ...timeQuery.value })
+    const result = await queryHandoffFeed(page.value, !!props.history, props.departmentCode, timeQuery.value)
     if (!active || current !== revision) return
     if (!result.data.length && page.value > 1 && result.total <= (page.value-1)*50) { page.value = Math.max(1,Math.ceil(result.total/50)); await load(); return }
     rows.value = result.data; total.value = result.total
@@ -125,10 +145,10 @@ defineExpose({ refresh })
 onMounted(load)
 onBeforeUnmount(() => { active = false; revision += 1 })
 
-const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['order_no', 'plan_no', 'factory_code', 'product_name', 'material_name', 'material_no'], () => true))
+const localRows = computed(() => localFilter(rows.value, keyword.value, ['order_no', 'plan_no', 'factory_code', 'product_name', 'material_name', 'material_no']))
 </script>
 <template>
-  <DataTableCard class="ticket-panel" :search="history ? planNo : undefined" @update:search="planNo = $event" search-placeholder="订单号 / 计划号 / 产品 / 配件" @search="search" @reset-search="resetSearch" :search-loading="loading">
+  <DataTableCard v-model:search="keyword" class="ticket-panel" search-placeholder="订单号 / 计划号 / 产品 / 配件">
 <template #title>{{ history ? '交接票历史' : '物料交接' }}</template>
 <template #actions><ElButton :loading="loading" @click="refresh">刷新</ElButton></template>
 <template #before-filters>
@@ -138,7 +158,10 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
 
 
     <ResizableTable :width-key="`handoffs.${history ? 'history' : 'pending'}`" @sort-change="onTimeSort" v-loading="loading || busy" :data="localRows" :row-key="rowKey" empty-text="暂无符合条件的交接票">
-      <ElTableColumn label="类型" width="120"><template #default="{ row }"><ElTag effect="light">{{ ticketType(row) }}</ElTag></template></ElTableColumn>
+      <ElTableColumn label="类型" column-key="类型" width="120" :filters="history ? historyTypeFilters : undefined"
+        :filter-multiple="false" :filter-method="matchesTicketType">
+        <template #default="{ row }"><ElTag effect="light">{{ ticketType(row) }}</ElTag></template>
+      </ElTableColumn>
       <ElTableColumn label="交接" min-width="190"><template #default="{ row }">
         <ElTooltip trigger="click" placement="top" effect="light" :hide-after="0">
           <template #content><div class="ticket-details"><strong>单号：{{ row.ticket_no }}</strong><span>状态：{{ readonlyLabel(row) }}</span>
@@ -150,7 +173,7 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
             </div>
             <strong v-if="row.difference_quantity !== null" :class="row.difference_quantity ? 'receipt-difference' : 'receipt-matched'">{{ row.difference_quantity > 0 ? `少收 ${row.difference_quantity}` : row.difference_quantity < 0 ? `多收 ${-row.difference_quantity}` : '数量一致' }}</strong>
           </div></template>
-          <ElButton link type="primary" :aria-label="`查看交接单 ${row.ticket_no}`">{{ row.source_department }} → {{ row.target_department }}</ElButton>
+          <ElButton link type="primary" :aria-label="`查看交接单 ${row.ticket_no}`">{{ handoffLabel(row) }}</ElButton>
         </ElTooltip>
       </template></ElTableColumn>
       <ElTableColumn class-name="data-reference" label="计划号" min-width="150"><template #default="{ row }">{{ row.plan_no || '—' }}</template></ElTableColumn>
@@ -168,18 +191,18 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
       <ElTableColumn label="操作" width="170"><template #default="{ row }">
         <template v-if="!history">
             <div class="ticket-actions">
-          <template v-if="row.status === 'pending' && canConfirm(row)">
+          <template v-if="row.status === 'pending' && (canAct(row, 'confirm') || canAct(row, 'cancel'))">
             <ElButton v-if="row.kind === 'sales'" link type="primary" :disabled="loading || busy" @click="openDocument(row)">单据</ElButton>
-            <ElButton link type="primary" :disabled="loading || busy || !['confirmed', 'completed'].includes(row.plan_status)" @click="act(row, 'confirm')">{{ row.kind === 'sales' ? '确认出库' : '确认出料' }}</ElButton>
-            <ElButton link type="danger" :disabled="loading || busy" @click="act(row, 'cancel')">取消</ElButton>
+            <ElButton v-if="canAct(row, 'confirm')" link type="primary" :disabled="loading || busy || !['confirmed', 'completed'].includes(row.plan_status)" @click="act(row, 'confirm')">{{ row.kind === 'sales' ? '确认出库' : '确认出料' }}</ElButton>
+            <ElButton v-if="canAct(row, 'cancel')" link type="danger" :disabled="loading || busy" @click="act(row, 'cancel')">取消</ElButton>
           </template>
-          <template v-else-if="row.direction === 'incoming' && canRegisterReceipt">
+          <template v-else-if="row.direction === 'incoming' && hasReceiptPermission(row)">
             <ElButton v-if="hasReceiptAction(row)" link type="primary" :disabled="loading || busy || opening || !canReceive(row)" @click="handleTicket(row)">{{ actionLabel(row) }}</ElButton>
           </template>
           <span v-else>—</span>
 
             </div>
-        </template><ElButton v-else link type="primary" :disabled="loading" @click="openDocument(row)">打印</ElButton>
+        </template><ElButton v-else-if="auth.hasPermission('document:print')" link type="primary" :disabled="loading" @click="openDocument(row)">打印</ElButton>
       </template></ElTableColumn>
       <ElTableColumn label="备注" width="85"><template #default="{ row }">
         <ElTooltip v-if="row.issue_note || row.receipt_note" trigger="click" placement="top" effect="light">
@@ -189,7 +212,7 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['or
       </template></ElTableColumn>
     </ResizableTable>
     <HandoffReceiptDialog v-if="frozenTicket" :ticket="frozenTicket" :qc="frozenTicket.action === 'qc_receive'" @close="frozenTicket = undefined" @saved="changed" />
-    <ElPagination v-model:current-page="page" :total="localRows.length" :page-size="50" layout="prev, pager, next, total"  />
+    <ElPagination v-model:current-page="page" :total="total" @current-change="load" :page-size="50" layout="prev, pager, next, total" />
     <QcReworkDialog v-if="reworkTicket" :key="`${reworkTicket.id}:${reworkTicket.action}`" :ticket="reworkTicket" @close="reworkTicket = undefined" @saved="changed" />
     <DepartmentMovementDialog v-if="ticket && order" :order="order" direction="receipt" :ticket="ticket" @close="ticket = undefined; order = undefined" @changed="changed" />
 

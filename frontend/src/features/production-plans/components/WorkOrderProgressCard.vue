@@ -21,7 +21,7 @@ const progress = computed(() => quantityPercentage(outputQuantity.value, props.o
     <p class="material">{{ order.part_no }} · {{ order.part_name }}</p>
     <p class="reference">计划 {{ order.plan_no }}</p></div>
     <div class="output-progress"><div class="progress-caption"><span>{{ progressLabel }}</span><strong>{{ outputQuantity }} <small>/ {{ order.plan_quantity }}</small></strong></div><ElProgress :percentage="progress" :show-text="false" :stroke-width="10" :color="progress >= 100 ? 'var(--erp-success)' : 'var(--erp-primary)'" :aria-label="`${progressLabel} ${outputQuantity}，计划数 ${order.plan_quantity}`" /></div>
-    <footer><WorkOrderScheduleCell :order="order" :orders="schedulingOrders" :editable="order.department_code !== 'warehouse' && !auth.user?.department_code && auth.hasPermission(PLAN_PERMISSIONS.edit) && order.plan_status === 'confirmed'" @saved="$emit('scheduled', $event)" /><ElButton v-if="!hideLedger" link type="primary" @click="$emit('ledger', order)">查看流水</ElButton></footer>
+    <footer><WorkOrderScheduleCell :order="order" :orders="schedulingOrders" :editable="order.department_code !== 'warehouse' && !auth.user?.department_code && auth.hasPermission(PLAN_PERMISSIONS.schedule) && order.plan_status === 'confirmed'" @saved="$emit('scheduled', $event)" /><ElButton v-if="!hideLedger && auth.hasPermission('ledger:view')" link type="primary" @click="$emit('ledger', order)">查看流水</ElButton></footer>
   </article>
 </template>
 <style scoped>

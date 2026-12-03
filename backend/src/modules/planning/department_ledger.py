@@ -1,11 +1,12 @@
 """Unified material-operation ledger including original and withdrawal evidence."""
 
-from database import SessionLocal
+from domain.outsourcing import OUTSOURCE_PROCESS_NAMES
 from domain.time import BUSINESS_TIMEZONE
 from domain.warehouse import STOCK_LOCATIONS
 from query_filters import search_term, time_ordering
 from sqlalchemy import case, func, literal, or_, select, tuple_, union_all
 
+from database import SessionLocal
 from modules.customer_orders.order_api import matching_shipment_items
 from modules.errors import DomainError
 from modules.identity.read_api import usernames_by_ids
@@ -32,16 +33,20 @@ from modules.planning.persistence import (
     WarehousePick,
 )
 from modules.planning.plan_design import (
-    handoff_contexts,
     item_key,
     material_number,
     order_department_filter,
     plan_items,
+    plan_material_context,
     route_key,
     route_references,
 )
 from modules.planning.quality_queries import order_labels
-from modules.planning.revocations import manual_stock_blocker, revocation_blocker
+from modules.planning.revocations import (
+    ledger_revocation_blockers,
+    manual_stock_blocker,
+    revocation_blocker,
+)
 from modules.planning.sales_dispatch import (
     sales_shipment_index,
     serialize_sales_shipments,
@@ -173,7 +178,14 @@ def ledger_context(session, rows):
         .join(QcRepairCase, QcRepairCase.id == QcReworkEvent.ticket_id)
         .join(QcInspection, QcInspection.id == QcRepairCase.inspection_id)
         .where(QcReworkEvent.id.in_(return_ids))).all()) if return_ids else {}
+    ticket_references = {}
+    for ticket in tickets:
+        for field in ('id', 'warehouse_pick_id', 'issue_movement_id', 'rework_event_id', 'repair_case_id'):
+            value = getattr(ticket, field)
+            if value is not None:
+                ticket_references.setdefault((field, value), []).append(ticket.id)
     return {'assignment_receipts': assignment_receipts, 'records': records, 'tickets': {row.id: row for row in tickets},
+        'ticket_references': ticket_references,
         'by_issue': {row.issue_movement_id: row for row in tickets}, 'issues': issues,
         'dispatches': dispatches, 'orders': orders, 'departments': order_departments,
         'names': names, 'return_sources': return_sources, 'repair_departments': repair_departments,
@@ -196,8 +208,7 @@ def event_details(row, context):
     elif row.kind == 'qc_receipt':
         counterpart = context['names'][context['tickets'][event.handoff_id].department_code]
     elif row.kind == 'assignment':
-        counterpart = f'工人{event.worker_name}'
-        note = f'工艺{event.process_name}' + (f' · {note}' if note else '')
+        counterpart = f'{event.worker_name} · {event.process_name}'
     elif row.kind == 'movement':
         if event.assignment_id is not None:
             note = f'派工单 PG-{event.assignment_id:08d}' + (f' · {note}' if note else '')
@@ -235,7 +246,7 @@ def event_details(row, context):
     else:
         dispatch = context['dispatches'][event.dispatch_id] if row.kind == 'outsource_return' else event
         counterpart = dispatch.vendor
-        process = '蚀字' if dispatch.process == 'etching' else '电镀'
+        process = OUTSOURCE_PROCESS_NAMES[dispatch.process]
         note = process + (f' · {note}' if note else '')
     return counterpart, note
 
@@ -317,10 +328,12 @@ def list_department_movements(page, page_size, *, department_scope, department_c
         if not rows:
             return [], total
         context = ledger_context(session, rows)
+        blockers = ledger_revocation_blockers(session, context['records']) if department_scope else {}
         orders = context['orders']
-        labels = order_labels(session, {row.order_id for row in rows if row.order_id is not None})
-        contexts = handoff_contexts(session, {item_key(orders[row.order_id]) for row in rows if row.order_id is not None})
-        items = plan_items(session, {item_key(orders[row.order_id]) for row in rows if row.order_id is not None})
+        order_ids = {row.order_id for row in rows if row.order_id is not None}
+        items = plan_items(session, {item_key(orders[order_id]) for order_id in order_ids}, with_design=True)
+        contexts = {key: plan_material_context(item) for key, item in items.items()}
+        labels = order_labels(session, order_ids, items=items, contexts=contexts)
         users = usernames_by_ids(session, {row.actor_id for row in rows if row.actor_id is not None} | {row.revoked_by for row in rows if row.revoked_by})
         printable = [record for record in context['records']['movement'].values() if record.revoked_at is None]
         prints = {record['id']: record for record in serialize_movements(session, printable)}
@@ -378,7 +391,7 @@ def list_department_movements(page, page_size, *, department_scope, department_c
                 if pick.source_units_per_item > 1:
                     note = f'上游用量 {pick.quantity}（每件 {pick.source_units_per_item}）' + (f' · {note}' if note else '')
             blocker = revocation_blocker(session, row.kind, context['records'][row.kind][row.id], order,
-                department_scope=department_scope, plan_status=label['plan_status'])
+                department_scope=department_scope, plan_status=label['plan_status'], blockers=blockers)
             movement = None
             if row.kind == 'movement' and row.id in prints:
                 item = items[item_key(order)]
@@ -415,5 +428,5 @@ def ledger_ticket_numbers(row, context):
         references = [('warehouse_pick_id', record.id)]
     elif row.kind == 'rework':
         references = [('repair_case_id', record.ticket_id)] if record.action == 'receive' else [('rework_event_id', record.id)]
-    return [f'JT-{ticket.id:08d}' for ticket in sorted(context['tickets'].values(), key=lambda ticket: ticket.id)
-            if any(value is not None and getattr(ticket, field) == value for field, value in references)]
+    ids = {ticket_id for reference in references for ticket_id in context['ticket_references'].get(reference, ())}
+    return [f'JT-{ticket_id:08d}' for ticket_id in sorted(ids)]

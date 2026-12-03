@@ -1,5 +1,6 @@
 import type LogicFlow from '@logicflow/core'
 import { nextProcessNodePosition, processFlowDisplayLabel, processFlowNodeAnchors, processFlowNodeSize } from './appearance'
+import { collapseQcWarehouseNodes, expandQcWarehouseNodes, type QcWarehouseLink } from './qcWarehouseNodes'
 import { processRouteNumbers } from './routeNumbers'
 import { rebasePolylineEndpoints } from './routePolyline'
 import {
@@ -11,10 +12,11 @@ import {
 } from './types'
 
 export function toLogicFlowData(
-  flow: ProcessFlow,
+  executionFlow: ProcessFlow,
   partNames: ReadonlyMap<number, string>,
 ): LogicFlow.GraphConfigData {
-  const nodesById = nodeGeometryById(flow.nodes, partNames)
+  const { flow, links } = collapseQcWarehouseNodes(executionFlow)
+  const nodesById = nodeGeometryById(flow.nodes, partNames, links)
   const movedNodes = positionAttachedNodes(flow, nodesById)
   const routeNumbers = processRouteNumbers(flow)
   return {
@@ -33,6 +35,8 @@ export function toLogicFlowData(
         ...(node.type === 'part'
           ? { bomItemId: node.bom_item_id, partDisplayName: partNames.get(node.bom_item_id) ?? null }
           : { departmentCode: node.department_code,
+              qcWarehouse: links.get(node.id),
+              ...(node.operation_owner_id ? { operationOwnerId: node.operation_owner_id, operationNodeId: node.id } : {}),
               ...(node.department_code === 'warehouse' && (node.requires_warehouse_receipt || node.operation_owner_id)
                 ? { requiresWarehouseReceipt: true } : {}) }),
       },
@@ -60,14 +64,26 @@ export function toLogicFlowData(
 }
 
 export function fromLogicFlowData(data: LogicFlow.GraphData, partNames: ReadonlyMap<number, string>): ProcessFlow {
+  const composites = new Map<string, true | QcWarehouseLink>()
+  for (const node of data.nodes) {
+    const properties = node.properties
+    const link = properties?.qcWarehouse
+    if (node.type !== 'department' || properties?.departmentCode !== 'warehouse' || !link) continue
+    if (typeof link === 'object' && link.qcId === node.id
+      && typeof link.warehouseId === 'string' && typeof link.edgeId === 'string') {
+      composites.set(node.id, { qcId: node.id, warehouseId: link.warehouseId, edgeId: link.edgeId })
+    } else {
+      composites.set(node.id, true)
+    }
+  }
   const nodes = data.nodes.map(toBusinessNode)
-  const nodesById = nodeGeometryById(nodes, partNames)
+  const nodesById = nodeGeometryById(nodes, partNames, composites)
   const edges = data.edges.map(edge => toBusinessEdge(edge, nodesById))
-  return {
+  return expandQcWarehouseNodes({
     schema_version: PROCESS_FLOW_SCHEMA_VERSION,
     nodes,
     edges,
-  }
+  }, composites)
 }
 
 function toBusinessNode(node: LogicFlow.NodeData): FlowNode {
@@ -81,6 +97,8 @@ function toBusinessNode(node: LogicFlow.NodeData): FlowNode {
   }
   if (node.type === 'department' && typeof properties.departmentCode === 'string' && properties.departmentCode) {
     return { ...base, type: 'department', department_code: properties.departmentCode,
+      ...(properties.operationNodeId === node.id && typeof properties.operationOwnerId === 'string'
+        ? { operation_owner_id: properties.operationOwnerId } : {}),
       ...(properties.departmentCode === 'warehouse' && properties.requiresWarehouseReceipt === true
         ? { requires_warehouse_receipt: true } : {}) }
   }
@@ -115,11 +133,11 @@ function textPosition(text: LogicFlow.TextConfig | string | undefined): FlowPoin
 type NodeGeometry = Parameters<typeof processFlowNodeAnchors>[0]
 type NodeAnchor = { id: string; point: FlowPoint }
 
-function nodeGeometryById(nodes: FlowNode[], partNames: ReadonlyMap<number, string>) {
+function nodeGeometryById(nodes: FlowNode[], partNames: ReadonlyMap<number, string>, composites: ReadonlyMap<string, unknown>) {
   return new Map(nodes.map(node => {
     const label = processFlowDisplayLabel(node.label,
       node.type === 'part' ? partNames.get(node.bom_item_id) : undefined,
-      node.type === 'department' ? node.department_code : undefined)
+      node.type === 'department' ? node.department_code : undefined, composites.has(node.id))
     const { id, x, y } = node
     return [id, { id, x, y, ...processFlowNodeSize(label) }]
   }))

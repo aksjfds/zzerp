@@ -59,7 +59,7 @@ class ProcessNodeView extends RectNode {
       ]),
       h('g', { className: 'process-node-label', pointerEvents: 'none' },
         h('text', { ...nodeTextAttributes, x: x + PROCESS_FLOW_ICON_WIDTH / 2, y, fontWeight: PROCESS_FLOW_LABEL_WEIGHT },
-          processFlowDisplayLabel(text.value, properties.partDisplayName, properties.departmentCode)),
+          processFlowDisplayLabel(text.value, properties.partDisplayName, properties.departmentCode, properties.qcWarehouse)),
       ),
     ])
   }
@@ -82,11 +82,11 @@ export function registerProcessNodes(lf: LogicFlow) {
   })
 
   class ProcessNodeModel extends RectNodeModel {
-    get colors() { return processDepartmentColors(this.properties.departmentCode, this.text.value) }
+    get colors() { return processDepartmentColors(this.properties.departmentCode) }
 
     setAttributes() {
-      const { partDisplayName, departmentCode } = this.properties
-      const label = processFlowDisplayLabel(this.text.value, partDisplayName, departmentCode)
+      const { partDisplayName, departmentCode, qcWarehouse } = this.properties
+      const label = processFlowDisplayLabel(this.text.value, partDisplayName, departmentCode, qcWarehouse)
       const { width, height } = processFlowNodeSize(label)
       this.width = width
       this.height = height

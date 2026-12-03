@@ -44,6 +44,7 @@ defineExpose({ clearSelection: () => table.value?.clearSelection() })
     :key="widthKey"
     ref="table"
     :border="true"
+    stripe
     show-overflow-tooltip
     tooltip-effect="light"
     :tooltip-options="{ popperClass: 'erp-table-overflow' }"

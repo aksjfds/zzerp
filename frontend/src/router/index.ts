@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { departmentRoutes } from './departments'
 import { setupRouterGuard } from '@/permission/guard'
-import { PLAN_PERMISSIONS, PRODUCT_PERMISSIONS } from '@/permission/constants'
+import { ADMIN_ACCOUNTS, PLAN_PERMISSIONS, PRODUCT_PERMISSIONS, PROGRESS_VIEW_PERMISSIONS } from '@/permission/constants'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -11,6 +11,11 @@ const router = createRouter({
       path: '/login',
       name: 'login',
       component: () => import('@/views/LoginView.vue'),
+    },
+    {
+      path: '/go-live-blueprint',
+      name: 'go-live-blueprint',
+      component: () => import('@/features/go-live-blueprint/GoLiveBlueprintView.vue'),
     },
     {
       path: '/forbidden',
@@ -28,10 +33,18 @@ const router = createRouter({
       path: '/department-work-orders',
       name: 'department-work-orders',
       component: () => import('@/features/production-plans').then(module => module.ProductionProgressView),
-      meta: { requiresAuth: true, permissions: [PLAN_PERMISSIONS.view] },
+      meta: { requiresAuth: true, permissions: PROGRESS_VIEW_PERMISSIONS },
     },
     { path: '/sales-dispatch', name: 'sales-dispatch', component: () => import('@/features/production-plans').then(module => module.SalesDispatchView), meta: { requiresAuth: true, permissions: ['sales:view'] } },
     { path: '/customer-orders', name: 'customer-orders', component: () => import('@/features/customer-orders').then(module => module.CustomerOrdersView), meta: { requiresAuth: true, permissions: ['order:view'] } },
+    { path: '/admin', redirect: '/admin/accounts' },
+    { path: '/admin/permissions', redirect: '/admin/accounts' },
+    {
+      path: '/admin/accounts',
+      name: 'admin-accounts',
+      component: () => import('@/features/account-admin/AccountAdminView.vue'),
+      meta: { requiresAuth: true, permissions: [ADMIN_ACCOUNTS] },
+    },
     ...departmentRoutes,
     { path: '/departments/:departmentCode/work-orders', redirect: '/forbidden' },
     {

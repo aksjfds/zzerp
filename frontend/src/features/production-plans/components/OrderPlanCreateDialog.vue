@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type DialogInstance } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
 import type { CustomerOrder } from '@/features/customer-orders'
 import { savePlan } from '../api/plans'
+
+const modalDialog = ref<DialogInstance>()
 
 const props = defineProps<{ order: CustomerOrder }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
@@ -48,8 +50,8 @@ onBeforeUnmount(() => { active = false })
 </script>
 
 <template>
-  <ElDialog :model-value="true" title="创建生产计划" width="min(640px, 94vw)" align-center
-    :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @close="emit('close')">
+  <ElDialog ref="modalDialog" :model-value="true" title="创建生产计划" width="min(640px, 94vw)" align-center
+    :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @closed="emit('close')">
     <ElForm label-position="top" :disabled="saving" @submit.prevent="save">
       <ElFormItem label="订单号">{{ order.order_no }}</ElFormItem>
       <ElFormItem label="计划号"><ElInput v-model="planNo" placeholder="留空则自动生成" maxlength="200" clearable /></ElFormItem>
@@ -62,7 +64,7 @@ onBeforeUnmount(() => { active = false })
       <ElAlert v-if="error" :title="error" type="error" :closable="false" />
     </ElForm>
     <template #footer>
-      <ElButton :disabled="saving" @click="emit('close')">取消</ElButton>
+      <ElButton :disabled="saving" @click="modalDialog?.handleClose()">取消</ElButton>
       <ElButton type="primary" :loading="saving" @click="save">创建计划</ElButton>
     </template>
   </ElDialog>

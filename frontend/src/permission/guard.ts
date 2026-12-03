@@ -8,7 +8,7 @@ export function setupRouterGuard(router: Router) {
   router.beforeEach(async (to) => {
     const authStore = useAuthStore()
 
-    if (!authStore.initialized && to.path !== '/login') {
+    if (to.meta.requiresAuth && !authStore.initialized) {
       try {
         await authStore.refreshUser()
       } catch (error) {

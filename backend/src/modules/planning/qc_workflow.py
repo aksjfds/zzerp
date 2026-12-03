@@ -16,6 +16,7 @@ from modules.planning.handoff_lifecycle import (
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrder,
+    DepartmentWorkOrderMovement,
     ProductionPlan,
     QcAssignment,
     QcInspection,
@@ -145,16 +146,24 @@ def receipt_rows(page, page_size, *, department_scope):
 
 
 def serialize_receipts(session, rows):
+    if not rows:
+        return []
     labels = material_labels(session, {r.work_order_id for r, _, _ in rows})
+    issue_ids = {document.issue_movement_id for _, document, _ in rows if document.issue_movement_id is not None}
+    movement = DepartmentWorkOrderMovement
+    issues = {issue.id: issue for issue in session.execute(select(movement.id, movement.document_type, movement.worker_name)
+        .where(movement.id.in_(issue_ids)))} if issue_ids else {}
     assignments = list(session.scalars(select_current(QcAssignment).where(QcAssignment.receipt_id.in_({r.id for r, _, _ in rows})).order_by(QcAssignment.id)))
     inspected = set(session.scalars(select_current(QcInspection.assignment_id).where(QcInspection.assignment_id.in_({a.id for a in assignments}))))
     result = []
     for receipt, document, plan in rows:
         source_kind, source_id = source_values(document)
+        issue = issues[document.issue_movement_id] if document.issue_movement_id is not None else None
         children = [{'id': a.id, 'worker_name': a.worker_name, 'quantity': a.quantity, 'inspected': a.id in inspected,
                      'created_at': business_iso(a.created_at), 'note': a.note} for a in assignments if a.receipt_id == receipt.id]
         result.append(labels[receipt.work_order_id] | {'id': receipt.id, 'work_order_id': receipt.work_order_id,
             'handoff_no': handoff_number(document.id), 'plan_no': plan.plan_no, 'plan_status': plan.status,
+            'document_type': issue.document_type if issue else 'normal', 'worker_name': issue.worker_name if issue else '',
             'quantity': receipt.quantity, 'available_quantity': receipt.quantity-sum(a['quantity'] for a in children),
             'source_kind': source_kind, 'source_id': source_id, 'assignments': children, 'created_at': business_iso(receipt.created_at)})
     return result

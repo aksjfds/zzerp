@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type DialogInstance } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
 import { queryGrindingRecords, type GrindingRecord } from '@/features/grinding'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import { createGrindingAssignment, queryHandoffOptions, type DepartmentWorkOrder } from '../api/plans'
+
+const modalDialog = ref<DialogInstance>()
 
 const props = defineProps<{ order: DepartmentWorkOrder }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
@@ -54,7 +56,7 @@ onMounted(load)
 onBeforeUnmount(() => { active = false; workerSequence += 1; processSequence += 1 })
 </script>
 <template>
-  <ElDialog :model-value="true" title="磨房派工" width="min(520px, 94vw)" align-center :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @close="emit('close')">
+  <ElDialog ref="modalDialog" :model-value="true" title="磨房派工" width="min(520px, 94vw)" align-center :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @closed="emit('close')">
     <p>{{ order.factory_code }} · {{ order.product_name }} · {{ order.part_name }}</p>
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     <ElForm label-position="top" :disabled="saving || loading" @submit.prevent="save">
@@ -63,7 +65,7 @@ onBeforeUnmount(() => { active = false; workerSequence += 1; processSequence += 
       <ElFormItem label="领料数量" required><ElInputNumber v-model="quantity" :min="1" :max="Math.max(1, available)" :precision="0" :disabled="available < 1" /><span class="available">可派工 {{ available }}</span><ElButton text :loading="loading" @click="load">刷新</ElButton></ElFormItem>
       <ElFormItem label="备注"><ElInput v-model="note" type="textarea" :rows="3" maxlength="1000" /></ElFormItem>
     </ElForm>
-    <template #footer><ElButton :disabled="saving" @click="emit('close')">取消</ElButton><ElButton type="primary" :loading="saving" :disabled="loading || !!error || available < 1" @click="save">派工</ElButton></template>
+    <template #footer><ElButton :disabled="saving" @click="modalDialog?.handleClose()">取消</ElButton><ElButton type="primary" :loading="saving" :disabled="loading || !!error || available < 1" @click="save">派工</ElButton></template>
   </ElDialog>
 </template>
 <style scoped>

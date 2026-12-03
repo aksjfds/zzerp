@@ -5,7 +5,7 @@
 - 工作目录是 `/Users/a/code/zzerp`。交接时分支为 `mes`，HEAD 为 `36ef0d8`（`mes-v4.2.4`）。**当前工作区有较多未提交改动和新增文件，近期业务以工作区源码为准。** 先查看 `git status --short`，保留现有改动。仅检出 HEAD 会缺少工程版本锁定、最新交接单及页面调整。
 - 先读 [AGENTS.md](AGENTS.md) 的操作权限、架构和大型整改要求，再看 [MODIFICATION.md](MODIFICATION.md) 顶部及实际代码。[PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) 和 `openspec/` 可补充需求背景。早期描述出现生产计划快照、按票多次到料、库存划拨等规则时，以本交接和当前实现核对。
 - 当前轮仅整理交接文档。**尚无真实性能基线**，下文的热点是从代码路径推导出的排查假设。最近一轮完成了 Ruff、Vue 类型、模块依赖、SQL 结构和业务函数的只读或内存核对。本地 Python 缺少 SQLAlchemy 等后端运行依赖，实际数据库、浏览器及并发行为尚未验收。
-- [zzerp.sql](zzerp.sql) 是唯一开发数据库重建基线，开头会删除 `public` schema。工作区已更新 SQL，实际库未由助手执行重建。接手前请用户确认用于性能分析的开发或预发环境，以及实际数据库是否已同步新版结构。旧库的结果无法作为版本锁定改造后的基线。
+- [database/](database/) 是开发数据库重建基线，重建先删除 `public` schema，随后按 [SQL 加载清单](scripts/database_sql.py) 导入结构、规则和数据。接手性能分析前应确认目标环境是否已同步新版结构。
 
 ## 技术结构
 

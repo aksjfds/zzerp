@@ -1,19 +1,20 @@
-import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import { service } from '@/api/request'
 import type {
   AssemblyBomLabelUpdate,
   BomItem,
   CreateProductPayload,
   EngineeringProduct,
+  ManagedProductVersion,
   ProcessFlow,
   ProductFields,
   ProductSummary,
+  ProductVersionAction,
   ProductVersionChoice,
 } from '../domain/types'
 
-export async function queryProducts(page = 1, pageSize = 50, keyword?: string, tableQuery: TableQuery = {}) {
+export async function queryProducts(page: number, pageSize: number) {
   const response = await service.get<{ data: ProductSummary[]; total: number }>('/products', {
-    params: { page, page_size: pageSize, keyword: keyword || undefined, ...tableQuery },
+    params: { page, page_size: pageSize, include_versions: true },
   })
   return { items: response.data.data, total: response.data.total }
 }
@@ -30,22 +31,34 @@ export async function queryProductVersions(productId: number) {
   return response.data.data
 }
 
+export async function queryManagedProductVersions(productId: number) {
+  const response = await service.get<{ data: ManagedProductVersion[] }>(`/products/${productId}/versions/management`)
+  return response.data.data
+}
+
 export async function createProductVersion(
   productId: number,
   expectedRevision: number,
   versionValue: string,
-  version?: number,
+  sourceVersion: number,
+  changeNote: string,
 ) {
   const response = await service.post<{ data: EngineeringProduct }>(
     `/products/${productId}/versions`,
-    undefined,
-    { params: { expected_revision: expectedRevision, version_value: versionValue, version: version } },
+    { expected_revision: expectedRevision, version_value: versionValue, source_version: sourceVersion, change_note: changeNote },
   )
   return response.data.data
 }
 
 export async function createProduct(payload: CreateProductPayload) {
   const response = await service.post<{ data: EngineeringProduct }>('/products', payload)
+  return response.data.data
+}
+
+export async function changeProductVersionState(productId: number, version: number, expectedRevision: number, action: ProductVersionAction) {
+  const response = await service.put<{ data: EngineeringProduct }>(`/products/${productId}/versions/${version}/state`, {
+    expected_revision: expectedRevision, action,
+  })
   return response.data.data
 }
 

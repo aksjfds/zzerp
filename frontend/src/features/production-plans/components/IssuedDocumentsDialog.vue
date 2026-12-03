@@ -35,7 +35,7 @@ onMounted(load)
 onBeforeUnmount(() => { active = false; revision += 1 })
 </script>
 <template>
-  <ElDialog :model-value="true" title="交接单据" width="min(1000px, 96vw)" @close="emit('close')">
+  <ElDialog :model-value="true" title="交接单据" width="min(1000px, 96vw)" @closed="emit('close')">
     <LoadErrorAlert :message="error" :loading="loading" @retry="load" />
     <DataTableCard embedded>
 <ResizableTable width-key="handoffs.issued-documents" @sort-change="onTimeSort" v-loading="loading" :data="rows" :row-key="rowKey" empty-text="暂无已出料交接单据">

@@ -1,16 +1,29 @@
-import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import { service } from '@/api/request'
 
 export const stockLocationNames = { transit: '半成品仓', finished: '成品仓', scrap: '报废仓' } as const
 export type StockLocation = keyof typeof stockLocationNames
 export type WarehouseStock = { version_value: string; frozen_transfer: boolean; source_department: string | null; processing_status: string | null; reserved_quantity: string; stock_location: StockLocation; id: number; arrival_date: string; product_id: number; material_key: string; product: string; material: string; available_quantity: string; completed_department: string | null }
+export type WarehouseStockGroup = {
+  stock_location: StockLocation; factory_code: string; name: string; search_labels: [string, string][]
+  batch_ids: number[]; oldest_rank: number; stock: WarehouseStock | null
+}
 export type WarehousePick = {
   ticket_no: string
   id: number; plan_no: string; product: string; material: string; quantity: string
   department: string; actor_username: string; created_at: string; sources: string; note: string
 }
-export async function queryWarehouseStocks(page: number, keyword = '', stockLocation?: StockLocation, dates?: [string, string], tableQuery: TableQuery = {}) {
-  return (await service.get<{ data: WarehouseStock[]; total: number }>('/production-plans/warehouse/stocks', { params: { page, page_size: 50, keyword, stock_location: stockLocation, ...tableQuery, date_from: dates?.[0], date_to: dates?.[1] } })).data
+export async function queryWarehouseStockGroups() {
+  return (await service.get<{ data: WarehouseStockGroup[] }>('/production-plans/warehouse/stocks', { params: { grouped: true } })).data.data
+}
+export async function queryWarehouseStockBatches(ids: number[], signal: AbortSignal) {
+  const rows: WarehouseStock[] = []
+  for (let start = 0; start < ids.length; start += 200) {
+    const { data } = await service.get<{ data: WarehouseStock[] }>('/production-plans/warehouse/stocks', {
+      params: { lot_ids: ids.slice(start, start + 200) }, paramsSerializer: { indexes: null }, signal,
+    })
+    rows.push(...data.data)
+  }
+  return rows
 }
 export async function queryWarehousePicks(page: number, pickId?: number) {
   return (await service.get<{ data: WarehousePick[]; total: number }>('/production-plans/warehouse/picks', { params: { page, page_size: 50, pick_id: pickId } })).data
@@ -29,12 +42,6 @@ export async function dispatchWarehouse(stock: WarehouseStock, target: Warehouse
     product_id: stock.product_id, material_key: stock.material_key, warehouse_order_id: target.warehouse_order_id,
     frozen_lot_id: stock.id,
     quantity: quantity * target.source_units_per_item, request_id: requestId, note,
-  })).data
-}
-
-export async function queryDepartmentWarehouseStocks(page: number, departmentCode: string, tableQuery: TableQuery = {}) {
-  return (await service.get<{ data: WarehouseStock[]; total: number }>('/production-plans/warehouse/department-stocks', {
-    params: { page, page_size: 50, department_code: departmentCode, ...tableQuery },
   })).data
 }
 

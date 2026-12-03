@@ -3,6 +3,7 @@ import { service } from '@/api/request'
 
 export type QualityRow = {
   qc_worker_name: string
+  version_value: string
   lost_quantity: string
   repair_kind: 'original' | 'cross' | null
   repair_worker_name: string

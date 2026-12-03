@@ -34,6 +34,7 @@ export type ProductSummary = ProductFields & {
   id: number
   version: number
   version_value: string
+  version_status: ProductVersionStatus
   revision: number
   bom_count: number
   design_ready: boolean
@@ -42,10 +43,15 @@ export type ProductSummary = ProductFields & {
   updated_at: string
 }
 
+export function productVersionKey({ id, version }: Pick<ProductSummary, 'id' | 'version'>) {
+  return `${id}:${version}`
+}
+
 export type EngineeringProduct = ProductFields & {
   id: number
   version: number
   version_value: string
+  version_status: ProductVersionStatus
   current_version: number
   revision: number
   base_info_editable: boolean
@@ -61,6 +67,24 @@ export type EngineeringProduct = ProductFields & {
 }
 
 export type ProductVersionChoice = { version: number; value: string }
+export type ProductVersionStatus = 'draft' | 'published' | 'disabled'
+export type ProductVersionAction = 'publish' | 'disable'
+export type ProductVersionPlanReference = {
+  plan_no: string
+  kind: 'order' | 'stock'
+  status: 'draft' | 'confirmed' | 'completed' | 'cancelled'
+  confirmed_at: string
+}
+export type ManagedProductVersion = ProductVersionChoice & {
+  status: ProductVersionStatus
+  source_version: number | null
+  change_note: string
+  created_at: string
+  published_at: string | null
+  disabled_at: string | null
+  locking_plans: ProductVersionPlanReference[]
+}
+export const productVersionStatusLabels = { draft: '草稿', published: '已发布', disabled: '已停用' } as const
 export type ProductEditSection = 'base' | 'bom' | 'assembly' | 'flow'
 
 export type CreateProductPayload = ProductFields & { version_value: string; bom_items: BomItem[] }

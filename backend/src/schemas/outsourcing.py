@@ -1,6 +1,6 @@
-from typing import Literal
 from uuid import UUID
 
+from domain.outsourcing import OutsourceProcess
 from pydantic import Field
 
 from schemas.planning import PlanningModel
@@ -8,7 +8,7 @@ from schemas.planning import PlanningModel
 
 class OutsourceDispatchCreate(PlanningModel):
     receipt_id: int = Field(gt=0)
-    process: Literal['etching', 'plating']
+    process: OutsourceProcess
     vendor: str = Field(min_length=1, max_length=100)
     quantity: int = Field(strict=True, gt=0, le=9007199254740991)
     note: str = Field(default='', max_length=1000)
@@ -34,7 +34,7 @@ class OutsourceReturnRow(PlanningModel):
 
 
 class OutsourceDispatchRow(OutsourceReturnRow):
-    process: Literal['etching', 'plating']
+    process: OutsourceProcess
     vendor: str
     returned_quantity: str
     returns: list[OutsourceReturnRow]
@@ -49,7 +49,7 @@ class OutsourceReceiptRow(PlanningModel):
     plan_status: str
     quantity: str
     dispatched_quantity: str
-    required_process: Literal['etching', 'plating'] | None
+    required_process: OutsourceProcess | None
     created_at: str
     dispatches: list[OutsourceDispatchRow]
 
@@ -60,12 +60,12 @@ class OutsourceReceiptEnvelope(PlanningModel):
 
 
 class OutsourceReworkDispatchCreate(OutsourceReturnCreate):
-    process: Literal['etching', 'plating']
+    process: OutsourceProcess
     vendor: str = Field(min_length=1, max_length=100)
 
 
 class OriginalVendor(PlanningModel):
-    process: Literal['etching', 'plating']
+    process: OutsourceProcess
     vendor: str
 
 

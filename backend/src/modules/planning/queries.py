@@ -4,7 +4,7 @@ from database import SessionLocal
 from query_filters import search_term, time_ordering
 from sqlalchemy import case, func, select
 
-from modules.customer_orders.order_api import order_dates_projection
+from modules.customer_orders.order_api import order_dates_projection, shipment_source
 from modules.engineering.model_api import Product, ProductBom
 from modules.errors import DomainError
 from modules.organization.read_api import department_label
@@ -59,6 +59,21 @@ def list_order_plan_links(customer_order_ids: list[int]) -> list[dict]:
             .order_by(ProductionPlan.id.desc(), ProductionPlanItem.product_id))
         return [{'customer_order_id': order_id, 'product_id': product_id, 'plan_id': plan_id, 'plan_no': number}
                 for order_id, product_id, plan_id, number in rows]
+
+
+def list_order_plan_products(plan_id: int, keyword: str) -> list[dict]:
+    with SessionLocal() as session:
+        plan = load_plan(session, plan_id)
+        if plan.kind != 'order':
+            raise DomainError('plan_order_required', '只有关联客户订单的生产计划可以查询订单产品', status_code=409)
+        source = shipment_source(session, plan.customer_order_id)
+        term = keyword.casefold()
+        return [
+            {'id': product_id, 'customer_id': source['customer_id'], 'factory_code': item['factory_code'],
+             'product_name': item['product_name'], 'version': item['version'], 'version_value': item['version_value']}
+            for product_id, item in sorted(source['items'].items())
+            if term in f"{item['factory_code']} {item['product_name']}".casefold()
+        ]
 
 
 def plan_product_filter(term):

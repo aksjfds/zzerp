@@ -3,7 +3,7 @@ import type { Router } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
 import type { useEngineeringProductsStore } from '../stores/engineeringProducts'
-import type { ProductEditSection, ProductForm } from '../domain/types'
+import type { ProductEditSection, ProductForm, ProductVersionAction } from '../domain/types'
 
 type Options = {
   form: ProductForm
@@ -61,41 +61,51 @@ export function useProductVersionActions(options: Options) {
     await replaceMode('view')
   }
 
-  async function createVersion() {
-    if (!productId.value || form.revision === null || !selectedVersion.value) return
+  async function createVersion(versionValue: string, sourceVersion: number, changeNote: string) {
+    if (!productId.value || form.revision === null) return false
     if (versionDirty.value) {
-      ElMessage.warning('当前产品资料有未保存内容，请先保存后再创建新版本')
-      return
+      ElMessage.warning('请先保存当前版本中未保存的修改')
+      return false
     }
     const id = productId.value
-    const revision = form.revision
-    const source = selectedVersion.value
     try {
-      const { value } = await ElMessageBox.prompt('', '新增版本', {
-        inputPlaceholder: '例如：V2、金色、亮银',
-        confirmButtonText: '创建',
-        cancelButtonText: '取消',
-        inputValidator: (value: string) => {
-          const text = value.trim()
-          return text.length >= 1 && text.length <= 100 || '版本须为1–100个字符'
-        },
-      })
-      if (!active || productId.value !== id || form.revision !== revision || selectedVersion.value !== source) return
-      const product = await store.createVersion(
-        id,
-        revision,
-        value.trim(),
-        source,
-      )
-      if (!active || productId.value !== id) return
-      await reloadVersions()
-      if (!await loadProductVersion(product.version)) return
-      ElMessage.success(`已创建 ${product.version_value}`)
+      const product = await store.createVersion(id, form.revision, versionValue, sourceVersion, changeNote)
+      if (active && productId.value === id) {
+        ElMessage.success(`已创建草稿 ${product.version_value}`)
+        await refreshVersion(product.version)
+      }
+      return true
     } catch (error) {
-      if (!active || error === 'cancel' || error === 'close') return
-      ElMessage.error(getApiErrorDetail(error)?.message || '创建新版本失败')
+      if (active) ElMessage.error(getApiErrorDetail(error)?.message || '创建新版本失败')
+      return false
     }
   }
 
-  return { createVersion, enterEditMode, returnViewMode }
+  async function refreshVersion(version?: number) {
+    try {
+      await Promise.all([loadProductVersion(version), reloadVersions()])
+    } catch (error) {
+      if (active) ElMessage.error(getApiErrorDetail(error)?.message || '版本列表未能刷新')
+    }
+  }
+
+  async function changeVersionState(version: number, action: ProductVersionAction) {
+    if (!productId.value || form.revision === null) return
+    if (versionDirty.value) {
+      ElMessage.warning('请先保存当前版本中未保存的修改')
+      return
+    }
+    const id = productId.value
+    const displayedVersion = selectedVersion.value
+    try {
+      await store.changeVersionState(id, version, form.revision, action)
+      if (!active || productId.value !== id) return
+      ElMessage.success(action === 'publish' ? '版本已发布' : '版本已停用')
+      await refreshVersion(displayedVersion)
+    } catch (error) {
+      if (active) ElMessage.error(getApiErrorDetail(error)?.message || '版本状态未能更新')
+    }
+  }
+
+  return { createVersion, changeVersionState, enterEditMode, returnViewMode }
 }

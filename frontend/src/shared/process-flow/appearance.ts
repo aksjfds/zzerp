@@ -1,4 +1,6 @@
 import { getTextWidth } from '@logicflow/core'
+import { outsourceProcessNames, outsourceProcessOf } from '@/shared/outsourcing/processes'
+import { QC_WAREHOUSE_LABEL } from './qcWarehouseNodes'
 
 export const PROCESS_FLOW_GRID_SIZE = 10
 export const PROCESS_FLOW_FONT_SIZE = 14
@@ -9,9 +11,15 @@ export const PROCESS_FLOW_NODE_HEIGHT = PROCESS_FLOW_FONT_SIZE * 2.5
 export const PROCESS_FLOW_ICON_WIDTH = PROCESS_FLOW_NODE_HEIGHT
 export const PROCESS_FLOW_NODE_BORDER = '#999'
 export const PROCESS_FLOW_NODE_ACTIVE = '#ff7f0e'
+export const OUTSOURCE_NODE_NAME = '外发加工'
 
-export function processFlowDisplayLabel(label: string, partName?: unknown, departmentCode?: unknown) {
+export function processFlowDisplayLabel(label: string, partName?: unknown, departmentCode?: unknown, qcWarehouse?: unknown) {
+  if (qcWarehouse) return QC_WAREHOUSE_LABEL
   if (departmentCode === 'warehouse') return '入库'
+  if (departmentCode === 'outsource') {
+    const process = outsourceProcessOf(label)
+    return process ? `${OUTSOURCE_NODE_NAME} · ${outsourceProcessNames[process]}` : OUTSOURCE_NODE_NAME
+  }
   return (typeof partName === 'string' ? partName : label).replace(/\s+/g, ' ').trim()
 }
 
@@ -63,25 +71,22 @@ export function processFlowNodeAnchors(node: NodeGeometry) {
   ]
 }
 
-export const processOutsourceNames = ['外发蚀字', '外发电镀'] as const
-
 export const processNodeColors = {
   part: { label: '配件', fill: '#bdc3f7' },
   department: { label: '冲压 / 外购', fill: '#fdd0a2' },
   processing: { label: 'CNC / 磨房 / 震机 / 装配 / 激光', fill: '#f1aaa8' },
-  outsourceVariants: { label: processOutsourceNames.join(' / '), fill: '#a5e4e8' },
+  outsource: { label: OUTSOURCE_NODE_NAME, fill: '#a5e4e8' },
   finished: { label: '成品入库', fill: '#bfe7c5' },
   qc: { label: '质检', fill: '#e2d96e' },
-  outsource: { label: '委外', fill: '#e6e0f8' },
-  warehouse: { label: '入库', fill: '#a6bbcf' },
+  warehouse: { label: QC_WAREHOUSE_LABEL, fill: '#a6bbcf' },
 }
 
 export const processNodeLegend = [
   processNodeColors.part, processNodeColors.department, processNodeColors.processing,
-  processNodeColors.outsourceVariants, processNodeColors.finished, processNodeColors.warehouse,
+  processNodeColors.outsource, processNodeColors.finished, processNodeColors.warehouse,
 ]
 
-export function processDepartmentColors(code: unknown, label?: string) {
+export function processDepartmentColors(code: unknown) {
   switch (code) {
     case 'cnc':
     case 'grinding':
@@ -92,10 +97,8 @@ export function processDepartmentColors(code: unknown, label?: string) {
     case 'finished':
     case 'qc':
     case 'warehouse':
-      return processNodeColors[code]
     case 'outsource':
-      return processOutsourceNames.some(name => name === label)
-        ? processNodeColors.outsourceVariants : processNodeColors.outsource
+      return processNodeColors[code]
     default: return processNodeColors.department
   }
 }

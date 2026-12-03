@@ -8,6 +8,7 @@ from sqlalchemy import case, func, or_, select
 from modules.errors import DomainError
 from modules.planning.current_records import select_current
 from modules.planning.handoff_documents import create_movement_handoff_in_session
+from modules.planning.handoff_reservations import pending_issue_quantities
 from modules.planning.material_search import matching_material_orders
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
@@ -57,6 +58,8 @@ def list_qc_materials(page, page_size, *, department_scope, quality_status=None,
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
         rows = session.execute(statement.order_by(order.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
+        order_ids = {row[0].id for row in rows}
+        reserved = pending_issue_quantities(session, order_ids)
         work_orders = serialize_work_orders(session, [(row[0], row[1]) for row in rows],
                                             include_components=False, include_assignments=False)
         receipts_by_order = {}
@@ -65,12 +68,15 @@ def list_qc_materials(page, page_size, *, department_scope, quality_status=None,
                 DepartmentHandoffTicket, DepartmentHandoffTicket.id == QcReceipt.handoff_id).join(
                 DepartmentWorkOrder, DepartmentWorkOrder.id == QcReceipt.work_order_id).join(
                 ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(
-                QcReceipt.work_order_id.in_([row[0].id for row in rows])).order_by(QcReceipt.id)).all()
+                QcReceipt.work_order_id.in_(order_ids)).order_by(QcReceipt.id)).all()
             for receipt in serialize_receipts(session, receipts):
                 receipts_by_order.setdefault(receipt['work_order_id'], []).append(receipt)
-        return [{'order': work_order, 'available_good': str(max(int(row[2]), 0)),
-                 'available_scrap': str(max(int(row[3]), 0)), 'receipts': receipts_by_order.get(row[0].id, [])}
-                for row, work_order in zip(rows, work_orders, strict=True)], total
+        return [{
+            'order': work_order,
+            'available_good': str(max(int(good_quantity) - reserved.get((order.id, 'good'), 0), 0)),
+            'available_scrap': str(max(int(scrap_quantity) - reserved.get((order.id, 'scrap'), 0), 0)),
+            'receipts': receipts_by_order.get(order.id, []),
+        } for (order, _, good_quantity, scrap_quantity), work_order in zip(rows, work_orders, strict=True)], total
 
 
 def issue_qc_scrap_batch(payload, *, department_scope, actor_user_id):

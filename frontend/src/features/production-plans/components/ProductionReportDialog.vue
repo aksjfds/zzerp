@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type DialogInstance } from 'element-plus'
 import type { ProductionDepartment } from '@/features/production-departments'
 import { getApiErrorDetail } from '@/api/request'
 import { exportProductionReport, queryReportPlanChoices, type ReportPlanChoice, type ProductionReportFilters } from '../api/reports'
+
+const modalDialog = ref<DialogInstance>()
 
 const props = defineProps<{ departments: ProductionDepartment[]; initialDepartment?: string; initialPlanNo: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -69,7 +71,7 @@ onBeforeUnmount(() => { active = false; orderSequence += 1; orderController?.abo
 </script>
 
 <template>
-  <ElDialog :model-value="true" title="导出报表" width="min(560px, 94vw)" align-center :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @close="emit('close')">
+  <ElDialog ref="modalDialog" :model-value="true" title="导出报表" width="min(560px, 94vw)" align-center :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @closed="emit('close')">
     <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <SearchFilters :disabled="saving" @submit.prevent="save">
       <ElFormItem><ElSelect aria-label="计划号" :key="orderInputKey" v-model="planNos" multiple filterable remote reserve-keyword clearable collapse-tags collapse-tags-tooltip :max-collapse-tags="3" :remote-method="suggestOrders" :debounce="250" :loading="orderLoading" placeholder="计划号" @visible-change="(visible: boolean) => visible && suggestOrders(orderSearch)"><ElOption v-for="item in orderOptions" :key="item.value" :value="item.value" :label="item.value" /></ElSelect><span v-if="orderError" class="order-error" role="alert">{{ orderError }}</span></ElFormItem>
@@ -78,7 +80,7 @@ onBeforeUnmount(() => { active = false; orderSequence += 1; orderController?.abo
       <ElFormItem><ElRadioGroup v-model="reportType"><ElRadioButton value="summary">总表</ElRadioButton><ElRadioButton value="department">部门表</ElRadioButton></ElRadioGroup></ElFormItem>
       <ElFormItem v-if="reportType === 'department'"  required><ElSelect aria-label="部门" v-model="department" filterable placeholder="部门"><ElOption v-for="item in departments" :key="item.code" :value="item.code" :label="item.name" /></ElSelect></ElFormItem>
     </SearchFilters>
-    <template #footer><ElButton :disabled="saving" @click="emit('close')">取消</ElButton><ElButton type="primary" :loading="saving" @click="save">导出XLSX</ElButton></template>
+    <template #footer><ElButton :disabled="saving" @click="modalDialog?.handleClose()">取消</ElButton><ElButton type="primary" :loading="saving" @click="save">导出XLSX</ElButton></template>
   </ElDialog>
 </template>
 

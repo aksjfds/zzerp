@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
-import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
 import { getApiErrorDetail } from '@/api/request'
 import { printElement } from '@/shared/printing/printElement'
 import ProductionDocumentSheet from '@/shared/printing/ProductionDocumentSheet.vue'
-import { dispatchOutsource, returnOutsource, type OutsourceReceipt, type OutsourceDispatch, type OutsourceProcess } from '../api/outsourcing'
+import type { DocumentScanField } from '@/shared/printing/documentScanText'
+import { outsourcePermission, outsourceProcessNames } from '@/shared/outsourcing/processes'
+import { dispatchOutsource, returnOutsource, type OutsourceReceipt, type OutsourceDispatch } from '../api/outsourcing'
+import type { DialogInstance } from 'element-plus'
+
+const modalDialog = ref<DialogInstance>()
 
 const props = defineProps<{
   context: { product: string; material: string; plan_no: string; plan_status: string }
@@ -14,20 +18,21 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const auth = useAuthStore()
-const availableReceipts = computed(() => props.receipts.filter(row => BigInt(row.quantity) > BigInt(row.dispatched_quantity)))
+const availableReceipts = computed(() => props.receipts.filter(row => BigInt(row.quantity) > BigInt(row.dispatched_quantity)
+  && row.required_process && auth.hasPermission(outsourcePermission(row.required_process))))
 const receiptId = ref(availableReceipts.value[0]?.id)
 const receipt = computed(() => availableReceipts.value.find(row => row.id === receiptId.value))
-const quantity = ref<number>(), selectedProcess = ref<OutsourceProcess>('etching'), vendor = ref(''), note = ref('')
+const quantity = ref<number>(), vendor = ref(''), note = ref('')
 const requiredProcess = computed(() => receipt.value?.required_process)
-const process = computed(() => requiredProcess.value ?? selectedProcess.value)
-const processName = computed(() => process.value === 'etching' ? '蚀字' : '电镀')
+const processName = computed(() => requiredProcess.value ? outsourceProcessNames[requiredProcess.value] : '')
 const saving = ref(false), printing = ref(false), error = ref('')
 const sheet = ref<InstanceType<typeof ProductionDocumentSheet>>()
 const limit = computed(() => props.dispatch
   ? Number(BigInt(props.dispatch.quantity) - BigInt(props.dispatch.returned_quantity))
   : receipt.value ? Number(BigInt(receipt.value.quantity) - BigInt(receipt.value.dispatched_quantity)) : 0)
 const canOperate = computed(() => auth.user?.department_code === 'outsource'
-  && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE) && (props.context.plan_status === 'confirmed' || (props.context.plan_status === 'completed' && !!props.dispatch)))
+  && (props.dispatch ? auth.hasPermission('outsource:return') : Boolean(requiredProcess.value && auth.hasPermission(outsourcePermission(requiredProcess.value))))
+  && (props.context.plan_status === 'confirmed' || (props.context.plan_status === 'completed' && !!props.dispatch)))
 const fields = computed<[string, string | null, string?][]>(() => [
   ['产品', props.context.product], ['配件', props.context.material],
   ['委外工艺', null, 'process'], ['加工厂商', null, 'vendor'],
@@ -37,6 +42,9 @@ const draftFields = computed<[string, string | null][]>(() => [
   ['产品', props.context.product], ['配件', props.context.material],
   ['委外工艺', processName.value], ['加工厂商', vendor.value.trim()],
   ['外发数量', String(quantity.value ?? '')], ['备注', note.value.trim()],
+])
+const scanFields = computed<DocumentScanField[]>(() => [
+  ['计划号', props.context.plan_no], ['版本', receipt.value?.version_value], ...draftFields.value,
 ])
 let active = true
 let pending: { signature: string; requestId: string } | undefined
@@ -57,15 +65,20 @@ async function print() {
 }
 async function save() {
   if (saving.value || printing.value || !validate() || quantity.value === undefined) return
-  const values = props.dispatch ? { dispatch_id: props.dispatch.id, quantity: quantity.value, note: note.value.trim() }
-    : { receipt_id: receipt.value!.id, quantity: quantity.value, note: note.value.trim(), process: process.value, vendor: vendor.value.trim() }
+  const batch = receipt.value
+  const dispatchValues = batch?.required_process ? {
+    receipt_id: batch.id, process: batch.required_process, vendor: vendor.value.trim(),
+  } : undefined
+  if (!props.dispatch && !dispatchValues) return
+  const values = { quantity: quantity.value, note: note.value.trim(),
+    ...(props.dispatch ? { dispatch_id: props.dispatch.id } : dispatchValues) }
   const signature = JSON.stringify(values)
   if (!pending || pending.signature !== signature) pending = { signature, requestId: crypto.randomUUID() }
   saving.value = true
   try {
     const input = { quantity: quantity.value, note: note.value.trim(), request_id: pending.requestId }
     if (props.dispatch) await returnOutsource(props.dispatch.id, input)
-    else await dispatchOutsource({ ...input, receipt_id: receipt.value!.id, process: process.value, vendor: vendor.value.trim() })
+    else if (dispatchValues) await dispatchOutsource({ ...input, ...dispatchValues })
     if (active) emit('saved')
   } catch (cause) { if (active) error.value = getApiErrorDetail(cause)?.message || '登记失败，请刷新后重试' }
   finally { if (active) saving.value = false }
@@ -74,12 +87,12 @@ function close() { if (!saving.value && !printing.value) emit('close') }
 onBeforeUnmount(() => { active = false })
 </script>
 <template>
-  <ElDialog :model-value="true" :title="dispatch ? '登记外发到料' : '外发单据'" :width="dispatch ? 'min(560px, 94vw)' : 'min(760px, 96vw)'"
-    align-center :close-on-click-modal="false" :close-on-press-escape="!saving && !printing" :show-close="!saving && !printing" @close="close">
+  <ElDialog ref="modalDialog" :model-value="true" :title="dispatch ? '登记外发到料' : '外发单据'" :width="dispatch ? 'min(560px, 94vw)' : 'min(760px, 96vw)'"
+    align-center :close-on-click-modal="!saving && !printing" :close-on-press-escape="!saving && !printing" :show-close="!saving && !printing" @closed="close">
     <ElForm label-position="top" :disabled="saving || printing || !canOperate" @submit.prevent="save">
       <template v-if="dispatch">
         <p><strong>{{ context.product }}</strong> · {{ context.material }}</p>
-        <p>{{ context.plan_no }} · 外发 #{{ dispatch.id }} · {{ dispatch.process === 'etching' ? '蚀字' : '电镀' }}/{{ dispatch.vendor }}</p>
+        <p>{{ context.plan_no }} · 外发 #{{ dispatch.id }} · {{ outsourceProcessNames[dispatch.process] }}/{{ dispatch.vendor }}</p>
         <ElFormItem :label="`到料数量（待回料 ${limit}）`" required><ElInputNumber v-model="quantity" :min="1" :max="Math.max(1, limit)" :precision="0" :disabled="limit <= 0" /></ElFormItem>
         <ElFormItem label="备注"><ElInput v-model="note" type="textarea" :rows="3" maxlength="1000" /></ElFormItem>
       </template>
@@ -89,11 +102,8 @@ onBeforeUnmount(() => { active = false })
             <ElOption v-for="row in availableReceipts" :key="row.id" :value="row.id" :label="`到料 #${row.id} · 可外发 ${BigInt(row.quantity) - BigInt(row.dispatched_quantity)}`" />
           </ElSelect>
         </ElFormItem>
-        <ProductionDocumentSheet title="外发单据" number="未外发" :fields="fields">
-          <template #process>
-            <span v-if="requiredProcess">{{ processName }}</span>
-            <ElRadioGroup v-else v-model="selectedProcess" aria-label="委外工艺"><ElRadioButton value="etching">蚀字</ElRadioButton><ElRadioButton value="plating">电镀</ElRadioButton></ElRadioGroup>
-          </template>
+        <ProductionDocumentSheet title="外发单据" number="未外发" :fields="fields" :scan-fields="scanFields">
+          <template #process><span>{{ processName || '无可办理的外发工序' }}</span></template>
           <template #vendor><ElInput v-model="vendor" aria-label="加工厂商" maxlength="100" /></template>
           <template #quantity><ElInputNumber v-model="quantity" aria-label="外发数量" :min="1" :max="Math.max(1, limit)" :precision="0" :disabled="limit <= 0" /><span class="available">可外发：{{ limit }}</span></template>
           <template #note><ElInput v-model="note" aria-label="备注" type="textarea" :rows="3" maxlength="1000" /></template>
@@ -101,10 +111,10 @@ onBeforeUnmount(() => { active = false })
       </template>
       <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
     </ElForm>
-    <div hidden aria-hidden="true"><ProductionDocumentSheet ref="sheet" title="外发单据" number="未外发" :fields="draftFields" /></div>
+    <div hidden aria-hidden="true"><ProductionDocumentSheet ref="sheet" title="外发单据" number="未外发" :fields="draftFields" :scan-fields="scanFields" /></div>
     <template #footer>
-      <ElButton :disabled="saving || printing" @click="close">取消</ElButton>
-      <ElButton v-if="!dispatch" :loading="printing" :disabled="saving || !canOperate || limit <= 0" @click="print">打印</ElButton>
+      <ElButton :disabled="saving || printing" @click="modalDialog?.handleClose()">取消</ElButton>
+      <ElButton v-if="!dispatch && auth.hasPermission('document:print')" :loading="printing" :disabled="saving || !canOperate || limit <= 0" @click="print">打印</ElButton>
       <ElButton type="primary" :loading="saving" :disabled="printing || !canOperate || limit <= 0" @click="save">{{ dispatch ? '登记外发到料' : '确认外发' }}</ElButton>
     </template>
   </ElDialog>

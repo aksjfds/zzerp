@@ -75,6 +75,13 @@ export type PlanProduct = {
   factory_code: string
 }
 
+export async function queryOrderPlanProducts(planId: number, keyword: string) {
+  const { data } = await service.get<{ data: PlanProduct[] }>(`/production-plans/${planId}/order-products`, {
+    params: { keyword: keyword || undefined },
+  })
+  return data.data
+}
+
 export async function queryPlanProducts(customerId: number | undefined, keyword = '') {
   const response = await service.get<{ data: PlanProduct[] }>('/products', {
     params: { customer_id: customerId, keyword: keyword || undefined, page: 1, page_size: 50 },
@@ -190,19 +197,22 @@ export type ProgressProduct = {
   product_id: number
   factory_code: string
   product_name: string
+  search_materials: { part_no: string; part_name: string }[]
+  plan_status: DepartmentWorkOrder['plan_status'] | null
+  can_schedule: boolean
   materials: {
     order_quantity: number | null
     plan_quantity: number
     material_node_id: string
     part_no: string
     part_name: string
-    work_orders: (DepartmentWorkOrder & { schedule_following_ids: number[] })[]
+    work_orders: (DepartmentWorkOrder & { schedule_rank: number })[]
   }[]
 }
 
-export async function queryProductionProgress(params: TableQuery & { page: number; plan_no?: string; product_keyword?: string; plan_id?: number }) {
+export async function queryProductionProgress(params: TableQuery & { page: number; plan_no?: string; product_keyword?: string; plan_id?: number; product_id?: number; summary?: boolean }, signal?: AbortSignal) {
   return (await service.get<{ data: ProgressPlan[]; total: number }>(
-    '/production-plans/progress', { params: { ...params, page_size: 20 } },
+    '/production-plans/progress', { params: { ...params, page_size: 20 }, signal },
   )).data
 }
 

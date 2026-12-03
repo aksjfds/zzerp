@@ -1,9 +1,6 @@
-from typing import Annotated
-from urllib.parse import quote
-
-from authorization import require_any_permission
-from domain.permissions import DEPARTMENT_WORK_ORDER_VIEW, PLAN_VIEW
-from fastapi import APIRouter, Depends, Response
+from authorization import CsrfUser
+from domain import permissions as p
+from fastapi import APIRouter
 from modules.planning.api import export_department_report, preview_department_report
 from schemas.department_reports import (
     DepartmentReportFilters,
@@ -11,17 +8,19 @@ from schemas.department_reports import (
     DepartmentReportQuery,
 )
 
-ReportReader = Annotated[dict, Depends(require_any_permission(PLAN_VIEW, DEPARTMENT_WORK_ORDER_VIEW, csrf=True))]
+from routers.report_download import report_download
+
 router = APIRouter(prefix='/departments', tags=['department-reports'])
 
 
 @router.post('/{department_code}/reports/query', response_model=DepartmentReportPage)
-def preview(department_code: str, payload: DepartmentReportQuery, *, user: ReportReader):
+def preview(department_code: str, payload: DepartmentReportQuery, *, user: CsrfUser):
+    p.require_grant(user['permissions'], p.REPORT_PERMISSIONS[payload.report_type][0])
     return preview_department_report(department_code, payload, department_scope=user['department_code'])
 
 
 @router.post('/{department_code}/reports.xlsx')
-def export(department_code: str, payload: DepartmentReportFilters, *, user: ReportReader):
+def export(department_code: str, payload: DepartmentReportFilters, *, user: CsrfUser):
+    p.require_grant(user['permissions'], p.REPORT_PERMISSIONS[payload.report_type][1], p.PLAN_REPORT)
     content, filename = export_department_report(department_code, payload, department_scope=user['department_code'])
-    return Response(content, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        headers={'Content-Disposition': f"attachment; filename=department-report.xlsx; filename*=UTF-8''{quote(filename)}", 'Cache-Control': 'no-store'})
+    return report_download(content, filename, 'department-report.xlsx')

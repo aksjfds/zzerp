@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type DialogInstance } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
 import type { CustomerOrder } from '@/features/customer-orders'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import { stockLocationNames } from '../api/warehouse'
 import { createSalesDispatch, querySalesStocks, type SalesStock, type SalesDispatchLine } from '../api/salesDispatch'
+
+const modalDialog = ref<DialogInstance>()
 
 const props = defineProps<{ order: CustomerOrder }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
@@ -49,7 +51,7 @@ onMounted(load)
 onBeforeUnmount(() => { active = false; revision++ })
 </script>
 <template>
-  <ElDialog :model-value="true" title="销售出库" width="min(640px, 94vw)" align-center :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @update:model-value="(value: boolean) => { if (!value && !saving) emit('close') }">
+  <ElDialog ref="modalDialog" :model-value="true" title="销售出库" width="min(640px, 94vw)" align-center :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @update:model-value="(value: boolean) => { if (!value && !saving) emit('close') }">
     <div class="sales-order">{{ order.order_no }} · {{ order.customer_name }}</div>
     <LoadErrorAlert :message="loadError" :loading="loading" @retry="load" />
     <ElForm class="sales-form" label-position="top" :disabled="saving || loading || Boolean(loadError)" v-loading="loading" @submit.prevent="save">
@@ -68,7 +70,7 @@ onBeforeUnmount(() => { active = false; revision++ })
       <ElFormItem label="备注"><ElInput v-model="note" type="textarea" :rows="3" maxlength="1000" /></ElFormItem>
     </ElForm>
     <ElAlert v-if="saveError" :title="saveError" type="error" :closable="false" show-icon />
-    <template #footer><ElButton :disabled="saving" @click="emit('close')">取消</ElButton><ElButton type="primary" :loading="saving" :disabled="loading || Boolean(loadError) || !lines.length" @click="save">确认销售出库</ElButton></template>
+    <template #footer><ElButton :disabled="saving" @click="modalDialog?.handleClose()">取消</ElButton><ElButton type="primary" :loading="saving" :disabled="loading || Boolean(loadError) || !lines.length" @click="save">确认销售出库</ElButton></template>
   </ElDialog>
 </template>
 <style scoped>

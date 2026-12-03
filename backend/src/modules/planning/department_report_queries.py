@@ -2,6 +2,7 @@
 
 from datetime import datetime, time
 
+from domain.outsourcing import OUTSOURCE_PROCESS_NAMES
 from domain.time import BUSINESS_TIMEZONE, business_iso
 from sqlalchemy import func, or_, select, tuple_
 
@@ -45,11 +46,11 @@ def order_filter(statement, filters):
     return statement.where(ProductionPlan.plan_no.in_(filters.plan_nos)) if filters.plan_nos else statement
 
 
-def batches(session, statement, identity, timestamp, *, read_time=None):
+def batches(session, statement, identity, timestamp, *, read_time=None, offset=0, size=200):
     after = None
     while True:
-        query = statement.where(tuple_(timestamp, identity) > after) if after is not None else statement
-        rows = session.execute(query.order_by(timestamp, identity).limit(200)).all()
+        query = statement.where(tuple_(timestamp, identity) > after) if after is not None else statement.offset(offset)
+        rows = session.execute(query.order_by(timestamp, identity).limit(size)).all()
         if not rows:
             return
         yield rows
@@ -57,7 +58,7 @@ def batches(session, statement, identity, timestamp, *, read_time=None):
         after = ((read_time(last) if read_time else last[0].created_at), last[0].id)
 
 
-def issue_rows(session, code, filters):
+def issue_rows(session, code, filters, *, offset=0, size=200):
     facts = handoff_statement(department_scope=code, department_code=code, direction='outgoing').subquery()
     statement = select_current(DepartmentHandoffTicket).where(
         DepartmentHandoffTicket.id.in_(select(facts.c.handoff_id)),
@@ -65,7 +66,8 @@ def issue_rows(session, code, filters):
     if filters.plan_nos:
         statement = statement.where(DepartmentHandoffTicket.id.in_(select(facts.c.handoff_id).where(facts.c.plan_no.in_(filters.plan_nos))))
     statement = dated(statement, DepartmentHandoffTicket.confirmed_at, filters)
-    for records in batches(session, statement, DepartmentHandoffTicket.id, DepartmentHandoffTicket.confirmed_at, read_time=lambda row: row[0].confirmed_at):
+    for records in batches(session, statement, DepartmentHandoffTicket.id, DepartmentHandoffTicket.confirmed_at,
+                           read_time=lambda row: row[0].confirmed_at, offset=offset, size=size):
         ids = {row[0].id for row in records}
         documents = session.execute(select_current(facts).where(facts.c.handoff_id.in_(ids))).all()
         by_id = {row['id']: row for row in enrich_receipts(session, serialize_tickets(session, documents))}
@@ -81,14 +83,14 @@ def issue_rows(session, code, filters):
                 'note': f"交出：{row['issue_note'] or '—'}；接收：{row['receipt_note'] or '—'}"}
 
 
-def qc_rows(session, filters):
+def qc_rows(session, filters, *, offset=0, size=200):
     statement = select_current(QcAssignment, QcInspection, DepartmentHandoffTicket).outerjoin(
         QcInspection, QcInspection.assignment_id == QcAssignment.id).join(QcReceipt, QcReceipt.id == QcAssignment.receipt_id).join(
         DepartmentHandoffTicket, DepartmentHandoffTicket.id == QcReceipt.handoff_id).join(
         DepartmentWorkOrder, DepartmentWorkOrder.id == QcAssignment.work_order_id).join(
         ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
     statement = dated(order_filter(statement, filters), QcAssignment.created_at, filters)
-    for records in batches(session, statement, QcAssignment.id, QcAssignment.created_at):
+    for records in batches(session, statement, QcAssignment.id, QcAssignment.created_at, offset=offset, size=size):
         labels = order_labels(session, {row.work_order_id for row, _, _ in records})
         for assignment, inspection, document in records:
             quantities = {key: getattr(inspection, field) if inspection else 0 for key, field in (
@@ -102,7 +104,7 @@ def qc_rows(session, filters):
                 'time': business_iso(assignment.created_at), 'inspected_at': business_iso(inspection.created_at) if inspection else None}
 
 
-def outsource_rows(session, filters):
+def outsource_rows(session, filters, *, offset=0, size=200):
     movement = DepartmentWorkOrderMovement
     statement = select_current(OutsourceDispatch, DepartmentWorkOrder, ProductionPlan).outerjoin(
         movement, movement.id == OutsourceDispatch.receipt_id).outerjoin(
@@ -112,7 +114,7 @@ def outsource_rows(session, filters):
         DepartmentWorkOrder, DepartmentWorkOrder.id == func.coalesce(movement.work_order_id, QcInspection.work_order_id)).join(
         ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
     statement = dated(order_filter(statement, filters), OutsourceDispatch.created_at, filters)
-    for records in batches(session, statement, OutsourceDispatch.id, OutsourceDispatch.created_at):
+    for records in batches(session, statement, OutsourceDispatch.id, OutsourceDispatch.created_at, offset=offset, size=size):
         ids = {row.id for row, _, _ in records}
         returned = {dispatch: (int(quantity), created) for dispatch, quantity, created in session.execute(select_current(
             OutsourceReturn.dispatch_id, func.sum(OutsourceReturn.quantity), func.max(OutsourceReturn.created_at)).where(
@@ -123,7 +125,7 @@ def outsource_rows(session, filters):
             quantity, created = returned.get(dispatch.id, (0, None))
             yield {key: labels[order.id][key] for key in ('product', 'material', 'plan_no', 'version_value')} | {
                 'type': '返修退货' if dispatch.rework_receipt_id else '普通外发', 'dispatch': str(dispatch.id),
-                'process': {'etching': '蚀字', 'plating': '电镀'}[dispatch.process], 'vendor': dispatch.vendor,
+                'process': OUTSOURCE_PROCESS_NAMES[dispatch.process], 'vendor': dispatch.vendor,
                 'quantity': str(dispatch.quantity), 'returned': str(quantity), 'pending': str(dispatch.quantity - quantity),
                 'time': business_iso(dispatch.created_at), 'returned_at': business_iso(created),
                 'actor': users[dispatch.actor_user_id], 'note': dispatch.note}

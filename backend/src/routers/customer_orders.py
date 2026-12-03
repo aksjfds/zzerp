@@ -1,7 +1,8 @@
 from datetime import date
 from typing import Annotated
 
-from authorization import require_any_permission
+from authorization import CsrfUser, require_any_permission
+from domain import permissions as p
 from fastapi import APIRouter, Depends, Query
 from modules.customer_orders.api import (
     close_order,
@@ -13,7 +14,7 @@ from schemas.customer_orders import CustomerOrderClose, CustomerOrderCreate
 from schemas.table_filters import TableFilters
 
 router = APIRouter(prefix='/customer-orders', tags=['customer-orders'])
-Reader = Annotated[dict, Depends(require_any_permission('order:view', 'plan:view'))]
+Reader = Annotated[dict, Depends(require_any_permission('order:view'))]
 Writer = Annotated[dict, Depends(require_any_permission('order:add', csrf=True))]
 
 
@@ -40,5 +41,6 @@ def detail(order_id: int, user: Reader):
 
 
 @router.post('/{order_id}/close')
-def close(order_id: int, payload: CustomerOrderClose, user: Writer):
+def close(order_id: int, payload: CustomerOrderClose, user: CsrfUser):
+    p.require_grant(user['permissions'], p.ORDER_CLOSE)
     return {'data': close_order(order_id, payload, actor_user_id=user['id'])}

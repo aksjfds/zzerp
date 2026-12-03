@@ -125,9 +125,8 @@ def replace_product_bom(
                 raise product_not_found()
             session.refresh(product, with_for_update=True)
             validate_expected_revision(product.revision, expected_revision)
-            ensure_version_exists(product, product_version)
             locked_versions = version_usage(session, product_id)
-            require_editable_design(locked_versions, product_version)
+            require_editable_design(locked_versions, ensure_version_exists(product, product_version))
             commands = bom_commands(items)
             retained_ids = validate_bom_identity(
                 commands,
@@ -153,9 +152,8 @@ def update_assembly_bom(product_id: int, payload: UpdateAssemblyBomPayload, *, v
                 raise product_not_found()
             session.refresh(product, with_for_update=True)
             validate_expected_revision(product.revision, payload.expected_revision)
-            ensure_version_exists(product, payload.product_version)
             locked_versions = version_usage(session, product_id)
-            require_editable_design(locked_versions, payload.product_version)
+            require_editable_design(locked_versions, ensure_version_exists(product, payload.product_version))
             record = repository.process_flow_for_update(product, payload.product_version)
             if record is None:
                 raise DomainError('assembly_bom_missing', '当前版本暂无正式装配体', status_code=409)
@@ -198,9 +196,8 @@ def update_product_process_flow(
                 raise product_not_found()
             session.refresh(product, with_for_update=True)
             validate_expected_revision(product.revision, expected_revision)
-            ensure_version_exists(product, product_version)
             locked_versions = version_usage(session, product_id)
-            require_editable_design(locked_versions, product_version)
+            require_editable_design(locked_versions, ensure_version_exists(product, product_version))
             process_flow = validate_nodes(session, product.id, product_version, process_flow)
             validated = validated_flow(process_flow)
             repository.set_process_flow(
@@ -233,9 +230,8 @@ def save_product_process_flow_draft(
                 raise product_not_found()
             session.refresh(product, with_for_update=True)
             validate_expected_revision(product.revision, expected_revision)
-            ensure_version_exists(product, product_version)
             locked_versions = version_usage(session, product_id)
-            require_editable_design(locked_versions, product_version)
+            require_editable_design(locked_versions, ensure_version_exists(product, product_version))
             process_flow = validate_nodes(session, product.id, product_version, process_flow)
             validated = validated_flow(process_flow)
             repository.set_process_flow_draft(product, product_version, validated)

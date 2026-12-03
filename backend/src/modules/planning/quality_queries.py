@@ -1,8 +1,8 @@
 """Paged QC batches, immutable results and scoped rework tickets."""
 
-from database import SessionLocal
 from sqlalchemy import select
 
+from database import SessionLocal
 from modules.errors import DomainError
 from modules.identity.read_api import usernames_by_ids
 from modules.organization.read_api import department_names, requires_inspection
@@ -22,16 +22,18 @@ from modules.planning.quality_timeline import batch_history, batch_page, build_b
 from modules.planning.work_order_access import load_scoped_order
 
 
-def order_labels(session, order_ids, *, include_route_node_label=False):
+def order_labels(session, order_ids, *, include_route_node_label=False, items=None, contexts=None):
     if not order_ids:
         return {}
     rows = session.execute(select(DepartmentWorkOrder, ProductionPlan).join(
         ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
         .where(DepartmentWorkOrder.id.in_(order_ids))).all()
-    items = plan_items(session, {item_key(order) for order, plan in rows}, with_design=True)
+    if items is None:
+        items = plan_items(session, {item_key(order) for order, plan in rows}, with_design=contexts is None)
     refs = route_references(session, route_keys={route_key(order) for order, plan in rows})
     names = department_names(session)
-    contexts = {key: plan_material_context(item) for key, item in items.items()}
+    if contexts is None:
+        contexts = {key: plan_material_context(item) for key, item in items.items()}
     result = {}
     for order, plan in rows:
         item = items[item_key(order)]

@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from modules.errors import DomainError
 from routers import (
+    admin_accounts,
     auth,
     customer_orders,
     customers,
@@ -199,6 +200,7 @@ async def validate_request_origin(request: Request, call_next):
 
 
 app.include_router(auth.router)
+app.include_router(admin_accounts.router)
 app.include_router(grinding.router)
 app.include_router(products.router)
 app.include_router(customers.router)

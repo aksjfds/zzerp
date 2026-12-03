@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { HandoffTicket } from '../api/plans'
 import ProductionDocumentSheet from '@/shared/printing/ProductionDocumentSheet.vue'
+import type { DocumentScanField } from '@/shared/printing/documentScanText'
 const props = defineProps<{ ticket: HandoffTicket & { issue_note?: string | null }; quantity: number | undefined; note: string; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:quantity': [value: number | undefined]; 'update:note': [value: string] }>()
 const issueNote = computed(() => props.ticket.issue_note ?? props.ticket.note)
@@ -15,9 +16,15 @@ const fields = computed<[string, string | null, string?][]>(() => [
   ['交接', '', 'handoff'],
   ['备注', '', 'note'],
 ])
+const scanFields = computed<DocumentScanField[]>(() => [
+  ['计划号', props.ticket.plan_no], ['版本', props.ticket.version_value],
+  ['交接', `${props.ticket.source_department} → ${props.ticket.target_department}`],
+  ['出料数量', String(props.ticket.quantity)], ['拟实收', props.quantity?.toString()],
+  ...fields.value,
+])
 </script>
 <template>
-  <ProductionDocumentSheet :title="title" :number="ticket.ticket_no" :fields="fields">
+  <ProductionDocumentSheet :title="title" :number="ticket.ticket_no" :fields="fields" :scan-fields="scanFields">
     <template #handoff>
       <div class="receipt-quantity">
         <span>{{ ticket.source_department }} -&gt; {{ ticket.target_department }}，出料 {{ ticket.quantity }}，实收</span>

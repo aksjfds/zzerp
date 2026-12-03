@@ -4,15 +4,18 @@ import { materialIdentity, materialIdentityColumns } from '@/shared/format/mater
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
-import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import DepartmentLedgerPanel from './DepartmentLedgerPanel.vue'
 import { createPurchase, queryPurchaseWorkOrders, receivePurchase, type PurchaseRecord, type PurchaseWorkOrder } from '../api/purchasing'
+import type { DialogInstance } from 'element-plus'
+
+const modalDialog = ref<DialogInstance>()
 
 const emit = defineEmits<{ changed: [] }>()
 const auth = useAuthStore()
-const canOperate = computed(() => auth.user?.department_code === 'warehouse' && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE))
+const canPurchase = computed(() => auth.hasPermission('purchase:create'))
+const canReceive = computed(() => auth.hasPermission('purchase:receive'))
 const rows = ref<PurchaseWorkOrder[]>([]), page = ref(1), total = ref(0), loading = ref(false), error = ref('')
 type PurchaseRow = {
   rowKey: string
@@ -46,7 +49,7 @@ async function load() {
   finally { if (active && current === revision) loading.value = false }
 }
 function open(row: PurchaseWorkOrder, record?: PurchaseRecord) {
-  if (!canOperate.value || (row.plan_status !== 'confirmed' && !(record && row.plan_status === 'completed'))
+  if (!(record ? canReceive.value : canPurchase.value) || (row.plan_status !== 'confirmed' && !(record && row.plan_status === 'completed'))
     || record?.remaining_quantity === '0') return
   selected.value = row; purchase.value = record; quantity.value = undefined; note.value = ''; saveError.value = ''; pending = undefined
   vendor.value = ''; purchaseNo.value = ''
@@ -59,7 +62,7 @@ function close() { if (!saving.value) { selected.value = undefined; purchase.val
 function visibilityChanged(value: boolean) { if (!value) close() }
 async function changed() { emit('changed'); await load() }
 async function save() {
-  if (!selected.value || !canOperate.value || saving.value) return
+  if (!selected.value || !(purchase.value ? canReceive.value : canPurchase.value) || saving.value) return
   if (!Number.isSafeInteger(quantity.value) || !quantity.value || quantity.value < 1) { saveError.value = '请输入正整数数量'; return }
   if (purchase.value && quantity.value > Number(purchase.value.remaining_quantity)) {
     saveError.value = '本次到货不能超过剩余数量'
@@ -145,21 +148,21 @@ onBeforeUnmount(() => { active = false; revision += 1 })
       <ElTableColumn label="操作" width="150">
         <template #default="{ row }">
           <template v-if="row.record">
-            <ElButton v-if="canOperate" link type="primary"
+            <ElButton v-if="canReceive" link type="primary"
               :disabled="row.record.remaining_quantity === '0' || !['confirmed', 'completed'].includes(row.order.plan_status)"
               @click="open(row.order, row.record)">{{ row.record.remaining_quantity === '0' ? '已到齐' : '登记到货' }}</ElButton>
           </template>
           <template v-else>
-            <ElButton v-if="canOperate" link type="primary" :disabled="row.order.plan_status !== 'confirmed'" @click="open(row.order)">采购</ElButton>
-            <ElButton link type="primary" @click="ledgerOrder = row.order">流水</ElButton>
+            <ElButton v-if="canPurchase" link type="primary" :disabled="row.order.plan_status !== 'confirmed'" @click="open(row.order)">采购</ElButton>
+            <ElButton v-if="auth.hasPermission('ledger:view')" link type="primary" @click="ledgerOrder = row.order">流水</ElButton>
           </template>
         </template>
       </ElTableColumn>
     </ResizableTable>
     <ElPagination v-model:current-page="page" :total="total" :page-size="50" layout="prev, pager, next, total" @current-change="load" />
 
-    <ElDialog :model-value="!!selected" :title="purchase ? '登记到货' : '采购'" width="min(480px, 94vw)" align-center
-      :show-close="!saving" :close-on-click-modal="false" :close-on-press-escape="!saving" @update:model-value="visibilityChanged">
+    <ElDialog ref="modalDialog" :model-value="!!selected" :title="purchase ? '登记到货' : '采购'" width="min(480px, 94vw)" align-center
+      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @update:model-value="visibilityChanged">
       <template v-if="selected">
         <div class="purchase-context">
           <strong>{{ selected.factory_code }} · {{ selected.product_name }}</strong>
@@ -184,11 +187,11 @@ onBeforeUnmount(() => { active = false; revision += 1 })
         <ElAlert v-if="saveError" :title="saveError" type="error" :closable="false" show-icon />
       </template>
       <template #footer>
-        <ElButton :disabled="saving" @click="close">取消</ElButton>
+        <ElButton :disabled="saving" @click="modalDialog?.handleClose()">取消</ElButton>
         <ElButton type="primary" :loading="saving" @click="save">{{ purchase ? '登记到货' : '确认采购' }}</ElButton>
       </template>
     </ElDialog>
-    <ElDialog v-if="ledgerOrder" :model-value="true" title="工单流水" width="min(1100px, 96vw)" align-center @close="ledgerOrder = undefined">
+    <ElDialog v-if="ledgerOrder" :model-value="true" title="工单流水" width="min(1100px, 96vw)" align-center @closed="ledgerOrder = undefined">
       <DepartmentLedgerPanel department-code="warehouse" :work-order-id="ledgerOrder.id" readonly />
     </ElDialog>
   </DataTableCard>

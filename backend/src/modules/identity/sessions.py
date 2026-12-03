@@ -1,15 +1,17 @@
-from datetime import timedelta
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 import hashlib
 import secrets
 
 from config import get_settings
 from database import SessionLocal
 from domain.time import utc_now
+from modules.identity.authentication import authenticate_user, serialize_user
 from modules.identity.persistence import UserSession
-from modules.identity.authentication import serialize_user
 from modules.identity.repository import (
     delete_expired_sessions,
-    find_session,
+    delete_session,
+    extend_session_idle_deadline,
     find_session_user,
 )
 
@@ -22,71 +24,78 @@ class ExpiredSession(InvalidSession):
     pass
 
 
+@dataclass(frozen=True)
+class AuthenticatedSession:
+    session_id: int
+    profile: dict
+    csrf_token: str = field(repr=False)
+    expires_at: datetime
+    idle_expires_at: datetime
+
+
 settings = get_settings()
+idle_timeout = timedelta(minutes=settings.session_idle_timeout_minutes)
+renewal_interval = min(timedelta(minutes=1), idle_timeout / 4)
 
 
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def create_user_session(user_id: int) -> tuple[str, str]:
+def login_user(username: str, password: str) -> tuple[dict, str, str]:
     session_token = secrets.token_urlsafe(48)
     csrf_token = secrets.token_urlsafe(32)
-    now = utc_now()
     with SessionLocal.begin() as session:
+        user = authenticate_user(session, username, password)
+        now = utc_now()
+        expires_at = now + timedelta(hours=settings.session_expire_hours)
         delete_expired_sessions(session, now)
         session.add(
             UserSession(
-                user_id=user_id,
+                user_id=user.id,
                 token_hash=_hash_token(session_token),
                 csrf_token=csrf_token,
-                expires_at=now + timedelta(hours=settings.session_expire_hours),
+                expires_at=expires_at,
+                idle_expires_at=min(now + idle_timeout, expires_at),
             )
         )
-    return session_token, csrf_token
+        profile = serialize_user(user)
+    return profile, session_token, csrf_token
 
 
-def revoke_user_session(session_token: str | None) -> None:
-    if not session_token:
-        return
+def revoke_user_session(authenticated: AuthenticatedSession) -> None:
     with SessionLocal.begin() as session:
-        user_session = find_session(session, _hash_token(session_token))
-        if user_session is not None:
-            session.delete(user_session)
+        delete_session(session, authenticated.session_id)
 
 
-def get_csrf_token(session_token: str | None) -> str:
+def resolve_session(session_token: str | None) -> AuthenticatedSession:
     if not session_token:
         raise InvalidSession
     with SessionLocal() as session:
-        user_session = find_session(session, _hash_token(session_token))
-        if user_session is None:
-            raise InvalidSession
-        if user_session.expires_at <= utc_now():
-            raise ExpiredSession
-        return user_session.csrf_token
-
-
-def resolve_user(session_token: str | None) -> dict:
-    if not session_token:
-        raise InvalidSession
-    now = utc_now()
-    with SessionLocal.begin() as session:
         result = find_session_user(session, _hash_token(session_token))
         if result is None:
             raise InvalidSession
         user_session, user = result
-        if user_session.expires_at <= now:
-            session.delete(user_session)
+        if not user.enabled or user.deleted_at is not None:
+            raise InvalidSession
+        if min(user_session.expires_at, user_session.idle_expires_at) <= utc_now():
             raise ExpiredSession
-        return serialize_user(user)
+        return AuthenticatedSession(
+            session_id=user_session.id,
+            profile=serialize_user(user),
+            csrf_token=user_session.csrf_token,
+            expires_at=user_session.expires_at,
+            idle_expires_at=user_session.idle_expires_at,
+        )
 
 
-def matches_csrf_token(session_token: str | None, csrf_token: str | None) -> bool:
-    if not session_token or not csrf_token:
-        return False
-    try:
-        expected = get_csrf_token(session_token)
-    except InvalidSession:
-        return False
-    return secrets.compare_digest(expected, csrf_token)
+def refresh_session_activity(authenticated: AuthenticatedSession) -> None:
+    now = utc_now()
+    deadline = min(now + idle_timeout, authenticated.expires_at)
+    renewal_cutoff = deadline - renewal_interval
+    if not now < authenticated.idle_expires_at <= renewal_cutoff:
+        return
+    with SessionLocal.begin() as session:
+        extend_session_idle_deadline(
+            session, authenticated.session_id, now=now, deadline=deadline, renewal_cutoff=renewal_cutoff,
+        )

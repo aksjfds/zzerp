@@ -1,17 +1,22 @@
 <script setup lang="ts">
 import { formatBusinessDateTime } from '@/shared/format/dateTime'
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type DialogInstance } from 'element-plus'
 import { SalesHandoffSheet } from '@/features/handoff-documents'
+import { useAuthStore } from '@/stores/auth'
 import { printElement } from '@/shared/printing/printElement'
 import ProductionDocumentSheet from '@/shared/printing/ProductionDocumentSheet.vue'
+import type { DocumentScanField } from '@/shared/printing/documentScanText'
 import type { DepartmentLedgerMovement, HandoffTicket } from '../api/plans'
 import type { WarehousePick } from '../api/warehouse'
 import type { QualityRow } from '../api/quality'
 
+const modalDialog = ref<DialogInstance>()
+
 const props = defineProps<{ inline?: boolean; document: { kind: 'handoff'; record: HandoffTicket } | { kind: 'quality'; record: QualityRow } | { kind: 'issue'; record: DepartmentLedgerMovement } | { kind: 'warehouse'; record: WarehousePick } }>()
 const emit = defineEmits<{ close: [] }>()
 const sheet = ref<HTMLElement>()
+const auth = useAuthStore()
 const printing = ref(false)
 const sales = computed(() => props.document.kind === 'handoff' && props.document.record.kind === 'sales'
   ? props.document.record : undefined)
@@ -28,7 +33,8 @@ const title = computed(() => {
 })
 const number = computed(() => {
   const doc = props.document
-  if (doc.kind === 'handoff' || doc.kind === 'issue') return doc.record.ticket_no
+  if (doc.kind === 'issue') return doc.record.ticket_no ?? `流水 #${doc.record.id}`
+  if (doc.kind === 'handoff') return doc.record.ticket_no
   return doc.kind === 'warehouse' ? doc.record.ticket_no : `QC-${String(doc.record.id).padStart(8, '0')}`
 })
 const fields = computed<[string, string | null][]>(() => {
@@ -69,10 +75,29 @@ const fields = computed<[string, string | null][]>(() => {
     ['QC工人', row.qc_worker_name], ['操作人', row.actor_username], ['质检时间', formatBusinessDateTime(row.created_at)], ['备注', row.note],
   ]
 })
+const inspectionQuantities = new Set(['质检数量', '合格数量', '报废数量', '返修数量', '遗失数量'])
+const handoffStatuses = { pending: '待确认', confirmed: '待接收', received: '已接收', cancelled: '已取消', revoked: '已撤回' }
+const scanFields = computed<DocumentScanField[]>(() => {
+  const doc = props.document
+  if (doc.kind === 'quality') return [
+    ...fields.value.filter(([label]) => inspectionQuantities.has(label)),
+    ['版本', doc.record.version_value],
+    ...fields.value.filter(([label]) => !inspectionQuantities.has(label)),
+  ]
+  const result: DocumentScanField[] = [['计划号', doc.record.plan_no]]
+  if (doc.kind !== 'warehouse') result.push(['版本', doc.record.version_value])
+  if (doc.kind === 'handoff') {
+    const row = doc.record
+    const terminal = row.kind === 'terminal' || row.kind === 'scrap'
+    result.push(['状态', terminal && row.status === 'received' ? '已出料' : handoffStatuses[row.status]])
+    if (!terminal && row.received_quantity !== '0') result.push(['实际接收', row.received_quantity])
+  }
+  return [...result, ...fields.value]
+})
 let active = true
 onBeforeUnmount(() => { active = false })
 async function print() {
-  if (!sheet.value || printing.value) return
+  if (!auth.hasPermission('document:print') || !sheet.value || printing.value) return
   printing.value = true
   try { await printElement(sheet.value, `${title.value}-${number.value}`) }
   catch (cause) { if (active) ElMessage.error(cause instanceof Error ? cause.message : '打印失败，请重试') }
@@ -84,14 +109,14 @@ defineExpose({ print })
 <template>
   <div v-if="inline" ref="sheet">
     <SalesHandoffSheet v-if="sales" :record="sales" />
-    <ProductionDocumentSheet v-else :title="title" :number="number" :fields="fields" :time="document.kind === 'quality' ? undefined : document.record.created_at" :quality="document.kind === 'quality'" />
+    <ProductionDocumentSheet v-else :title="title" :number="number" :fields="fields" :scan-fields="scanFields" :time="document.kind === 'quality' ? undefined : document.record.created_at" :quality="document.kind === 'quality'" />
   </div>
-  <ElDialog v-else :model-value="true" :title="title" width="min(760px, 96vw)" :close-on-click-modal="!printing" :close-on-press-escape="!printing" :show-close="!printing" @close="emit('close')">
+  <ElDialog ref="modalDialog" v-else :model-value="true" :title="title" width="min(760px, 96vw)" :close-on-click-modal="!printing" :close-on-press-escape="!printing" :show-close="!printing" @closed="emit('close')">
     <div ref="sheet">
       <SalesHandoffSheet v-if="sales" :record="sales" />
-      <ProductionDocumentSheet v-else :title="title" :number="number" :fields="fields" :time="document.kind === 'quality' ? undefined : document.record.created_at" :quality="document.kind === 'quality'" />
+      <ProductionDocumentSheet v-else :title="title" :number="number" :fields="fields" :scan-fields="scanFields" :time="document.kind === 'quality' ? undefined : document.record.created_at" :quality="document.kind === 'quality'" />
     </div>
-    <template #footer><ElButton :disabled="printing" @click="emit('close')">关闭</ElButton><ElButton type="primary" :loading="printing" @click="print">打印</ElButton></template>
+    <template #footer><ElButton :disabled="printing" @click="modalDialog?.handleClose()">关闭</ElButton><ElButton v-if="auth.hasPermission('document:print')" type="primary" :loading="printing" @click="print">打印</ElButton></template>
   </ElDialog>
 </template>
 

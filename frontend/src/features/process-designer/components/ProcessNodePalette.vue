@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import {
   PROCESS_FLOW_FONT_FAMILY, PROCESS_FLOW_FONT_SIZE, PROCESS_FLOW_ICON_WIDTH, PROCESS_FLOW_LABEL_PADDING,
-  PROCESS_FLOW_LABEL_WEIGHT, PROCESS_FLOW_NODE_HEIGHT, processDepartmentColors, processFlowDisplayLabel, processNodeColors,
+  PROCESS_FLOW_LABEL_WEIGHT, PROCESS_FLOW_NODE_HEIGHT, processDepartmentColors, processNodeColors,
 } from '@/shared/process-flow/appearance'
 import type { ProductionDepartment } from '@/features/production-departments'
-import { departmentShortcutKey } from '../composables/processDepartmentNodes'
+import { departmentShortcutKey, processDepartmentLabel } from '../composables/processDepartmentNodes'
 import type { BomItem } from '../domain/types'
 
 defineProps<{ bomItems: BomItem[]; departmentNodes: ProductionDepartment[]; placedBomIds: number[]; loading?: boolean }>()
@@ -48,11 +48,11 @@ function addOnTap(event: MouseEvent, add: () => void) {
       <h4>部门 <span>{{ departmentNodes.length }}</span></h4>
       <div class="palette-nodes">
         <p v-if="loading">正在加载部门…</p>
-        <button v-for="(department, index) in departmentNodes" :key="`${department.code}:${department.name}`" type="button" class="palette-node" :title="`选中画布节点后按 ${departmentShortcutKey(department, index).toUpperCase()} 接续${processFlowDisplayLabel(department.name, undefined, department.code)}`" :style="{ backgroundColor: processDepartmentColors(department.code, department.name).fill }" @pointerdown="startPointer($event, () => emit('dragDepartment', department))" @click="addOnTap($event, () => emit('addDepartment', department))">
+        <button v-for="(department, index) in departmentNodes" :key="department.code" type="button" class="palette-node" :title="`选中画布节点后按 ${departmentShortcutKey(department, index).toUpperCase()} 接续${processDepartmentLabel(department)}`" :style="{ backgroundColor: processDepartmentColors(department.code).fill }" @pointerdown="startPointer($event, () => emit('dragDepartment', department))" @click="addOnTap($event, () => emit('addDepartment', department))">
           <span class="palette-node-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24"><text x="12" y="12" text-anchor="middle" dominant-baseline="central">{{ index + 1 }}</text></svg>
           </span>
-          <span class="palette-node-label">{{ processFlowDisplayLabel(department.name, undefined, department.code) }}</span>
+          <span class="palette-node-label">{{ processDepartmentLabel(department) }}</span>
         </button>
       </div>
     </section>

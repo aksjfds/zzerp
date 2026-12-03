@@ -3,8 +3,8 @@ import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { useCompactViewport } from '@/shared/layout/useCompactViewport'
 
-import { watch } from 'vue'
-import { nextPartNumber } from '../domain/bomNumbers'
+import { computed, watch } from 'vue'
+import { nextPartNumber, splitPartNumber } from '../domain/bomNumbers'
 import type { BomItem } from '../domain/types'
 
 const compact = useCompactViewport()
@@ -22,22 +22,32 @@ const emit = defineEmits<{
   'update:modelValue': [value: BomItem[]]
   save: []
 }>()
-const generatedNumbers = new Set<string>()
+const factoryPrefix = computed(() => props.factoryCode.trim() ? `${props.factoryCode.trim()}-` : '')
+
+function partPrefix(partNo: string) {
+  return partNo.trim() ? splitPartNumber(partNo).prefix : factoryPrefix.value
+}
 
 function update(index: number, field: keyof BomItem, value: string | number | undefined) {
-  if (props.readonly) return
+  if (props.readonly || props.saving) return
   const rows = props.modelValue.map((item) => ({ ...item }))
   const row = rows[index]
   if (!row) return
-  if (field === 'part_no') generatedNumbers.delete(row.part_no)
   Object.assign(row, { [field]: field === 'pcs' ? (value ?? 1) : value })
   emit('update:modelValue', rows)
 }
 
+function updatePartSuffix(index: number, value: string) {
+  const row = props.modelValue[index]
+  if (!row) return
+  const prefix = partPrefix(row.part_no) || factoryPrefix.value
+  const suffix = value.startsWith(prefix) ? value.slice(prefix.length) : value
+  if (prefix && /^\d*$/.test(suffix)) update(index, 'part_no', prefix + suffix)
+}
+
 function addRow() {
-  if (props.readonly) return
+  if (props.readonly || props.saving) return
   const partNo = nextPartNumber(props.factoryCode, props.modelValue)
-  if (partNo) generatedNumbers.add(partNo)
   emit('update:modelValue', [
     ...props.modelValue,
     { part_name: '', part_no: partNo, pcs: 1, remark: '' },
@@ -45,21 +55,22 @@ function addRow() {
 }
 
 function removeRow(index: number) {
-  if (props.readonly) return
+  if (props.readonly || props.saving) return
   emit('update:modelValue', props.modelValue.filter((_, itemIndex) => itemIndex !== index))
 }
 
-watch(() => props.factoryCode, () => {
-  if (props.readonly || !props.factoryCode.trim()) return
+watch(factoryPrefix, (prefix) => {
+  if (props.readonly || !prefix) return
   const rows = props.modelValue.map(item => ({ ...item }))
-  const automatic = rows.filter(row => row.id === undefined
-    && (!row.part_no.trim() || generatedNumbers.has(row.part_no)))
-  for (const row of automatic) row.part_no = ''
-  for (const row of automatic) {
-    row.part_no = nextPartNumber(props.factoryCode, rows)
-    generatedNumbers.add(row.part_no)
+  const unsaved = rows.filter(row => row.id === undefined)
+  for (const row of unsaved) {
+    const { suffix } = splitPartNumber(row.part_no)
+    if (row.part_no.trim() && /^\d*$/.test(suffix)) row.part_no = prefix + suffix
   }
-  if (automatic.length) emit('update:modelValue', rows)
+  for (const row of unsaved.filter(row => !row.part_no.trim())) {
+    row.part_no = nextPartNumber(props.factoryCode, rows)
+  }
+  if (rows.some((row, index) => row.part_no !== props.modelValue[index]?.part_no)) emit('update:modelValue', rows)
 }, { immediate: true })
 
 function fieldError(index: number, field: 'part_name' | 'part_no' | 'pcs') {
@@ -67,6 +78,7 @@ function fieldError(index: number, field: 'part_name' | 'part_no' | 'pcs') {
   if (!item) return '必填'
   if (field === 'pcs') return item.pcs > 0 ? '' : '必须大于 0'
   if (!item[field].trim()) return '必填'
+  if (field === 'part_no' && !splitPartNumber(item.part_no).suffix) return '请填写尾号'
   if (
     field === 'part_no'
     && props.modelValue.some((row, rowIndex) =>
@@ -106,31 +118,35 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
       </ElTableColumn>
       <ElTableColumn v-if="!readonly" label="厂编" min-width="170">
         <template #default="{ row, $index }">
-          <span v-if="readonly" class="readonly-value">{{ row.part_no }}</span>
-          <ElFormItem v-else :error="fieldError($index, 'part_no')">
+          <ElFormItem class="prefixed-field" :error="fieldError($index, 'part_no')">
             <ElInput
-              :model-value="row.part_no"
-              :disabled="readonly"
-              placeholder="例如：Z8412-01"
-              :aria-label="`第 ${$index + 1} 行配件编号`"
-              @update:model-value="update($index, 'part_no', $event)"
-            />
+              :model-value="splitPartNumber(row.part_no).suffix"
+              :disabled="saving || !factoryPrefix"
+              :placeholder="factoryPrefix ? '01' : '先填写产品厂编'"
+              inputmode="numeric"
+              :aria-label="`第 ${$index + 1} 行配件厂编尾号`"
+              @update:model-value="updatePartSuffix($index, $event)"
+            >
+              <template v-if="partPrefix(row.part_no)" #prefix>
+                <span class="input-prefix" :title="partPrefix(row.part_no)">{{ partPrefix(row.part_no) }}</span>
+              </template>
+            </ElInput>
           </ElFormItem>
         </template>
       </ElTableColumn>
       <ElTableColumn v-if="!readonly" label="配件" min-width="260">
         <template #default="{ row, $index }">
           <span v-if="readonly" class="readonly-value">{{ row.part_name }}</span>
-          <ElFormItem v-else class="part-name-field" :error="fieldError($index, 'part_name')">
+          <ElFormItem v-else class="prefixed-field" :error="fieldError($index, 'part_name')">
             <ElInput
               :model-value="row.part_name"
-              :disabled="readonly"
+              :disabled="saving"
               placeholder="例如：主体"
               :aria-label="`第 ${$index + 1} 行配件名称`"
               @update:model-value="update($index, 'part_name', $event)"
             >
               <template v-if="productName" #prefix>
-                <span class="product-name-prefix" :title="productName">{{ productName }}-</span>
+                <span class="input-prefix" :title="productName">{{ productName }}-</span>
               </template>
             </ElInput>
           </ElFormItem>
@@ -143,7 +159,7 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
           <ElFormItem v-else :error="fieldError($index, 'pcs')">
             <ElInputNumber
               :model-value="row.pcs"
-              :disabled="readonly"
+              :disabled="saving"
               :min="1"
               :step="1"
               :precision="0"
@@ -159,7 +175,7 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
           <ElInput
             v-else
             :model-value="row.remark"
-            :disabled="readonly"
+            :disabled="saving"
             placeholder="可为空"
             :aria-label="`第 ${$index + 1} 行备注`"
             @update:model-value="update($index, 'remark', $event)"
@@ -169,7 +185,7 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
       <ElTableColumn v-if="!readonly" label="操作" width="84" :fixed="compact ? false : 'right'">
         <template #default="{ $index }">
           <ElPopconfirm title="确定删除这条 BOM 配件吗？" @confirm="removeRow($index)">
-            <template #reference><ElButton type="danger" link>删除</ElButton></template>
+            <template #reference><ElButton type="danger" link :disabled="saving">删除</ElButton></template>
           </ElPopconfirm>
         </template>
       </ElTableColumn>
@@ -178,9 +194,9 @@ function bomIdentity(row: BomItem) { return { ...row, factory_code: props.factor
 </template>
 
 <style scoped>
-.part-name-field :deep(.el-input__prefix) { max-width: 45%; }
-.part-name-field :deep(.el-input__prefix-inner) { min-width: 0; }
-.product-name-prefix { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.prefixed-field :deep(.el-input__prefix) { max-width: 45%; }
+.prefixed-field :deep(.el-input__prefix-inner) { min-width: 0; }
+.input-prefix { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 16px; }
 .heading-actions { display: flex; align-items: center; flex: none; gap: 8px; }

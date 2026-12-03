@@ -1,7 +1,7 @@
 from domain.time import business_iso
 from schemas.engineering import ProcessFlowPayload
 
-from modules.engineering.persistence import Product, ProductBom
+from modules.engineering.persistence import Product, ProductBom, ProductVersion
 from modules.engineering.routing import assembly_generation_routes, validate_nodes
 
 
@@ -51,14 +51,15 @@ def serialize_product_summary(
     bom_count: int,
     customer_name: str,
     *,
-    version_value: str,
+    version: ProductVersion,
     design_ready: bool,
     design_ready_reason: str,
 ) -> dict:
     return {
         "id": product.id,
-        "version": product.version,
-        "version_value": version_value,
+        "version": version.version,
+        "version_value": version.value,
+        "version_status": version.status,
         "revision": product.revision,
         "customer_id": product.customer_id,
         "customer_name": customer_name,
@@ -86,6 +87,7 @@ def serialize_product_detail(
     version_editable: bool = True,
 ) -> dict:
     version = requested_version or product.version
+    version_record = next(item for item in product.versions if item.version == version)
     bom_items = [item for item in product.bom_items if item.product_version == version]
     process_flow = next(
         (item for item in product.process_flows if item.product_version == version), None
@@ -98,7 +100,8 @@ def serialize_product_detail(
     return {
         "id": product.id,
         "version": version,
-        "version_value": next(item.value for item in product.versions if item.version == version),
+        "version_value": version_record.value,
+        "version_status": version_record.status,
         "current_version": product.version,
         "revision": product.revision,
         "base_info_editable": base_info_editable,

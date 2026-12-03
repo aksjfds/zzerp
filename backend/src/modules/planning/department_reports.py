@@ -1,9 +1,11 @@
 """Authorized previews and XLSX exports from the same department report rows."""
 
-from database import SessionLocal
+from itertools import islice
+
 from domain.time import business_now
 from query_filters import search_term
 
+from database import SessionLocal
 from modules.errors import DomainError
 from modules.organization.read_api import department_names
 from modules.planning.department_report_layouts import DEPARTMENT_REPORTS, LAYOUTS
@@ -23,21 +25,26 @@ def authorize(code, filters, scope):
         raise DomainError('department_report_type', '该部门不提供此类报表', status_code=403)
 
 
-def report_rows(session, code, filters):
-    generators = {'issues': lambda: issue_rows(session, code, filters), 'grinding_workers': lambda: grinding_rows(session, filters),
-                  'qc_workers': lambda: qc_rows(session, filters), 'outsource': lambda: outsource_rows(session, filters)}
+def report_rows(session, code, filters, *, offset=0, size=200):
+    generators = {'issues': lambda: issue_rows(session, code, filters, offset=offset, size=size),
+                  'grinding_workers': lambda: grinding_rows(session, filters),
+                  'qc_workers': lambda: qc_rows(session, filters, offset=offset, size=size),
+                  'outsource': lambda: outsource_rows(session, filters, offset=offset, size=size)}
+    field_terms = [(key, value.casefold()) for key, value in (
+        ('product', filters.product), ('worker', filters.worker), ('process', filters.process), ('vendor', filters.vendor)
+    ) if value]
+    searchable = ['plan_no', 'product', 'material']
+    if filters.report_type in {'grinding_workers', 'qc_workers'}:
+        searchable.append('worker')
+    if filters.report_type in {'grinding_workers', 'outsource'}:
+        searchable.append('process')
+    if filters.report_type == 'outsource':
+        searchable.append('vendor')
+    term = search_term(filters.table_filters).casefold()
     for row in generators[filters.report_type]():
-        if any(value and value.casefold() not in ((row.get('product', '') + ' ' + row.get('material', '')) if key == 'product' else (row.get(key) or '')).casefold() for key, value in (
-            ('product', filters.product), ('worker', filters.worker), ('process', filters.process), ('vendor', filters.vendor))):
+        if any(value not in ((row.get('product', '') + ' ' + row.get('material', '')) if key == 'product' else (row.get(key) or '')).casefold()
+               for key, value in field_terms):
             continue
-        searchable = ['plan_no', 'product', 'material']
-        if filters.report_type in {'grinding_workers', 'qc_workers'}:
-            searchable.append('worker')
-        if filters.report_type in {'grinding_workers', 'outsource'}:
-            searchable.append('process')
-        if filters.report_type == 'outsource':
-            searchable.append('vendor')
-        term = search_term(filters.table_filters).casefold()
         if term and not any(term in str(row.get(key) or '').casefold() for key in searchable):
             continue
         if row.get('material'):
@@ -68,15 +75,29 @@ def preview_department_report(code, filters, *, department_scope):
     with SessionLocal() as session:
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         name = department_names(session, {code})[code]
-        selected, total = [], 0
         start = (filters.page - 1) * filters.page_size
-        for row in sorted_report_rows(session, code, filters):
-            if start <= total < start + filters.page_size:
-                selected.append(row)
-            total += 1
+        end = start + filters.page_size
+        if filters.include_total:
+            selected, total = [], 0
+            for total, row in enumerate(sorted_report_rows(session, code, filters), 1):
+                if start < total <= end:
+                    selected.append(row)
+            has_more = total > end
+        else:
+            query = filters.table_filters
+            can_page_in_sql = (filters.report_type != 'grinding_workers' and not any(
+                (filters.product, filters.worker, filters.process, filters.vendor, search_term(query), query and query.time_field)))
+            if can_page_in_sql:
+                rows = report_rows(session, code, filters, offset=start, size=filters.page_size + 1)
+                selected = list(islice(rows, filters.page_size + 1))
+            else:
+                selected = list(islice(sorted_report_rows(session, code, filters), start, end + 1))
+            has_more = len(selected) > filters.page_size
+            selected = selected[:filters.page_size]
+            total = None
         return {'title': title, 'department': name, 'date_label': date_label, 'note': note,
             'columns': [{'key': field.key, 'label': field.label, 'numeric': field.numeric} for field in fields],
-            'data': selected, 'total': total}
+            'data': selected, 'total': total, 'has_more': has_more}
 
 
 def export_department_report(code, filters, *, department_scope):

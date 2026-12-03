@@ -1,26 +1,32 @@
 from typing import Annotated
 
 from application.engineering import (
+    change_product_version_state,
     create_product_version,
     get_product,
+    list_managed_product_versions,
     replace_product_bom,
     save_product_process_flow_draft,
     update_assembly_bom,
     update_product_info,
     update_product_process_flow,
 )
-from authorization import require_any_permission
-from domain.permissions import PLAN_VIEW, PRODUCT_ADD, PRODUCT_EDIT, PRODUCT_VIEW
-from fastapi import APIRouter, Depends, Query, status
+from authorization import CsrfUser, require_any_permission
+from domain import permissions as p
+from domain.permissions import PLAN_VIEW, PRODUCT_ADD, PRODUCT_VIEW
+from fastapi import APIRouter, Depends, Path, Query, status
 from modules.engineering.api import (
     create_product,
-    list_product_versions,
+    list_selectable_product_versions,
     list_products,
 )
 from schemas.engineering import (
     CreateProductPayload,
+    CreateProductVersionPayload,
+    ManagedProductVersionsEnvelope,
     ProductDetailEnvelope,
     ProductListEnvelope,
+    ProductVersionStateUpdate,
     ProductVersionsEnvelope,
     ReplaceBomPayload,
     UpdateAssemblyBomPayload,
@@ -30,8 +36,8 @@ from schemas.engineering import (
 from schemas.table_filters import TableFilters
 
 ProductViewer = Annotated[dict, Depends(require_any_permission(PRODUCT_VIEW, PLAN_VIEW))]
+EngineeringViewer = Annotated[dict, Depends(require_any_permission(PRODUCT_VIEW))]
 ProductCreator = Annotated[dict, Depends(require_any_permission(PRODUCT_ADD, csrf=True))]
-ProductEditor = Annotated[dict, Depends(require_any_permission(PRODUCT_EDIT, csrf=True))]
 
 
 OrderProductReader = Annotated[dict, Depends(require_any_permission(PRODUCT_VIEW, PLAN_VIEW, 'order:view'))]
@@ -45,9 +51,14 @@ def product_list(
     page_size: int = Query(default=50, gt=0, le=200),
     keyword: str | None = Query(default=None, max_length=200),
     customer_id: int | None = Query(default=None, gt=0),
+    include_versions: bool = False,
     *, table_filters: Annotated[TableFilters, Depends()], _user: OrderProductReader,
 ):
-    data, total = list_products(page, page_size, keyword, customer_id, table_filters=table_filters)
+    if include_versions:
+        p.require_grant(_user['permissions'], PRODUCT_VIEW)
+    data, total = list_products(
+        page, page_size, keyword, customer_id, table_filters=table_filters, include_versions=include_versions,
+    )
     return {"data": data, "total": total}
 
 
@@ -65,18 +76,29 @@ def product_versions(
     product_id: int,
     *, _user: OrderProductReader,
 ):
-    return {"data": list_product_versions(product_id)}
+    return {"data": list_selectable_product_versions(product_id)}
+
+
+@router.get("/{product_id}/versions/management", response_model=ManagedProductVersionsEnvelope)
+def version_management(product_id: int, *, _user: EngineeringViewer):
+    return {"data": list_managed_product_versions(product_id)}
 
 
 @router.post("/{product_id}/versions", response_model=ProductDetailEnvelope)
 def product_version_create(
     product_id: int,
-    expected_revision: int = Query(gt=0),
-    version_value: str = Query(min_length=1, max_length=100),
-    version: int | None = Query(default=None, gt=0),
-    *, _user: ProductEditor,
+    payload: CreateProductVersionPayload,
+    *, user: CsrfUser,
 ):
-    return {"data": create_product_version(product_id, expected_revision, version_value, version)}
+    p.require_grant(user['permissions'], p.PRODUCT_VERSION)
+    return {"data": create_product_version(product_id, payload.expected_revision, payload.version_value,
+        payload.source_version, change_note=payload.change_note)}
+
+
+@router.put("/{product_id}/versions/{version}/state", response_model=ProductDetailEnvelope)
+def product_version_state(product_id: int, version: Annotated[int, Path(gt=0)], payload: ProductVersionStateUpdate, *, user: CsrfUser):
+    p.require_grant(user['permissions'], p.PRODUCT_VERSION_PUBLISH if payload.action == 'publish' else p.PRODUCT_VERSION_DISABLE)
+    return {"data": change_product_version_state(product_id, version, payload)}
 
 
 @router.post(
@@ -95,8 +117,9 @@ def product_create(
 def product_update(
     product_id: int,
     payload: UpdateProductPayload,
-    *, _user: ProductEditor,
+    *, user: CsrfUser,
 ):
+    p.require_grant(user['permissions'], p.PRODUCT_EDIT)
     return {"data": update_product_info(product_id, payload)}
 
 
@@ -104,8 +127,9 @@ def product_update(
 def product_bom_replace(
     product_id: int,
     payload: ReplaceBomPayload,
-    *, _user: ProductEditor,
+    *, user: CsrfUser,
 ):
+    p.require_grant(user['permissions'], p.PRODUCT_BOM)
     return {
         "data": replace_product_bom(
             product_id,
@@ -120,8 +144,9 @@ def product_bom_replace(
 def product_assembly_bom_update(
     product_id: int,
     payload: UpdateAssemblyBomPayload,
-    *, _user: ProductEditor,
+    *, user: CsrfUser,
 ):
+    p.require_grant(user['permissions'], p.PRODUCT_ASSEMBLY_BOM)
     return {"data": update_assembly_bom(product_id, payload)}
 
 
@@ -129,8 +154,9 @@ def product_assembly_bom_update(
 def product_process_flow_update(
     product_id: int,
     payload: UpdateProcessFlowPayload,
-    *, _user: ProductEditor,
+    *, user: CsrfUser,
 ):
+    p.require_grant(user['permissions'], p.PRODUCT_FLOW_EDIT)
     return {
         "data": update_product_process_flow(
             product_id,
@@ -145,8 +171,9 @@ def product_process_flow_update(
 def product_process_flow_draft_save(
     product_id: int,
     payload: UpdateProcessFlowPayload,
-    *, _user: ProductEditor,
+    *, user: CsrfUser,
 ):
+    p.require_grant(user['permissions'], p.PRODUCT_FLOW_EDIT)
     return {
         "data": save_product_process_flow_draft(
             product_id,

@@ -3,10 +3,10 @@
 from hashlib import sha256
 from json import dumps
 
-from database import SessionLocal
 from query_filters import search_term, time_ordering
 from sqlalchemy import select
 
+from database import SessionLocal
 from modules.errors import DomainError
 from modules.planning.current_records import select_current
 from modules.planning.material_search import filter_dates
@@ -48,12 +48,10 @@ def plan_stocks(plan_id, page, page_size, *, department_scope, keyword='', date_
             order_department_filter(department_scope))))
         if not orders:
             raise DomainError('material_request_plan_scope', '该计划没有本部门已确认工单', status_code=403)
-        balances = lot_balances()
-        statement = select_current(balances).where(
-            balances.c.available + balances.c.reserved_quantity > 0,
-            balances.c.stock_location == 'transit',
-            balances.c.lot_id.in_(select(WarehouseLot.id).where(
-                WarehouseLot.product_id.in_({order.product_id for order in orders}))))
+        candidate_lots = select(WarehouseLot.id).where(WarehouseLot.stock_location == 'transit',
+            WarehouseLot.product_id.in_({order.product_id for order in orders}))
+        balances = lot_balances(lot_ids=candidate_lots)
+        statement = select_current(balances).where(balances.c.available + balances.c.reserved_quantity > 0)
         statement = filter_dates(statement, balances.c.arrived_at, date_from, date_to, timestamp=True)
         statement = filter_stock_keyword(session, statement, balances, search_term(table_filters) or keyword)
         statement = statement.order_by(*time_ordering(table_filters, {'arrival_date': balances.c.arrived_at},
@@ -75,6 +73,8 @@ def plan_stocks(plan_id, page, page_size, *, department_scope, keyword='', date_
                 for target in row['targets'].values()]
             result.append(row | {'targets': targets, 'available_quantity': str(row['available_quantity']),
                 'reserved_quantity': str(row['reserved_quantity'])})
+        if page_size is None:
+            return result, len(result)
         start = (page - 1) * page_size
         return result[start:start + page_size], len(result)
 
@@ -89,18 +89,24 @@ def stock_group(stock):
 
 def eligible_stocks(session, statement, plan_id, target_ids, *, locked_lots=None):
     rows = session.execute(statement).all()
+    if not rows:
+        return
     lots = locked_lots
     if lots is None:
         lots = {lot.id: lot for lot in session.scalars(select_current(WarehouseLot).where(
             WarehouseLot.id.in_({row.lot_id for row in rows})))}
     matcher = StockRouteMatcher(session, plan_id)
     matcher.prime_sources(lots.values())
-    for stock in serialize_stock_rows(session, rows, lots=lots):
-        lot = lots[stock['id']]
-        choices = [target for target in matcher.targets(lot, available=int(stock['available_quantity']))
+    matching_rows, target_choices = [], {}
+    for row in rows:
+        lot = lots[row.lot_id]
+        choices = [target for target in matcher.targets(lot, available=int(row.available))
             if target['target_order_id'] in target_ids]
         if choices:
-            yield stock, lot, choices
+            matching_rows.append(row)
+            target_choices[row.lot_id] = choices
+    for stock in serialize_stock_rows(session, matching_rows, lots=lots):
+        yield stock, lots[stock['id']], target_choices[stock['id']]
 
 
 def request_stock_group(session, order, group_key, warehouse_order_id, quantity, *, lock=False):
@@ -109,9 +115,8 @@ def request_stock_group(session, order, group_key, warehouse_order_id, quantity,
     lots = None
     if lock:
         lots = {lot.id: lot for lot in session.scalars(candidates.order_by(WarehouseLot.id).with_for_update())}
-    balances = lot_balances()
-    statement = select_current(balances).where(balances.c.lot_id.in_(lots if lots is not None
-        else candidates.with_only_columns(WarehouseLot.id)), balances.c.available > 0).order_by(balances.c.lot_id)
+    balances = lot_balances(lot_ids=lots if lots is not None else candidates.with_only_columns(WarehouseLot.id))
+    statement = select_current(balances).where(balances.c.available > 0).order_by(balances.c.lot_id)
     eligible, group, factor = [], None, 1
     for stock, lot, choices in eligible_stocks(session, statement, order.production_plan_id, {order.id}, locked_lots=lots):
         identity = stock_group(stock)

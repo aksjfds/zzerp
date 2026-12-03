@@ -3,8 +3,8 @@ import type { Router } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
 import type { useEngineeringProductsStore } from '../stores/engineeringProducts'
-import { queryProductVersions } from '../api/engineeringProducts'
-import type { EngineeringProduct, ProductEditSection, ProductVersionChoice } from '../domain/types'
+import { queryManagedProductVersions } from '../api/engineeringProducts'
+import type { EngineeringProduct, ManagedProductVersion, ProductEditSection } from '../domain/types'
 
 type Options = {
   applyProduct: (product: EngineeringProduct) => void
@@ -34,7 +34,7 @@ export function useProductVersionLoader(options: Options) {
   const currentVersion = ref<number>()
   const loadingProduct = ref(false)
   const versionEditable = ref(false)
-  const versions = ref<ProductVersionChoice[]>([])
+  const versions = ref<ManagedProductVersion[]>([])
   const productError = ref('')
   const requestedVersion = ref<number>()
   let productRequest = 0
@@ -94,7 +94,7 @@ export function useProductVersionLoader(options: Options) {
     const id = productId.value
     if (!id) return
     const request = ++versionsRequest
-    const result = await queryProductVersions(id)
+    const result = await queryManagedProductVersions(id)
     if (request === versionsRequest && id === productId.value) versions.value = result
   }
 

@@ -4,6 +4,7 @@ from typing import Literal
 from uuid import uuid4
 
 from database import SessionLocal
+from domain import permissions as p
 from domain.time import utc_now
 from schemas.quality import QcInspectionCreate, QcReworkAction
 from sqlalchemy import select
@@ -152,7 +153,7 @@ def check_handoff_source(session, order, ticket_id):
         raise DomainError('qc_already_received', '此来料已按普通到料登记，不能重复质检', status_code=409)
 
 
-def inspect_material(payload: QcInspectionCreate, *, department_scope, actor_user_id):
+def inspect_material(payload: QcInspectionCreate, *, department_scope, actor_user_id, permissions):
     if not requires_inspection(department_scope):
         raise DomainError('qc_operator_required', '仅QC账号可登记质检', status_code=403)
     try:
@@ -160,6 +161,9 @@ def inspect_material(payload: QcInspectionCreate, *, department_scope, actor_use
             order, command = assignment_inspection_context(session, payload, department_scope)
             plan = require_open_plan(session, order.id)
             order, command = assignment_inspection_context(session, payload, department_scope)
+            p.require_grant(permissions, p.QC_REINSPECT if command.source_kind == 'return' else p.QC_INSPECT)
+            if command.rework_quantity:
+                p.require_grant(permissions, p.QC_REPAIR_CROSS if command.repair_kind == 'cross' else p.QC_REPAIR_ORIGINAL)
             inspection_source(session, command.source_kind, command.source_id)
             previous = session.scalar(select(QcInspection).where(QcInspection.request_id == payload.request_id))
             values = inspection_values(command)

@@ -5,6 +5,7 @@ import '@logicflow/extension/lib/style/index.css'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import { processNodeLegend } from '@/shared/process-flow/appearance'
+import { collapseQcWarehouseNodes } from '@/shared/process-flow/qcWarehouseNodes'
 import { queryProductionDepartments, type ProductionDepartment } from '@/features/production-departments'
 import ProcessFlowCanvas from './ProcessFlowCanvas.vue'
 import ProcessNodePalette from './ProcessNodePalette.vue'
@@ -21,6 +22,7 @@ const error = ref('')
 let active = true
 let revision = 0
 const placedBomIds = computed(() => props.modelValue.nodes.flatMap(node => node.type === 'part' ? [node.bom_item_id] : []))
+const canvasFlow = computed(() => collapseQcWarehouseNodes(props.modelValue).flow)
 async function loadDepartments() {
   const current = ++revision
   loading.value = true; error.value = ''
@@ -50,7 +52,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
         <header class="flow-toolbar__header">
           <div class="flow-toolbar__info">
             <h3>流程图</h3>
-            <span>{{ modelValue.nodes.length }} 个节点 · {{ modelValue.edges.length }} 条连线</span>
+            <span>{{ canvasFlow.nodes.length }} 个节点 · {{ canvasFlow.edges.length }} 条连线</span>
             <ElTag size="small" :type="readonly ? 'info' : 'primary'">{{ readonly ? '只读查看' : '编辑模式' }}</ElTag>
           </div>
           <div v-if="readonly ? $slots['view-actions'] : $slots.actions" class="flow-toolbar__actions">

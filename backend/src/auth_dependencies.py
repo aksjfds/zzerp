@@ -1,20 +1,24 @@
+from secrets import compare_digest
+from typing import Annotated
+
 from fastapi import Depends, HTTPException, Request, status
 
 from config import get_settings
 from modules.identity.api import (
+    AuthenticatedSession,
     ExpiredSession,
     InvalidSession,
-    matches_csrf_token,
-    resolve_user,
+    refresh_session_activity,
+    resolve_session,
 )
 
 
 settings = get_settings()
 
 
-def get_current_user(request: Request) -> dict:
+def get_authenticated_session(request: Request) -> AuthenticatedSession:
     try:
-        return resolve_user(request.cookies.get(settings.session_cookie_name))
+        return resolve_session(request.cookies.get(settings.session_cookie_name))
     except ExpiredSession as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="登录会话已过期"
@@ -25,19 +29,31 @@ def get_current_user(request: Request) -> dict:
         ) from exc
 
 
-def get_optional_current_user(request: Request) -> dict | None:
+CurrentSession = Annotated[AuthenticatedSession, Depends(get_authenticated_session)]
+
+
+def get_optional_current_session(request: Request) -> AuthenticatedSession | None:
     try:
-        return get_current_user(request)
+        session = get_authenticated_session(request)
     except HTTPException as exc:
         if exc.status_code == status.HTTP_401_UNAUTHORIZED:
             return None
         raise
+    refresh_session_activity(session)
+    return session
 
 
-def require_csrf(request: Request, user: dict = Depends(get_current_user)) -> dict:
-    if not matches_csrf_token(
-        request.cookies.get(settings.session_cookie_name),
-        request.headers.get("X-CSRF-Token"),
-    ):
+def get_current_user(session: CurrentSession) -> dict:
+    refresh_session_activity(session)
+    return session.profile
+
+
+def get_csrf_session(request: Request, session: CurrentSession) -> AuthenticatedSession:
+    token = request.headers.get("X-CSRF-Token")
+    if not token or not compare_digest(session.csrf_token.encode(), token.encode()):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF 校验失败")
-    return user
+    return session
+
+
+def require_csrf(session: Annotated[AuthenticatedSession, Depends(get_csrf_session)]) -> dict:
+    return get_current_user(session)

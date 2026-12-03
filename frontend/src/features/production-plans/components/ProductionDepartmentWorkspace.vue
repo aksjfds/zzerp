@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { queryProductionDepartments, type ProductionDepartment } from '@/features/production-departments'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
@@ -21,7 +21,6 @@ const props = defineProps<{
   separateHandoffs?: boolean
 }>()
 const auth = useAuthStore()
-const todos = ref<InstanceType<typeof DepartmentTodoPanel>>()
 const stock = ref<InstanceType<typeof DepartmentStockPanel>>()
 const department = ref<ProductionDepartment>()
 const orders = ref<InstanceType<typeof DepartmentWorkOrdersPanel>>()
@@ -31,8 +30,19 @@ const splitMaterials = computed(() => !['stamp', 'purchase'].includes(props.code
 const separate = computed(() => splitMaterials.value || props.separateHandoffs)
 const loading = ref(false)
 const error = ref('')
-const tab = ref('orders')
-const operationRevision = ref(0)
+const tabPermissions: Record<string, string | string[]> = {
+  orders: "department:work-order:view",
+  handoffs: ["handoff:view","handoff:history"],
+  materials: "material:view",
+  todos: ["todo:view","material-request:view"],
+  stock: "stock:view",
+  ledger: "ledger:view",
+}
+function canView(name: string) {
+  const required = tabPermissions[name]
+  return !!required && auth.hasPermission(required)
+}
+const tab = ref(Object.keys(tabPermissions).find(name => canView(name) && (name !== 'materials' || splitMaterials.value) && (name !== 'handoffs' || separate.value)) ?? '')
 const title = computed(() => props.pageTitle || (department.value ? department.value.name + '工作台' : '部门工作台'))
 let active = true
 let revision = 0
@@ -50,15 +60,15 @@ async function load() {
     if (active && current === revision) loading.value = false
   }
 }
-function refreshOrders() { void orders.value?.refresh(); void materials.value?.refresh(); todos.value?.refresh() }
-async function navigateTodo(name: string) { tab.value = name; await nextTick(); refreshSelectedTab(name) }
+function refreshOrders() { void orders.value?.refresh() }
+function navigateTodo(name: string) { if (canView(name)) tab.value = name }
 function refreshSelectedTab(name: string | number) {
-  todos.value?.refresh()
   if (name === 'stock') void stock.value?.refresh()
   if (name === 'handoffs') void handoffs.value?.refresh()
   else if (name === 'materials') void materials.value?.refresh()
   else if (name === 'orders') void orders.value?.refresh()
 }
+watch(tab, refreshSelectedTab)
 onMounted(load)
 onBeforeUnmount(() => { active = false; revision += 1 })
 </script>
@@ -71,25 +81,25 @@ onBeforeUnmount(() => { active = false; revision += 1 })
     <template v-if="department">
       <slot v-if="standalone" />
       <section v-else class="department-execution" v-loading="loading">
-        <ElTabs v-model="tab" class="workspace-tabs" @tab-change="refreshSelectedTab">
-          <ElTabPane :label="separate ? '生产安排' : '部门工单与交接'" name="orders">
-            <DepartmentWorkOrdersPanel ref="orders" :key="operationRevision" :department-code="code"
+        <ElTabs v-model="tab" class="workspace-tabs">
+          <ElTabPane v-if="canView('orders')" :label="separate ? '生产安排' : '部门工单与交接'" name="orders" lazy>
+            <DepartmentWorkOrdersPanel ref="orders" :department-code="code"
               :requires-inspection="department.requires_inspection" :query-orders="queryOrders" :hide-handoffs="separate" :readonly-operations="splitMaterials" />
           </ElTabPane>
-          <ElTabPane v-if="separate" label="物料交接" name="handoffs" lazy>
-            <HandoffTicketsPanel ref="handoffs" :key="operationRevision" :department-code="code" @changed="refreshOrders" />
-            <slot name="handoffs" :revision="operationRevision" :refresh-orders="refreshOrders" />
+          <ElTabPane v-if="separate && canView('handoffs')" label="物料交接" name="handoffs" lazy>
+            <HandoffTicketsPanel ref="handoffs" :department-code="code" />
+            <slot name="handoffs" :refresh-orders="refreshOrders" />
           </ElTabPane>
-          <ElTabPane v-if="splitMaterials" label="在部物料" name="materials" lazy>
-            <DepartmentMaterialsPanel ref="materials" :key="operationRevision" :department-code="code" @changed="handoffs?.refresh(); orders?.refresh(); todos?.refresh()" />
+          <ElTabPane v-if="splitMaterials && canView('materials')" label="在部物料" name="materials" lazy>
+            <DepartmentMaterialsPanel ref="materials" :department-code="code" />
           </ElTabPane>
-          <ElTabPane v-if="auth.user?.department_code === code" label="待办处理" name="todos">
-            <DepartmentTodoPanel ref="todos" @navigate="navigateTodo" @changed="refreshOrders" />
+          <ElTabPane v-if="canView('todos')" label="待办处理" name="todos" lazy>
+            <DepartmentTodoPanel :visible="tab === 'todos'" @navigate="navigateTodo" />
           </ElTabPane>
-          <ElTabPane v-if="auth.user?.department_code === code" label="仓库库存" name="stock" lazy><DepartmentStockPanel ref="stock" @changed="todos?.refresh()" /></ElTabPane>
-          <slot name="tabs" :tab="tab" :revision="operationRevision" :refresh-orders="refreshOrders" />
-          <ElTabPane label="部门流水" name="ledger" lazy :disabled="loading || !!error">
-            <DepartmentLedgerPanel :department-code="code" :active="tab === 'ledger'" @changed="operationRevision++; todos?.refresh(); stock?.refresh()" />
+          <ElTabPane v-if="canView('stock')" label="库存" name="stock" lazy><DepartmentStockPanel ref="stock" /></ElTabPane>
+          <slot name="tabs" :tab="tab" :refresh-orders="refreshOrders" />
+          <ElTabPane v-if="canView('ledger')" label="部门流水" name="ledger" lazy :disabled="loading || !!error">
+            <DepartmentLedgerPanel :department-code="code" :active="tab === 'ledger'" />
           </ElTabPane>
         </ElTabs>
       </section>

@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 
 from modules.errors import DomainError
 from modules.planning.current_records import select_current
+from modules.planning.handoff_reservations import pending_rework_returns
 from modules.planning.material_balances import held_components
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
@@ -42,8 +43,7 @@ def frozen_repair_todos(session, scope):
             QcReworkEvent.action == 'receive', QcInspection.repair_department_code == scope,
             ProductionPlanItem.freeze_note.is_not(None), ProductionPlan.status.in_(('confirmed', 'completed')), ~returned).order_by(QcReworkEvent.id)).all()
     labels = material_labels(session, {order.id for _, _, order, _ in rows})
-    pending = set(session.scalars(select(DepartmentHandoffTicket.payload['ticket_id'].as_integer()).where(
-        DepartmentHandoffTicket.kind == 'rework', DepartmentHandoffTicket.status == 'pending', DepartmentHandoffTicket.department_code == scope)))
+    pending = pending_rework_returns(session, {case.id for _, case, _, _ in rows})
     return [{'id': f'repair:{case.id}', 'kind': 'frozen', 'plan_no': plan.plan_no,
         'product': f"{labels[order.id]['factory_code']} · {labels[order.id]['product_name']}",
         'material': labels[order.id]['material_name'], 'material_no': labels[order.id]['material_no'],

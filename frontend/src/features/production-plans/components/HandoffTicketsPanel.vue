@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { useAuthStore } from '@/stores/auth'
 import HandoffTicketCard from './HandoffTicketCard.vue'
 
 defineProps<{ departmentCode?: string }>()
 const emit = defineEmits<{ changed: [] }>()
+const auth = useAuthStore()
 const pending = ref<InstanceType<typeof HandoffTicketCard>>()
 const history = ref<InstanceType<typeof HandoffTicketCard>>()
 function refresh() { pending.value?.refresh(); history.value?.refresh() }
@@ -13,8 +15,8 @@ defineExpose({ refresh })
 
 <template>
   <div class="handoff-cards">
-    <HandoffTicketCard ref="pending" :department-code="departmentCode" @changed="changed" />
-    <HandoffTicketCard ref="history" :department-code="departmentCode" history />
+    <HandoffTicketCard v-if="auth.hasPermission('handoff:view')" ref="pending" :department-code="departmentCode" @changed="changed" />
+    <HandoffTicketCard v-if="auth.hasPermission('handoff:history')" ref="history" :department-code="departmentCode" history />
   </div>
 </template>
 

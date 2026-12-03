@@ -74,8 +74,8 @@ const localWorkers = localComputed(() => localFilter(rows.value, name.value, ['w
         </div>
       </article>
     </div>
-    <ElPagination v-model:current-page="page" :page-size="20" :total="localWorkers.length" layout="prev, pager, next, total"  />
-    <ElDialog :model-value="!!selected" :title="`${selected?.worker_name || ''} · 派工明细`" width="min(1100px, 96vw)" align-center @close="close">
+    <ElPagination v-model:current-page="page" :page-size="20" :total="total" @current-change="load" layout="prev, pager, next, total" />
+    <ElDialog :model-value="!!selected" :title="`${selected?.worker_name || ''} · 派工明细`" width="min(1100px, 96vw)" align-center @closed="close">
 <DataTableCard embedded v-model:search="detailOrder" search-placeholder="计划号 / 产品 / 配件" @search="searchDetails" @reset-search="resetDetails" :search-loading="detailLoading">
 <template #title>派工明细</template>
 <template #actions><ElButton :loading="detailLoading" @click="loadDetails">刷新</ElButton></template>
@@ -99,7 +99,7 @@ const localWorkers = localComputed(() => localFilter(rows.value, name.value, ['w
         <ElTableColumn sortable prop="created_at" label="派工时间" width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.created_at) }}</template></ElTableColumn>
         <ElTableColumn sortable prop="inspected_at" label="质检时间" width="160"><template #default="{ row }">{{ row.inspected_at ? formatBusinessDateTime(row.inspected_at) : '—' }}</template></ElTableColumn>
       </ResizableTable>
-      <ElPagination v-model:current-page="detailPage" :page-size="20" :total="localRows.length" layout="prev, pager, next, total"  />
+      <ElPagination v-model:current-page="detailPage" :page-size="20" :total="detailTotal" @current-change="loadDetails" layout="prev, pager, next, total" />
 
 </DataTableCard>
 

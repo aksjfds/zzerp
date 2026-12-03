@@ -73,6 +73,7 @@ class Settings:
     allowed_origin_regex: str | None
     session_cookie_name: str
     session_expire_hours: int
+    session_idle_timeout_minutes: int
     cookie_secure: bool
     cookie_samesite: str
 
@@ -89,6 +90,7 @@ class Settings:
         self.allowed_origin_regex = os.getenv("ALLOWED_ORIGIN_REGEX") or None
         self.session_cookie_name = os.getenv("SESSION_COOKIE_NAME", "zzerp_session")
         self.session_expire_hours = int(os.getenv("SESSION_EXPIRE_HOURS", "12"))
+        self.session_idle_timeout_minutes = int(os.getenv("SESSION_IDLE_TIMEOUT_MINUTES", "60"))
         self.cookie_secure = os.getenv("COOKIE_SECURE", "true").lower() in {
             "1",
             "true",
@@ -98,6 +100,9 @@ class Settings:
 
         if self.cookie_samesite not in {"lax", "strict", "none"}:
             raise RuntimeError("COOKIE_SAMESITE must be lax, strict, or none")
+
+        if self.session_expire_hours < 1 or self.session_idle_timeout_minutes < 1:
+            raise RuntimeError("SESSION_EXPIRE_HOURS and SESSION_IDLE_TIMEOUT_MINUTES must be positive")
 
         if self.allowed_origin_regex:
             re.compile(self.allowed_origin_regex)

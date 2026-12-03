@@ -113,8 +113,7 @@
 
 /* Native overlay transitions keep ownership of focus, ESC and unmount timing. */
 .el-overlay.is-drawer,
-.el-overlay.dialog-fade-enter-active,
-.el-overlay.dialog-fade-leave-active {
+.el-overlay.dialog-fade-enter-active {
   opacity: 1;
   animation: none;
   transition-property: opacity;
@@ -170,7 +169,8 @@
 }
 
 .el-overlay.dialog-fade-enter-active .el-overlay-dialog,
-.el-overlay.dialog-fade-leave-active .el-overlay-dialog {
+.el-overlay.dialog-fade-leave-active .el-overlay-dialog,
+.el-overlay.is-message-box.fade-in-linear-leave-active .el-overlay-message-box {
   animation: none;
 }
 
@@ -180,25 +180,43 @@
   transition-timing-function: var(--erp-motion-ease-enter);
 }
 
+.el-overlay.dialog-fade-enter-active .el-dialog {
+  transition-property: transform;
+}
+
+.el-overlay.dialog-fade-enter-from {
+  opacity: 0;
+}
+
+.el-overlay.dialog-fade-enter-from .el-dialog {
+  transform: translateY(8px);
+}
+
 .el-overlay.dialog-fade-leave-active,
-.el-overlay.dialog-fade-leave-active .el-dialog {
+.el-overlay.is-message-box.fade-in-linear-leave-active {
+  opacity: 1;
+  animation: none;
+  transition: background-color var(--erp-motion-dialog-exit) var(--erp-motion-ease-exit);
+}
+
+.el-overlay.dialog-fade-leave-active .el-overlay-dialog > .el-dialog,
+.el-overlay.is-message-box.fade-in-linear-leave-active .el-overlay-message-box > .el-message-box {
+  transition-property: transform, opacity, filter;
   transition-duration: var(--erp-motion-dialog-exit);
   transition-timing-function: var(--erp-motion-ease-exit);
 }
 
-.el-overlay.dialog-fade-enter-active .el-dialog,
-.el-overlay.dialog-fade-leave-active .el-dialog {
-  transition-property: transform;
+.el-overlay.dialog-fade-leave-to,
+.el-overlay.is-message-box.fade-in-linear-leave-to {
+  opacity: 1;
+  background-color: transparent;
 }
 
-.el-overlay.dialog-fade-enter-from,
-.el-overlay.dialog-fade-leave-to {
+.el-overlay.dialog-fade-leave-to .el-overlay-dialog > .el-dialog,
+.el-overlay.is-message-box.fade-in-linear-leave-to .el-overlay-message-box > .el-message-box {
   opacity: 0;
-}
-
-.el-overlay.dialog-fade-enter-from .el-dialog,
-.el-overlay.dialog-fade-leave-to .el-dialog {
-  transform: translateY(8px);
+  transform: translateY(6px) scale(.985);
+  filter: brightness(.96);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -237,6 +255,12 @@
   .el-overlay.dialog-fade-enter-active .el-dialog,
   .el-overlay.dialog-fade-leave-active .el-dialog {
     transition-duration: 0.01ms !important;
+  }
+
+  .el-overlay.dialog-fade-leave-to .el-overlay-dialog > .el-dialog,
+  .el-overlay.is-message-box.fade-in-linear-leave-to .el-overlay-message-box > .el-message-box {
+    transform: none;
+    filter: none;
   }
 }
 

@@ -1,7 +1,7 @@
 import type { BomItem, ProcessFlow } from '@/features/process-designer'
 
 export type PlanStatus = 'draft' | 'confirmed' | 'cancelled' | 'completed'
-export type PlanAction = 'confirm' | 'unconfirm' | 'complete' | 'reopen' | 'cancel'
+export type PlanAction = 'confirm' | 'unconfirm' | 'complete' | 'cancel'
 
 export type PreparationPart = { part_node_id: string; first_department_node_id: string; plan_quantity: number }
 export type PreparationPartDetail = PreparationPart & { completed_quantity: number; part_no: string; part_name: string; first_department_name: string; first_department_code: string }

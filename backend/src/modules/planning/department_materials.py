@@ -1,13 +1,17 @@
 """Physical department holdings, with assembly components kept in their own units."""
 
-from database import SessionLocal
 from query_filters import search_term
 from sqlalchemy import func, select
 
+from database import SessionLocal
 from modules.errors import DomainError
 from modules.organization.read_api import department_names
 from modules.planning.current_records import select_current
-from modules.planning.issue_limits import available_components
+from modules.planning.handoff_reservations import (
+    pending_movements,
+    pending_rework_returns,
+)
+from modules.planning.issue_limits import components_after_pending
 from modules.planning.material_balances import held_components
 from modules.planning.material_search import matching_material_orders
 from modules.planning.material_tickets import repair_tickets, serialize_ticket
@@ -42,6 +46,7 @@ def repair_holdings(session, department_scope, keyword="", plan_no="", *, search
         .order_by(tickets.c.id.desc())).all()
     labels = material_labels(session, {row.material_order_id for row in rows})
     names = department_names(session)
+    reserved_returns = pending_rework_returns(session, {row.id for row in rows})
     outstanding = {}
     if department_scope == 'outsource':
         returned = select_current(OutsourceReturn.dispatch_id,
@@ -58,7 +63,8 @@ def repair_holdings(session, department_scope, keyword="", plan_no="", *, search
         pending = sent - completed
         quantity = int(row.received_quantity) - pending
         if quantity > 0 or pending > 0:
-            can_return = department_scope != 'outsource' or (sent == completed if row.status == 'completed' or row.freeze_note is not None else sent == completed == int(row.received_quantity))
+            ready = department_scope != 'outsource' or (sent == completed if row.status == 'completed' or row.freeze_note is not None else sent == completed == int(row.received_quantity))
+            can_return = ready and row.id not in reserved_returns
             result.append({'order': None, 'held_quantity': str(quantity), 'can_return': can_return,
                 'can_outsource': department_scope == 'outsource' and row.freeze_note is None and sent < int(row.received_quantity),
                 'repair': serialize_ticket(row, labels[row.material_order_id], names) | {
@@ -66,7 +72,7 @@ def repair_holdings(session, department_scope, keyword="", plan_no="", *, search
     return result
 
 
-def list_department_materials(page, page_size, *, department_scope, keyword="", plan_no="", table_filters=None):
+def list_department_materials(page, page_size, *, department_scope, include_outsourcing, keyword="", plan_no="", table_filters=None):
     if department_scope in {None, 'stamp', 'purchase', 'warehouse', 'finished', 'qc'}:
         raise DomainError('department_material_scope', '请使用所属生产部门的在部物料入口', status_code=403)
     with SessionLocal() as session:
@@ -130,17 +136,22 @@ def list_department_materials(page, page_size, *, department_scope, keyword="", 
         selected_repairs = repairs[start:start + page_size]
         offset = max(start - len(repairs), 0)
         selected = rows[offset:offset + page_size - len(selected_repairs)]
-        frozen_items = set(session.execute(select(ProductionPlanItem.production_plan_id, ProductionPlanItem.product_id).where(
-            ProductionPlanItem.production_plan_id.in_({order.production_plan_id for order, _ in selected}),
-            ProductionPlanItem.freeze_note.is_not(None))).all())
-        serialized = serialize_work_orders(session, selected, include_components=department_scope in {'assembly', 'laser'})
-        transfers = {order.id: available_components(session, order, contexts[item_key(order)]) for order, _ in selected if department_scope in {'assembly', 'laser'}}
+        serialized = serialize_work_orders(session, selected, include_components=department_scope in {'assembly', 'laser'},
+            contexts={item_key(order): contexts[item_key(order)] for order, _ in selected})
+        transfers = {}
+        if department_scope in {'assembly', 'laser'} and selected:
+            pending_by_order = {}
+            for document in pending_movements(session, {order.id for order, _ in selected}):
+                pending_by_order.setdefault(document.work_order_id, []).append(document)
+            transfers = {order.id: components_after_pending(
+                contexts[item_key(order)], order, incoming.get(order.id, {}), issued.get(order.id, 0),
+                issued_parts.get(order.id, {}), pending_by_order.get(order.id, ())) for order, _ in selected}
         result = [*selected_repairs, *[{'order': order, 'held_quantity': held[order['id']],
-            'can_transfer_components': order['plan_status'] == 'completed' or (order['production_plan_id'], order['product_id']) in frozen_items,
-            'can_outsource': department_scope == 'outsource' and (order['production_plan_id'], order['product_id']) not in frozen_items,
+            'can_transfer_components': order['plan_status'] == 'completed' or order['is_frozen'],
+            'can_outsource': department_scope == 'outsource' and not order['is_frozen'],
             'components': [component | {'held_quantity': str(component_balances[order['id']].get(component['material_node_id'], 0)), 'transfer_quantity': str(max(transfers.get(order['id'], {}).get(component['material_node_id'], 0), 0))}
                            for component in order['components']]} for order in serialized]]
-        if department_scope == 'outsource':
+        if department_scope == 'outsource' and include_outsourcing:
             attach_outsourcing(session, result)
         return result, total
 

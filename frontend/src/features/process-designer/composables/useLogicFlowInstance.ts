@@ -5,7 +5,9 @@ import type { ProductionDepartment } from '@/features/production-departments'
 import { registerProcessNodes } from '@/shared/process-flow/registerNodes'
 import { fromLogicFlowData, toLogicFlowData } from '@/shared/process-flow/adapter'
 import { processRouteNumbers } from '@/shared/process-flow/routeNumbers'
+import { collapseQcWarehouseNodes } from '@/shared/process-flow/qcWarehouseNodes'
 import { PROCESS_FLOW_GRID_SIZE } from '@/shared/process-flow/appearance'
+import { outsourceNodeLabel, outsourceProcessOf, type OutsourceProcess } from '@/shared/outsourcing/processes'
 import { updateProcessCanvasScale } from '@/shared/process-flow/nodeTextScale'
 import { PROCESS_FLOW_MIN_CANVAS_SCALE, refreshProcessEdgeEndpoints } from '@/shared/process-flow/canvasDisplay'
 import type { ProcessFlow } from '../domain/types'
@@ -21,6 +23,7 @@ type Callbacks = {
   readonly?: () => boolean
   onChange: (flow: ProcessFlow) => void
   onConnectionError: (message: string) => void
+  onChooseOutsourceProcess: (nodeId: string, process?: OutsourceProcess) => void
 }
 
 type SelectedElements = ReturnType<LogicFlow['getSelectElements']>
@@ -31,6 +34,8 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
   let resizeFrame: number | null = null
   let applyingDisplayProperties = false
   let editingGraph = false
+  let graphChangeQueued = false
+  let routeNumbersDirty = false
   let panElement: HTMLDivElement | null = null
   const pointerInteractions = createCanvasPointerInteractions({
     container: () => panElement,
@@ -59,8 +64,7 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
     } finally {
       editingGraph = false
     }
-    emitChange()
-    if (instance.value) refreshNodeReadability(instance.value)
+    queueGraphChange(true)
   }
 
   function autoConnectSelectedNodes(lf: LogicFlow) {
@@ -177,11 +181,33 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
     return fromLogicFlowData(instance.value.getGraphRawData(), callbacks.partNames())
   }
 
-  function emitChange() {
+  function chooseOutsourceProcess(nodeId: string, onlyIfUnset: boolean) {
+    if (callbacks.readonly?.()) return
+    const node = instance.value?.getNodeModelById(nodeId)
+    if (node?.properties.departmentCode !== 'outsource') return
+    const process = outsourceProcessOf(node.text.value)
+    if (!onlyIfUnset || !process) callbacks.onChooseOutsourceProcess(nodeId, process)
+  }
+
+  function setOutsourceProcess(nodeId: string, process: OutsourceProcess) {
+    const lf = instance.value
+    const node = lf?.getNodeModelById(nodeId)
+    if (!lf || callbacks.readonly?.() || node?.properties.departmentCode !== 'outsource') return
+    const label = outsourceNodeLabel(process)
+    if (node.text.value === label) return
+    editGraph(() => {
+      lf.updateText(nodeId, label)
+      node.setAttributes()
+      refreshProcessEdgeEndpoints(lf, new Set([nodeId]))
+      replanConnectedEdges(lf, [nodeId])
+    })
+  }
+
+  function emitChange(updateRouteNumbers = true) {
     const flow = currentFlow()
     const lf = instance.value
-    if (lf) {
-      const routeNumbers = processRouteNumbers(flow)
+    if (lf && updateRouteNumbers) {
+      const routeNumbers = processRouteNumbers(collapseQcWarehouseNodes(flow).flow)
       updateDisplayProperties(() => {
         for (const node of lf.graphModel.nodes) {
           const routeNumber = routeNumbers.get(node.id) ?? null
@@ -192,7 +218,23 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
     callbacks.onChange(flow)
   }
 
+  function queueGraphChange(updateRouteNumbers: boolean) {
+    routeNumbersDirty ||= updateRouteNumbers
+    if (graphChangeQueued) return
+    graphChangeQueued = true
+    queueMicrotask(() => {
+      if (!graphChangeQueued) return
+      graphChangeQueued = false
+      const update = routeNumbersDirty
+      routeNumbersDirty = false
+      if (!instance.value) return
+      emitChange(update)
+      refreshNodeReadability(instance.value)
+    })
+  }
+
   function renderFlow(flow: ProcessFlow) {
+    graphChangeQueued = routeNumbersDirty = false
     keyboard.reset()
     const lf = instance.value
     if (lf) {
@@ -227,13 +269,18 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
     setReadonly(callbacks.readonly?.() ?? false)
     panElement = container.value
     pointerInteractions.bind(panElement)
-    lf.on('node:click', () => {
+    lf.on('node:click', ({ data }) => {
       if (!callbacks.readonly?.()) lf.container.focus({ preventScroll: true })
+      chooseOutsourceProcess(data.id, true)
     })
+    lf.on('node:dbclick', ({ data }) => chooseOutsourceProcess(data.id, false))
     lf.on('edge:add', () => {
-      if (!editingGraph) emitChange()
+      if (!editingGraph) queueGraphChange(true)
     })
-    lf.on('node:add,node:dnd-add', ({ data }) => snapNodeToGrid(lf, data.id))
+    lf.on('node:add,node:dnd-add', ({ data }) => {
+      snapNodeToGrid(lf, data.id)
+      queueMicrotask(() => { if (instance.value === lf) chooseOutsourceProcess(data.id, true) })
+    })
     lf.on('node:drop', ({ data }) => {
       snapSelectionToGrid(lf, data.id)
       const selectedNodeIds = lf.getSelectElements().nodes.map(node => node.id)
@@ -247,13 +294,15 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
       )
     })
     lf.on(
-      'node:add,node:dnd-add,node:delete,edge:delete,node:drop,node:rotate,node:properties-change,edge:adjust,edge:exchange-node,text:update',
+      'node:add,node:dnd-add,node:delete,edge:delete,node:properties-change,edge:exchange-node',
       () => {
         if (applyingDisplayProperties || editingGraph) return
-        emitChange()
-        refreshNodeReadability(lf)
+        queueGraphChange(true)
       },
     )
+    lf.on('node:drop,selection:drop,node:rotate,edge:adjust,text:update', () => {
+      if (!applyingDisplayProperties && !editingGraph) queueGraphChange(false)
+    })
     lf.on('connection:not-allowed', ({ msg }) => {
       callbacks.onConnectionError(msg || '该连线不符合流程规则')
     })
@@ -283,10 +332,10 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
 
   return {
     currentFlow,
-    emitChange,
     handleKeydown: keyboard.handleKeydown,
     instance,
     renderFlow,
     setReadonly,
+    setOutsourceProcess,
   }
 }

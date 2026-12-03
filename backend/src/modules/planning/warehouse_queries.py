@@ -1,9 +1,10 @@
-from database import SessionLocal
 from domain.time import business_iso
 from domain.warehouse import material_stock_key
 from query_filters import search_term, time_ordering
-from sqlalchemy import func, or_, tuple_
+from sqlalchemy import case, func, or_, tuple_
 
+from database import SessionLocal
+from modules.engineering.model_api import Product
 from modules.errors import DomainError
 from modules.identity.read_api import usernames_by_ids
 from modules.organization.read_api import (
@@ -19,7 +20,6 @@ from modules.planning.persistence import (
     DepartmentWorkOrder,
     PlanProductRoute,
     ProductionPlan,
-    ProductionPlanItem,
     WarehouseAllocation,
     WarehouseLot,
     WarehousePick,
@@ -48,6 +48,7 @@ def department_warehouse_stocks(page, page_size, *, department_scope, department
     if is_warehouse(scope):
         return warehouse_stocks(page, page_size, department_scope=department_scope, table_filters=table_filters)
     with SessionLocal() as session:
+        session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         orders = list(session.scalars(select_current(DepartmentWorkOrder).join(
             ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(
             ProductionPlan.status != 'draft', ProductionPlan.confirmed_at.is_not(None), order_department_filter(scope))))
@@ -66,32 +67,53 @@ def department_warehouse_stocks(page, page_size, *, department_scope, department
         return stock_page(session, statement, balances, page, page_size, table_filters=table_filters)
 
 
-def warehouse_stocks(page, page_size, *, department_scope, keyword="", stock_location=None, date_from=None, date_to=None, table_filters=None):
+def warehouse_stocks(page, page_size, *, department_scope, keyword="", stock_location=None, date_from=None, date_to=None,
+                     table_filters=None, grouped=False, lot_ids=None, finished_summary=False):
     if department_scope is not None and not is_warehouse(department_scope):
         raise DomainError('warehouse_stock_scope', '请从本人部门的仓库库存页签查看库存', status_code=403)
     with SessionLocal() as session:
-        balances = lot_balances()
-        statement = select_current(balances).where(balances.c.available + balances.c.reserved_quantity > 0)
-        statement = filter_dates(statement, balances.c.arrived_at, date_from, date_to, timestamp=True)
+        session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         if stock_location is not None:
             if stock_location not in {'transit', 'finished', 'scrap'}:
                 raise DomainError('warehouse_location_invalid', '请选择有效仓位')
-            statement = statement.where(balances.c.stock_location == stock_location)
+            lot_ids = select_current(WarehouseLot.id).where(WarehouseLot.stock_location == stock_location,
+                WarehouseLot.id.in_(lot_ids) if lot_ids is not None else True)
+        balances = lot_balances(lot_ids=lot_ids)
+        statement = select_current(balances).where(balances.c.available + balances.c.reserved_quantity > 0)
+        statement = filter_dates(statement, balances.c.arrived_at, date_from, date_to, timestamp=True)
         statement = filter_stock_keyword(session, statement, balances, search_term(table_filters) or keyword, products_only=stock_location == 'finished')
+        if finished_summary:
+            return summarize_finished_stock(session, statement)
+        if grouped:
+            rows = session.execute(statement.order_by(balances.c.arrived_at.desc(), balances.c.lot_id.desc())).all()
+            return group_stock_rows(session, rows)
         return stock_page(session, statement, balances, page, page_size, table_filters=table_filters)
+
+
+def summarize_finished_stock(session, statement):
+    rows = statement.subquery()
+    lot = WarehouseLot
+    product = case((rows.c.order_id.is_(None), lot.product_label),
+                   else_=Product.factory_code + ' · ' + Product.product_name)
+    result = [{'product': label, 'version_value': version, 'available_quantity': str(int(available)),
+               'reserved_quantity': str(int(reserved))}
+              for label, version, available, reserved in session.execute(
+        select_current(product, rows.c.version_value, func.sum(rows.c.available), func.sum(rows.c.reserved_quantity))
+        .select_from(rows).join(lot, lot.id == rows.c.lot_id).join(Product, Product.id == rows.c.product_id)
+        .group_by(product, rows.c.version_value).order_by(func.max(rows.c.arrived_at).desc(), func.max(rows.c.lot_id).desc()))]
+    return result, len(result)
 
 
 def filter_stock_keyword(session, statement, balances, keyword, *, products_only=False):
     if keyword.strip():
-        lot, order, item, route = WarehouseLot, DepartmentWorkOrder, ProductionPlanItem, PlanProductRoute
+        lot, order, route = WarehouseLot, DepartmentWorkOrder, PlanProductRoute
         statement = statement.join(lot, lot.id == balances.c.lot_id).outerjoin(
-            order, order.id == balances.c.order_id).outerjoin(item,
-            (item.production_plan_id == order.production_plan_id) & (item.product_id == order.product_id)
+            order, order.id == balances.c.order_id).outerjoin(Product, Product.id == order.product_id
         ).outerjoin(route, (route.production_plan_id == order.production_plan_id)
             & (route.product_id == order.product_id) & (route.material_node_id == order.material_node_id)
             & (route.department_node_id == order.department_node_id))
         term = keyword.strip()
-        fields = [lot.product_label, item.factory_code, item.product_name]
+        fields = [lot.product_label, Product.factory_code, Product.product_name]
         if not products_only:
             fields.extend([lot.material_label, route.part_no, route.part_name])
         statement = statement.where(or_(*[field.icontains(term, autoescape=True) for field in fields]))
@@ -99,28 +121,103 @@ def filter_stock_keyword(session, statement, balances, keyword, *, products_only
 
 
 def stock_page(session, statement, balances, page, page_size, table_filters=None):
+    ordering = time_ordering(table_filters, {'arrival_date': balances.c.arrived_at},
+                            (balances.c.arrived_at.desc(), balances.c.lot_id.desc()))
+    if page_size is None:
+        rows = session.execute(statement.order_by(*ordering)).all()
+        return serialize_stock_rows(session, rows), len(rows)
     total = session.scalar(select_current(func.count()).select_from(statement.subquery())) or 0
-    rows = session.execute(statement.order_by(*time_ordering(table_filters, {'arrival_date': balances.c.arrived_at}, (balances.c.arrived_at.desc(), balances.c.lot_id.desc())))
-                           .offset((page - 1) * page_size).limit(page_size)).all()
+    rows = session.execute(statement.order_by(*ordering).offset((page - 1) * page_size).limit(page_size)).all()
     return serialize_stock_rows(session, rows), total
 
 
-def serialize_stock_rows(session, rows, *, lots=None):
-    labels = material_labels(session, {row.order_id for row in rows if row.order_id is not None})
+def stock_display(row, lot, labels):
+    label = labels[row.order_id] if row.order_id is not None else None
+    product = f"{label['factory_code']} · {label['product_name']}" if label is not None else lot.product_label
+    if row.stock_location == 'finished':
+        return product, '成品'
+    material = lot.material_label or f"{label['material_no']} · {label['material_name']}"
+    return product, material
+
+
+def load_stock_lots(session, rows):
+    return {lot.id: lot for lot in session.scalars(select_current(WarehouseLot).where(
+        WarehouseLot.id.in_({row.lot_id for row in rows})))}
+
+
+def stock_display_labels(session, rows):
+    order, route = DepartmentWorkOrder, PlanProductRoute
+    order_ids = {row.order_id for row in rows if row.order_id is not None}
+    if not order_ids:
+        return {}
+    labels = select_current(order.id, Product.factory_code, Product.product_name, route.part_no, route.part_name).select_from(order)
+    labels = labels.join(Product, Product.id == order.product_id)
+    labels = labels.join(route, (route.production_plan_id == order.production_plan_id) & (route.product_id == order.product_id)
+        & (route.material_node_id == order.material_node_id) & (route.department_node_id == order.department_node_id))
+    references = session.execute(labels.where(order.id.in_(order_ids))).all()
+    combined = material_labels(session, {row.id for row in references if ' + ' in row.part_no})
+    return {row.id: {'factory_code': row.factory_code, 'product_name': row.product_name,
+        'material_no': combined[row.id]['material_no'] if row.id in combined else row.part_no,
+        'material_name': row.part_name} for row in references}
+
+
+def group_stock_rows(session, rows):
+    if not rows:
+        return [], 0
+    lots = load_stock_lots(session, rows)
+    labels = stock_display_labels(session, rows)
+    groups, first_rows = {}, {}
+    for rank, row in enumerate(rows):
+        product, material = stock_display(row, lots[row.lot_id], labels)
+        product_no, sep, product_name = product.partition(' · ')
+        if not sep:
+            product_no, product_name = '', product_no
+        part_no, sep, part_name = material.partition(' · ')
+        if not sep:
+            part_no, part_name = '', part_no
+        finished = not part_name or part_name == '成品'
+        factory_code = (product_no if finished else part_no) or '—'
+        name = (product_name if finished else '-'.join(filter(None, (product_name, part_name)))) or '—'
+        key = (row.stock_location, factory_code, name)
+        if key not in groups:
+            groups[key] = {'stock_location': row.stock_location, 'factory_code': factory_code, 'name': name,
+                'search_labels': {}, 'batch_ids': [], 'stock': None}
+            first_rows[key] = row
+        group = groups[key]
+        group['batch_ids'].append(row.lot_id)
+        group['search_labels'][(product, material)] = None
+        group['oldest_rank'] = rank
+    singletons = [first_rows[key] for key, group in groups.items() if len(group['batch_ids']) == 1]
+    stocks = {row['id']: row for row in serialize_stock_rows(session, singletons, lots=lots, labels=labels)}
+    for group in groups.values():
+        group['stock'] = stocks.get(group['batch_ids'][0])
+        group['search_labels'] = list(group['search_labels'])
+    return list(groups.values()), len(groups)
+
+
+def serialize_stock_rows(session, rows, *, lots=None, labels=None):
+    if not rows:
+        return []
+    if labels is None:
+        labels = stock_display_labels(session, rows)
     if lots is None:
-        lots = {lot.id: lot for lot in session.scalars(select_current(WarehouseLot).where(WarehouseLot.id.in_({row.lot_id for row in rows})))}
+        lots = load_stock_lots(session, rows)
     names = department_names(session)
-    sources = stock_source_labels(session, lots.values(), names)
-    return [{'stock_location': row.stock_location, 'id': row.lot_id, 'product_id': row.product_id, 'material_key': row.material_key,
+    sources = stock_source_labels(session, (lots[row.lot_id] for row in rows), names)
+    result = []
+    for row in rows:
+        lot = lots[row.lot_id]
+        product, material = stock_display(row, lot, labels)
+        result.append({'stock_location': row.stock_location, 'id': row.lot_id, 'product_id': row.product_id, 'material_key': row.material_key,
         'frozen_transfer': row.frozen_issue_id is not None,
-        'completed_department': names.get(lots[row.lot_id].completed_department_code),
-        'version_value': lots[row.lot_id].version_value,
+        'completed_department': names.get(lot.completed_department_code),
+        'version_value': lot.version_value,
         'source_department': sources[row.lot_id],
-        'processing_status': lots[row.lot_id].processing_status,
-        'product': lots[row.lot_id].product_label if row.order_id is None else f"{labels[row.order_id]['factory_code']} · {labels[row.order_id]['product_name']}",
-        'material': '成品' if row.stock_location == 'finished' else lots[row.lot_id].material_label if lots[row.lot_id].material_label else f"{labels[row.order_id]['material_no']} · {labels[row.order_id]['material_name']}",
+        'processing_status': lot.processing_status,
+        'product': product, 'material': material,
         'available_quantity': str(int(row.available)), 'reserved_quantity': str(int(row.reserved_quantity)),
-        'arrival_date': business_iso(row.arrived_at, seconds=True)} for row in rows]
+        'arrival_date': business_iso(row.arrived_at, seconds=True)})
+    return result
 
 
 

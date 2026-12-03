@@ -13,7 +13,7 @@ import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import { getApiErrorDetail } from '@/api/request'
 import { queryPlans, changePlanStatus, deletePlan, changeProductFreeze, type PlanListFilters } from '../api/plans'
-import type { PlanStatus, ProductionPlan } from '../domain/types'
+import type { PlanAction, PlanStatus, ProductionPlan } from '../domain/types'
 import PlanEditor from './PlanEditor.vue'
 import { useRouter } from 'vue-router'
 
@@ -95,20 +95,25 @@ function saved() {
   emit('changed')
 }
 
-async function act(plan: ProductionPlan, action: 'confirm' | 'unconfirm' | 'delete' | 'complete') {
-  if (busy.value) return
-  const labels = { confirm: '确认', unconfirm: '取消', delete: '删除', complete: '完成' }
+async function act(plan: ProductionPlan, action: PlanAction | 'delete') {
+  if (busy.value || loading.value || !auth.hasPermission(PLAN_PERMISSIONS[action])) return
+  const labels = { confirm: '发布', unconfirm: '撤回发布', cancel: '取消', delete: '删除', complete: '完成' }
   const label = labels[action]
+  const planName = `计划“${plan.plan_no}”`
+  const prompts = {
+    confirm: `发布${planName}？`,
+    unconfirm: `撤回${planName}的发布并恢复为草稿？`,
+    cancel: `取消${planName}？计划将停止执行，已有记录会保留。`,
+    delete: `删除${planName}？`,
+    complete: `完成${planName}？已有到料、质检和返修可继续收尾，但后续出料只能转入仓库。`,
+  }
   busy.value = true
   try {
-    await ElMessageBox.confirm(action === 'unconfirm'
-      ? `撤回计划“${plan.plan_no}”的确认并恢复为草稿？`
-      : action === 'complete' ? `完成计划“${plan.plan_no}”？已有到料、质检和返修可继续收尾，但后续出料只能转入仓库。`
-      : `确定${label}计划“${plan.plan_no}”？`, `${label}计划`, { type: 'warning' })
+    await ElMessageBox.confirm(prompts[action], `${label}计划`, { type: 'warning' })
     if (action === 'delete') await deletePlan(plan)
     else await changePlanStatus(plan, action)
     if (!active) return
-    ElMessage.success(action === 'unconfirm' ? '计划已撤回确认' : `计划已${label}`)
+    ElMessage.success(`计划已${label}`)
     emit('changed')
   } catch (cause) {
     if (active && cause !== 'cancel' && cause !== 'close') ElMessage.error(getApiErrorDetail(cause)?.message || '操作失败')
@@ -116,7 +121,7 @@ async function act(plan: ProductionPlan, action: 'confirm' | 'unconfirm' | 'dele
 }
 
 async function openSchedule(plan: ProductionPlan, product: ProductionPlan['items'][number]) {
-  if (busy.value || loading.value || plan.status !== 'confirmed' || product.freeze_note || !auth.hasPermission(PLAN_PERMISSIONS.edit)) return
+  if (busy.value || loading.value || plan.status !== 'confirmed' || product.freeze_note || !auth.hasPermission(PLAN_PERMISSIONS.schedule)) return
   await router.push({ name: 'department-work-orders', query: {
     planId: String(plan.id), productId: String(product.product_id), schedule: crypto.randomUUID(),
   } })
@@ -189,8 +194,10 @@ function rowQuantity(row: PlanRow) {
             <span>{{ row.plan.plan_no }}</span>
             <ElTag :type="row.plan.status === 'completed' ? 'success' : row.plan.status === 'cancelled' ? 'info' : row.plan.status === 'confirmed' ? 'primary' : 'warning'">{{ statusLabels[row.plan.status as PlanStatus] }}</ElTag>
           </span>
-          <ElButton v-else-if="kind === 'order' && row.plan.customer_order_id && row.plan.order_no"
-            link type="primary" @click="emit('showOrder', row.plan.customer_order_id)">{{ row.plan.order_no }}</ElButton>
+          <template v-else-if="kind === 'order' && row.plan.customer_order_id && row.plan.order_no">
+            <ElButton v-if="auth.hasPermission('order:view')" link type="primary" @click="emit('showOrder', row.plan.customer_order_id)">{{ row.plan.order_no }}</ElButton>
+            <span v-else>{{ row.plan.order_no }}</span>
+          </template>
         </template>
       </ElTableColumn>
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
@@ -206,24 +213,25 @@ function rowQuantity(row: PlanRow) {
         <template #default="{ row }">
           <div class="row-actions">
             <template v-if="!row.product">
-              <ElButton v-if="row.plan.can_edit && auth.hasPermission(PLAN_PERMISSIONS.edit)" link type="primary" :disabled="busy || loading" @click="editing = row.plan">编辑</ElButton>
-              <ElButton v-if="row.plan.status === 'draft' && auth.hasPermission(PLAN_PERMISSIONS.confirm)" link type="primary" :disabled="busy || loading" @click="act(row.plan, 'confirm')">确认</ElButton>
-              <ElButton v-if="row.plan.status === 'confirmed' && auth.hasPermission(PLAN_PERMISSIONS.confirm)" link type="success" :disabled="busy || loading" @click="act(row.plan, 'complete')">完成</ElButton>
-              <ElButton v-if="row.plan.can_delete && auth.hasPermission(PLAN_PERMISSIONS.edit)" link type="danger" :disabled="busy || loading" @click="act(row.plan, 'delete')">删除</ElButton>
-              <ElButton v-if="row.plan.can_unconfirm && auth.hasPermission(PLAN_PERMISSIONS.confirm)" link type="warning" :disabled="busy || loading" @click="act(row.plan, 'unconfirm')">取消</ElButton>
+              <ElButton v-if="row.plan.can_edit && auth.hasPermission(kind === 'stock' ? PLAN_PERMISSIONS.preparationEdit : PLAN_PERMISSIONS.edit)" link type="primary" :disabled="busy || loading" @click="editing = row.plan">编辑</ElButton>
+              <ElButton v-if="row.plan.status === 'draft' && auth.hasPermission(PLAN_PERMISSIONS.confirm)" link type="primary" :disabled="busy || loading" @click="act(row.plan, 'confirm')">发布</ElButton>
+              <ElButton v-if="row.plan.status === 'confirmed' && auth.hasPermission(PLAN_PERMISSIONS.complete)" link type="success" :disabled="busy || loading" @click="act(row.plan, 'complete')">完成</ElButton>
+              <ElButton v-if="row.plan.can_delete && auth.hasPermission(PLAN_PERMISSIONS.delete)" link type="danger" :disabled="busy || loading" @click="act(row.plan, 'delete')">删除</ElButton>
+              <ElButton v-if="row.plan.can_unconfirm && auth.hasPermission(PLAN_PERMISSIONS.unconfirm)" link type="warning" :disabled="busy || loading" @click="act(row.plan, 'unconfirm')">撤回发布</ElButton>
+              <ElButton v-if="(row.plan.status === 'draft' || row.plan.status === 'confirmed') && auth.hasPermission(PLAN_PERMISSIONS.cancel)" link type="danger" :disabled="busy || loading" @click="act(row.plan, 'cancel')">取消计划</ElButton>
             </template>
-            <template v-else-if="row.plan.status === 'confirmed' && auth.hasPermission(PLAN_PERMISSIONS.edit)">
-              <ElButton link type="primary" :disabled="busy || loading || !!row.product.freeze_note" @click="openSchedule(row.plan, row.product)">排产</ElButton>
-              <ElButton v-if="kind === 'order'" link :type="row.product.freeze_note ? 'primary' : 'warning'" :disabled="busy || loading" @click="toggleFreeze(row.plan, row.product)">{{ row.product.freeze_note ? '解冻' : '冻结' }}</ElButton>
+            <template v-else-if="row.plan.status === 'confirmed'">
+              <ElButton v-if="auth.hasPermission(PLAN_PERMISSIONS.schedule)" link type="primary" :disabled="busy || loading || !!row.product.freeze_note" @click="openSchedule(row.plan, row.product)">排产</ElButton>
+              <ElButton v-if="kind === 'order' && auth.hasPermission(row.product.freeze_note ? PLAN_PERMISSIONS.unfreeze : PLAN_PERMISSIONS.freeze)" link :type="row.product.freeze_note ? 'primary' : 'warning'" :disabled="busy || loading" @click="toggleFreeze(row.plan, row.product)">{{ row.product.freeze_note ? '解冻' : '冻结' }}</ElButton>
             </template>
           </div>
         </template>
       </ElTableColumn>
     </ResizableTable>
-    <ElPagination v-model:current-page="page" :page-size="50" :total="localRows.length" layout="prev, pager, next, total"  />
+    <ElPagination v-model:current-page="page" :page-size="50" :total="total" @current-change="load" layout="prev, pager, next, total" />
   </DataTableCard>
   <ElDialog :model-value="!!editing" :title="`编辑${title}`" width="min(640px, 94vw)" align-center destroy-on-close
-    :show-close="!editorBusy" :close-on-click-modal="!editorBusy" :close-on-press-escape="!editorBusy" @close="editing = undefined">
+    :show-close="!editorBusy" :close-on-click-modal="!editorBusy" :close-on-press-escape="!editorBusy" @closed="editing = undefined">
     <PlanEditor v-if="editing" :key="editing.id" :plan="editing" fixed-kind @busy="editorBusy = $event" @saved="saved" />
   </ElDialog>
 

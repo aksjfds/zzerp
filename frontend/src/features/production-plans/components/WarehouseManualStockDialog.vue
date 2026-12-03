@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type DialogInstance } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
 import { queryManualStockChoices, recordManualStock, stockLocationNames, type StockLocation, type WarehouseCatalog, type WarehouseCheckpoint } from '../api/warehouse'
+
+const modalDialog = ref<DialogInstance>()
 
 const emit = defineEmits<{ close: []; saved: [] }>()
 const products = ref<WarehouseCatalog['data']>([]), materials = ref<WarehouseCatalog['data']>([])
@@ -80,7 +82,7 @@ onBeforeUnmount(() => { active = false; productRevision += 1; catalogRevision +=
 </script>
 
 <template>
-  <ElDialog :model-value="true" title="无来源录入库存" width="min(560px, 94vw)" align-center :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @close="emit('close')">
+  <ElDialog ref="modalDialog" :model-value="true" title="无来源录入库存" width="min(560px, 94vw)" align-center :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @closed="emit('close')">
     <ElAlert v-if="error" :title="error" type="error" :closable="false" />
     <ElForm label-position="top" :disabled="saving" @submit.prevent="save">
       <ElFormItem label="产品" required><ElSelect v-model="productId" filterable remote clearable :remote-method="loadProducts" :loading="productLoading" @change="changeProduct"><ElOption v-for="item in products" :key="item.id" :value="item.id!" :label="item.label" /></ElSelect></ElFormItem>
@@ -96,7 +98,7 @@ onBeforeUnmount(() => { active = false; productRevision += 1; catalogRevision +=
       <ElFormItem :label="isFinished ? '数量（件）' : '数量'" required><ElInputNumber v-model="quantity" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" /></ElFormItem>
       <ElFormItem label="备注" required><ElInput v-model="note" type="textarea" :rows="3" maxlength="1000" show-word-limit /></ElFormItem>
     </ElForm>
-    <template #footer><ElButton :disabled="saving" @click="emit('close')">取消</ElButton><ElButton type="primary" :loading="saving" :disabled="catalogLoading" @click="save">录入库存</ElButton></template>
+    <template #footer><ElButton :disabled="saving" @click="modalDialog?.handleClose()">取消</ElButton><ElButton type="primary" :loading="saving" :disabled="catalogLoading" @click="save">录入库存</ElButton></template>
   </ElDialog>
 </template>
 

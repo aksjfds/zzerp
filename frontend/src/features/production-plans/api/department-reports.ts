@@ -9,14 +9,14 @@ export type DepartmentReportFilters = {
   product: string; worker: string; process: string; vendor: string
 }
 export type DepartmentReportPage = {
-  title: string; department: string; date_label: string; note: string; total: number
+  title: string; department: string; date_label: string; note: string; total: number | null; has_more: boolean
   columns: { key: string; label: string; numeric: boolean }[]
   data: Record<string, string | null>[]
 }
 
 export async function queryDepartmentReport(code: string, filters: DepartmentReportFilters, page: number, signal: AbortSignal) {
   return (await service.post<DepartmentReportPage>(`/departments/${encodeURIComponent(code)}/reports/query`, {
-    ...filters, page, page_size: 50,
+    ...filters, page, page_size: 50, include_total: false,
   }, { signal })).data
 }
 

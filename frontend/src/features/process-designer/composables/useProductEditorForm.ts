@@ -1,4 +1,5 @@
 import { computed, reactive, ref } from 'vue'
+import { splitPartNumber } from '../domain/bomNumbers'
 import {
   EMPTY_FLOW,
   type AssemblyBomLabelUpdate,
@@ -93,7 +94,7 @@ export function useProductEditorForm() {
     for (const [index, item] of form.bom_items.entries()) {
       if (
         !item.part_name.trim()
-        || !item.part_no.trim()
+        || !splitPartNumber(item.part_no).suffix
         || !Number.isInteger(item.pcs)
         || item.pcs < 1
       ) {

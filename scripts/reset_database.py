@@ -1,16 +1,18 @@
-"""Explicitly rebuild the configured PostgreSQL database from zzerp.sql."""
+"""Explicitly rebuild the configured PostgreSQL database and load its seeds."""
 
 from __future__ import annotations
 
+from argparse import ArgumentParser
 import os
 from pathlib import Path
 
 import psycopg2
 from dotenv import load_dotenv
 
+from database_sql import BASE_DATA_FILES, DEMO_DATA_FILES, RESET_FILE, RULE_FILES, SCHEMA_FILES
+
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-SCHEMA_FILE = ROOT_DIR / "zzerp.sql"
 
 
 def database_connection() -> dict | str:
@@ -33,11 +35,17 @@ def database_connection() -> dict | str:
 
 
 def main() -> None:
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--without-demo", action="store_true", help="Load only system seed data.")
+    args = parser.parse_args()
     if os.getenv("ALLOW_DATABASE_RESET") != "yes":
         raise RuntimeError(
             "Database reset refused. Set ALLOW_DATABASE_RESET=yes explicitly."
         )
-    sql = SCHEMA_FILE.read_text(encoding="utf-8")
+    files = [RESET_FILE, *SCHEMA_FILES, *RULE_FILES, *BASE_DATA_FILES]
+    if not args.without_demo:
+        files.extend(DEMO_DATA_FILES)
+    statements = [(path, path.read_text(encoding="utf-8")) for path in files]
     connection_config = database_connection()
     connection = (
         psycopg2.connect(connection_config)
@@ -46,9 +54,14 @@ def main() -> None:
     )
     with connection:
         with connection.cursor() as cursor:
-            cursor.execute(sql)
+            for path, statement in statements:
+                try:
+                    cursor.execute(statement)
+                except psycopg2.Error as exc:
+                    raise RuntimeError(f"SQL import failed in {path.relative_to(ROOT_DIR)}") from exc
 
-    print("Database schema and test seed data were rebuilt successfully.")
+    data_label = "system seed data" if args.without_demo else "system and demo seed data"
+    print(f"Database rebuilt successfully from {len(files)} SQL files with {data_label}.")
 
 
 if __name__ == "__main__":

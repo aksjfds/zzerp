@@ -1,9 +1,9 @@
 """Match warehouse stock to confirmed plans at its source or direct next process."""
-from database import SessionLocal
 from domain.stock_routes import route_prefixes, stock_route_pairs
 from domain.warehouse import finished_source_units
 from sqlalchemy import select
 
+from database import SessionLocal
 from modules.engineering.product_reference_api import read_product_route_values
 from modules.errors import DomainError
 from modules.organization.read_api import department_names, is_warehouse
@@ -34,23 +34,28 @@ def dispatch_lot(session, lot_id, scope):
 
 
 class StockRouteMatcher:
-    def __init__(self, session, plan_id):
+    def __init__(self, session, plan_id, *, prepared=None):
         self.session, self.plan_id = session, plan_id
-        self.plan = session.get(ProductionPlan, plan_id)
-        self.items = {item.product_id: item for item in session.scalars(select(ProductionPlanItem).where(
-            ProductionPlanItem.production_plan_id == plan_id))}
+        if prepared is None:
+            self.plan = session.get(ProductionPlan, plan_id)
+            self.items = {item.product_id: item for item in session.scalars(select(ProductionPlanItem).where(
+                ProductionPlanItem.production_plan_id == plan_id))}
+            orders = session.scalars(select(DepartmentWorkOrder).where(
+                DepartmentWorkOrder.production_plan_id == plan_id).order_by(DepartmentWorkOrder.id))
+            self.names = department_names(session)
+        else:
+            self.plan, self.items, orders, self.names = prepared
         self.orders = {}
-        for order in session.scalars(select(DepartmentWorkOrder).where(
-            DepartmentWorkOrder.production_plan_id == plan_id).order_by(DepartmentWorkOrder.id)):
+        for order in orders:
             self.orders.setdefault(order.product_id, {})[(order.material_node_id, order.department_node_id)] = order
-        self.names = department_names(session)
         self.contexts, self.source_contexts, self.source_orders = {}, {}, {}
-        self.prefix_cache = {}
+        self.prefix_cache, self.source_prefix_cache = {}, {}
 
-    def prefixes(self, context):
-        if id(context) not in self.prefix_cache:
-            self.prefix_cache[id(context)] = route_prefixes(context)
-        return self.prefix_cache[id(context)]
+    def prefixes(self, context, *, source=False):
+        cache = self.source_prefix_cache if source else self.prefix_cache
+        if id(context) not in cache:
+            cache[id(context)] = route_prefixes(context)
+        return cache[id(context)]
 
     def prime_sources(self, lots):
         ids = {lot.warehouse_order_id for lot in lots if lot.warehouse_order_id is not None}
@@ -105,12 +110,12 @@ class StockRouteMatcher:
                 and receipt_order.department_node_id in source_context['required_warehouse_nodes']):
             checkpoint = (receipt_order.material_node_id, receipt_order.department_node_id)
         pairs = stock_route_pairs(source_context, context, checkpoint, lot.material_key,
-            source_prefixes=self.prefixes(source_context), target_prefixes=self.prefixes(context))
+            source_prefixes=self.prefixes(source_context, source=True), target_prefixes=self.prefixes(context))
         if not pairs:
             return []
         if available is None:
-            balances = lot_balances()
-            available = int(self.session.scalar(select_current(balances.c.available).where(balances.c.lot_id == lot.id)) or 0)
+            balances = lot_balances(lot_ids={lot.id})
+            available = int(self.session.scalar(select_current(balances.c.available)) or 0)
         result, by_key = [], self.orders.get(lot.product_id, {})
         for source_key, target_key in pairs:
             source, target = by_key.get(source_key), by_key.get(target_key)
@@ -131,13 +136,35 @@ def route_targets(session, lot, plan_id):
 
 def dispatch_plans(lot_id, keyword, *, department_scope):
     with SessionLocal() as session:
+        session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         lot = dispatch_lot(session, lot_id, department_scope)
-        plans = session.scalars(select(ProductionPlan).join(ProductionPlanItem,
+        plans = list(session.scalars(select(ProductionPlan).join(ProductionPlanItem,
             ProductionPlanItem.production_plan_id == ProductionPlan.id).where(ProductionPlan.status == 'confirmed',
                 ProductionPlanItem.product_id == lot.product_id,
-                ProductionPlanItem.freeze_note.is_(None), ProductionPlan.plan_no.icontains(keyword.strip(), autoescape=True)
-                ).order_by(ProductionPlan.id.desc()).limit(50))
-        return [{'id': plan.id, 'plan_no': plan.plan_no} for plan in plans if route_targets(session, lot, plan.id)]
+                ProductionPlanItem.freeze_note.is_(None), ProductionPlan.plan_no.icontains((keyword or '').strip(), autoescape=True)
+                ).order_by(ProductionPlan.id.desc()).limit(50)))
+        if not plans:
+            return []
+        items = plan_items(session, {(plan.id, lot.product_id) for plan in plans}, with_design=True)
+        orders = {}
+        for order in session.scalars(select(DepartmentWorkOrder).where(
+            DepartmentWorkOrder.production_plan_id.in_({plan.id for plan in plans}),
+            DepartmentWorkOrder.product_id == lot.product_id).order_by(DepartmentWorkOrder.id)):
+            orders.setdefault(order.production_plan_id, []).append(order)
+        names = department_names(session)
+        result = []
+        source_orders, source_contexts, source_prefixes = {}, {}, {}
+        for plan in plans:
+            item = items.get((plan.id, lot.product_id))
+            if item is None:
+                continue
+            matcher = StockRouteMatcher(session, plan.id, prepared=(
+                plan, {lot.product_id: item}, orders.get(plan.id, ()), names))
+            matcher.source_orders, matcher.source_contexts = source_orders, source_contexts
+            matcher.source_prefix_cache = source_prefixes
+            if matcher.targets(lot, available=0):
+                result.append({'id': plan.id, 'plan_no': plan.plan_no})
+        return result
 
 
 def dispatch_targets(lot_id, plan_id, *, department_scope):

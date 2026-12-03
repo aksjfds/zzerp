@@ -105,9 +105,12 @@ class QcReceiptRow(PlanningModel):
     work_order_id: int
     factory_code: str
     product_name: str
+    version_value: str
     material_no: str
     material_name: str
     handoff_no: str
+    document_type: Literal['normal', 'piecework']
+    worker_name: str
     plan_no: str
     plan_status: Literal['draft', 'confirmed', 'cancelled', 'completed']
     quantity: int
@@ -141,6 +144,7 @@ class QcCommandEnvelope(PlanningModel):
 
 class QcRow(PlanningModel):
     qc_worker_name: str
+    version_value: str
     lost_quantity: str
     repair_kind: Literal['original', 'cross'] | None = None
     repair_worker_name: str = ''

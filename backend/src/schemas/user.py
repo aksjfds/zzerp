@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 class UserModel(BaseModel):
@@ -9,6 +11,17 @@ class LoginPayload(UserModel):
     password: str = Field(min_length=1, max_length=100)
 
 
+class LoginAccountOption(UserModel):
+    username: str
+    name: str
+
+
+class LoginDepartmentOption(UserModel):
+    code: str
+    name: str
+    accounts: list[LoginAccountOption]
+
+
 class UserResponse(UserModel):
     id: int
     username: str
@@ -16,6 +29,8 @@ class UserResponse(UserModel):
     is_system: bool
     role: str
     department_code: str | None
+    account_department: str | None
+    position: Literal['administrator', 'supervisor', 'clerk']
     permissions: list[str]
 
 
@@ -31,3 +46,59 @@ class CurrentUserResponse(UserModel):
 
 class MessageResponse(UserModel):
     message: str
+
+
+class DepartmentAccountCreate(UserModel):
+    username: str = Field(min_length=1, max_length=50, pattern=r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
+    name: str = Field(min_length=1, max_length=100)
+    department: str = Field(min_length=1, max_length=50)
+    position: Literal['supervisor', 'clerk']
+    password: str = Field(min_length=8, max_length=100)
+
+
+class DepartmentAccountUpdate(UserModel):
+    name: str = Field(min_length=1, max_length=100)
+    password: str | None = Field(default=None, min_length=8, max_length=100)
+    revision: int = Field(ge=1)
+
+
+class AccountStateUpdate(UserModel):
+    enabled: bool
+    revision: int = Field(ge=1)
+
+
+class AccountPermissionsUpdate(UserModel):
+    permissions: list[str] | None = Field(max_length=150)
+    revision: int = Field(ge=1)
+
+
+class ManagedAccount(UserResponse):
+    enabled: bool
+    has_password: bool
+    revision: int
+    uses_default_permissions: bool
+
+
+class OperationPermission(UserModel):
+    code: str
+    label: str
+    group: str
+
+
+class BasicPermissionGroup(UserModel):
+    label: str
+    codes: list[str]
+
+
+class AccountDepartment(UserModel):
+    code: str
+    name: str
+    permissions: list[OperationPermission]
+    basic_permission_groups: list[BasicPermissionGroup]
+    supervisor: list[str]
+    clerk: list[str]
+
+
+class AccountDirectory(UserModel):
+    accounts: list[ManagedAccount]
+    departments: list[AccountDepartment]

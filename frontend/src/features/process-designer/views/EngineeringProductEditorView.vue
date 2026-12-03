@@ -5,7 +5,8 @@ import type { FormInstance, FormRules } from 'element-plus'
 import AssemblyBomCard from '../components/AssemblyBomCard.vue'
 import BomEditor from '../components/BomEditor.vue'
 import ProcessFlowEditor from '../components/ProcessFlowEditor.vue'
-import type { BomItem, ProductEditSection, ProductForm } from '../domain/types'
+import ProductVersionsCard from '../components/ProductVersionsCard.vue'
+import type { BomItem, ProductEditSection, ProductForm, ProductVersionAction } from '../domain/types'
 import { useEngineeringProductsStore } from '../stores/engineeringProducts'
 import { useAuthStore } from '@/stores/auth'
 import { PRODUCT_PERMISSIONS } from '@/permission/constants'
@@ -34,14 +35,14 @@ const initializing = ref(false)
 let customerRequest = 0
 let initializationRequest = 0
 const activeAction = ref<
-  'create' | 'base' | 'bom' | 'assembly' | 'flow-draft' | 'flow' | 'version-create' | null
+  'create' | 'base' | 'bom' | 'assembly' | 'flow-draft' | 'flow' | 'version-create' | 'version-state' | null
 >(null)
 
-async function performAction(action: NonNullable<typeof activeAction.value>, callback: () => Promise<unknown>) {
+async function performAction<T>(action: NonNullable<typeof activeAction.value>, callback: () => Promise<T>) {
   if (activeAction.value || !contentReady.value) return
   activeAction.value = action
   try {
-    await callback()
+    return await callback()
   } finally {
     activeAction.value = null
   }
@@ -67,12 +68,14 @@ const productId = computed(() => {
   const value = Number(route.params.productId)
   return Number.isInteger(value) && value > 0 ? value : null
 })
-const mode = computed(() => route.query.mode === 'view' ? 'view' : 'edit')
+const creating = computed(() => productId.value === null)
+const mode = computed(() => !creating.value && route.query.mode === 'view' ? 'view' : 'edit')
 const viewing = computed(() => mode.value === 'view')
 const editSection = computed<ProductEditSection | undefined>(() => {
   const section = route.query.section
-  return !viewing.value && (section === 'base' || section === 'bom' || section === 'assembly' || section === 'flow') ? section : undefined
+  return !creating.value && !viewing.value && (section === 'base' || section === 'bom' || section === 'assembly' || section === 'flow') ? section : undefined
 })
+const canCreateProduct = computed(() => authStore.hasPermission(PRODUCT_PERMISSIONS.add))
 const canEditProduct = computed(() => authStore.hasPermission(PRODUCT_PERMISSIONS.edit))
 const editableDirty = computed(() => mode.value === 'edit' && allDirty.value)
 
@@ -173,18 +176,22 @@ const {
   versionDirty: editableDirty,
 })
 const selectedVersion = computed(() => form.version || currentVersion.value)
+const selectedVersionInfo = computed(() => versions.value.find(version => version.version === selectedVersion.value))
+const hasLockedPlan = computed(() => !!selectedVersionInfo.value?.locking_plans.length)
 const contentReady = computed(() => !productId.value || (editorReady.value && !initializing.value && !loadingProduct.value && !initializationError.value))
 const pageDirty = computed(() => contentReady.value && editableDirty.value)
-const canEditBase = computed(() => canEditProduct.value && (!productId.value || baseInfoEditable.value))
-const canEditVersion = computed(() => canEditProduct.value && (!productId.value || versionEditable.value))
+const canEditBase = computed(() => creating.value ? canCreateProduct.value : canEditProduct.value && baseInfoEditable.value)
+const canEditBom = computed(() => creating.value ? canCreateProduct.value : versionEditable.value && authStore.hasPermission(PRODUCT_PERMISSIONS.bom))
+const canEditAssembly = computed(() => versionEditable.value && authStore.hasPermission(PRODUCT_PERMISSIONS.assemblyBom))
+const canEditFlow = computed(() => versionEditable.value && authStore.hasPermission(PRODUCT_PERMISSIONS.flowEdit))
 const editingLockedSection = computed(() => !viewing.value && (editSection.value === 'base' ? !baseInfoEditable.value : !versionEditable.value))
 function editing(section: ProductEditSection) {
   return !viewing.value && (!editSection.value || editSection.value === section)
 }
-const editingBase = computed(() => editing('base') && (!productId.value || canEditBase.value))
-const editingBom = computed(() => editing('bom') && canEditVersion.value && contentReady.value)
-const editingAssembly = computed(() => editSection.value === 'assembly' && canEditVersion.value && contentReady.value)
-const editingFlow = computed(() => editing('flow') && canEditVersion.value && contentReady.value)
+const editingBase = computed(() => editing('base') && canEditBase.value)
+const editingBom = computed(() => editing('bom') && canEditBom.value && contentReady.value)
+const editingAssembly = computed(() => editSection.value === 'assembly' && canEditAssembly.value && contentReady.value)
+const editingFlow = computed(() => editing('flow') && canEditFlow.value && contentReady.value)
 
 function updateBom(items: BomItem[]) {
   form.bom_items = items
@@ -192,7 +199,7 @@ function updateBom(items: BomItem[]) {
 
 useUnsavedChangesGuard(pageDirty)
 
-const { createVersion, enterEditMode, returnViewMode } = useProductVersionActions({
+const { createVersion, changeVersionState, enterEditMode, returnViewMode } = useProductVersionActions({
   form,
   loadProductVersion,
   productId,
@@ -202,6 +209,14 @@ const { createVersion, enterEditMode, returnViewMode } = useProductVersionAction
   store,
   versionDirty: pageDirty,
 })
+
+async function createDraft(name: string, source: number, note: string) {
+  return await performAction('version-create', () => createVersion(name, source, note)) ?? false
+}
+
+function updateVersionState(version: number, action: ProductVersionAction) {
+  return performAction('version-state', () => changeVersionState(version, action))
+}
 
 function performSave(action: ProductEditSection | 'flow-draft', save: () => Promise<boolean>) {
   return performAction(action, async () => {
@@ -251,7 +266,7 @@ onScopeDispose(() => {
     <PageHeader class="editor-heading" section-name="工程资料" :actions-motion="viewing" :page-title="productId ? contentReady ? form.product_name || '产品工程资料' : '产品工程资料' : '新建产品'">
       <template #actions>
         <div v-if="productId" class="version-selector">
-          <span>当前版本</span>
+          <span>查看版本</span>
           <ElSelect
             :model-value="requestedVersion ?? form.version"
             :disabled="store.saving || initializing || loadingProduct"
@@ -265,28 +280,19 @@ onScopeDispose(() => {
         </div>
         <ElTooltip
           v-if="productId && contentReady && !versionEditable"
-          content="已有生产计划或备料计划引用此版本"
+          :content="hasLockedPlan ? '已有生产计划或备料计划引用此版本' : '已发布或停用的版本设计只读'"
           placement="top"
           effect="light"
           :trigger="['hover', 'focus']"
         >
-          <ElTag type="info" tabindex="0">版本已锁定</ElTag>
+          <ElTag type="info" tabindex="0">{{ hasLockedPlan ? '版本已锁定' : '版本只读' }}</ElTag>
         </ElTooltip>
         <div class="action-group navigation-actions">
           <ElButton v-if="productId && contentReady && editingLockedSection" @click="returnViewMode">返回查看</ElButton>
           <ElButton :disabled="store.saving" @click="router.push('/products')">返回产品列表</ElButton>
         </div>
-        <div v-if="productId && canEditProduct" class="action-group version-actions">
-          <ElButton
-            type="primary"
-            plain
-            :disabled="store.saving || !contentReady"
-            :loading="activeAction === 'version-create'"
-            @click="performAction('version-create', createVersion)"
-          >新增版本</ElButton>
-        </div>
         <ElButton
-          v-if="!productId"
+          v-if="creating && canCreateProduct"
           type="primary"
           :disabled="store.saving"
           :loading="activeAction === 'create'"
@@ -302,6 +308,11 @@ onScopeDispose(() => {
       <p>正在加载产品资料与版本…</p>
     </div>
     <template v-if="contentReady">
+      <ProductVersionsCard v-if="productId" :versions="versions" :selected="selectedVersion" :busy="store.saving || !!activeAction"
+        :can-create="authStore.hasPermission(PRODUCT_PERMISSIONS.version)"
+        :can-publish="authStore.hasPermission(PRODUCT_PERMISSIONS.versionPublish)"
+        :can-disable="authStore.hasPermission(PRODUCT_PERMISSIONS.versionDisable)"
+        :create-version="createDraft" @select="switchVersion" @state="updateVersionState" />
       <section class="editor-card base-card card-motion">
         <header class="section-heading">
           <h2>基础信息</h2>
@@ -320,7 +331,7 @@ onScopeDispose(() => {
           <div><dt>客户名称</dt><dd>{{ form.customer_name }}</dd></div>
           <div><dt>客编</dt><dd>{{ form.customer_code?.trim() || '未填写' }}</dd></div>
         </dl>
-        <ElForm v-else ref="baseFormRef" :model="form" :rules="baseRules" :disabled="!canEditBase || store.saving" label-position="top">
+        <ElForm v-else ref="baseFormRef" :model="form" :rules="baseRules" :disabled="store.saving || activeAction === 'create'" label-position="top" @submit.prevent>
           <div class="form-grid">
             <ElFormItem prop="factory_code" label="厂编"><ElInput v-model="form.factory_code" /></ElFormItem>
             <ElFormItem prop="product_name" label="产品名称"><ElInput v-model="form.product_name" /></ElFormItem>
@@ -361,11 +372,11 @@ onScopeDispose(() => {
           :readonly="!editingBom"
           :can-save="Boolean(productId && editingBom)"
           :dirty="bomDirty"
-          :saving="activeAction === 'bom'"
+          :saving="activeAction === 'bom' || activeAction === 'create'"
           @update:model-value="updateBom"
           @save="performSave('bom', saveBom)"
         >
-          <template v-if="viewing && canEditVersion" #view-actions>
+          <template v-if="viewing && canEditBom" #view-actions>
             <ElButton aria-label="编辑配件BOM" @click="enterEditMode('bom')">编辑</ElButton>
           </template>
           <template v-if="productId && editingBom" #edit-actions>
@@ -376,7 +387,7 @@ onScopeDispose(() => {
 
       <AssemblyBomCard v-if="productId" v-model:items="form.assembly_bom_items" class="assembly-bom-card"
         :version-value="form.version_value" :editable="editingAssembly" :saving="store.saving">
-        <template v-if="viewing && canEditVersion || editingAssembly" #actions>
+        <template v-if="(viewing && canEditAssembly) || editingAssembly" #actions>
           <ElButton v-if="viewing" aria-label="编辑装配体BOM" :disabled="!form.assembly_bom_items.length"
             @click="enterEditMode('assembly')">编辑</ElButton>
           <template v-else>
@@ -387,8 +398,7 @@ onScopeDispose(() => {
         </template>
       </AssemblyBomCard>
 
-      <ElAlert v-if="!productId" title="请先保存基础信息和配件BOM，再配置工序流程" type="info" :closable="false" show-icon />
-      <template v-else-if="editorReady">
+      <template v-if="productId && editorReady">
         <ElAlert
           v-if="flowSaveError"
           class="flow-error"
@@ -405,7 +415,7 @@ onScopeDispose(() => {
           aria-labelledby="product-process-title"
           @update:model-value="clearFlowSaveError"
         >
-          <template v-if="viewing && canEditVersion" #view-actions>
+          <template v-if="viewing && canEditFlow" #view-actions>
             <ElButton aria-label="编辑流程图" @click="enterEditMode('flow')">编辑</ElButton>
           </template>
           <template #actions="{ disabled }">
@@ -425,7 +435,7 @@ onScopeDispose(() => {
           </template>
         </ProcessFlowEditor>
       </template>
-      <div v-else v-loading="true" class="flow-loading">正在加载流程图</div>
+      <div v-else-if="productId" v-loading="true" class="flow-loading">正在加载流程图</div>
     </template>
   </main>
 </template>

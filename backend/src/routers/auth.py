@@ -1,17 +1,20 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from typing import Annotated
 
-from auth_dependencies import get_optional_current_user, require_csrf
+from fastapi import APIRouter, Depends, HTTPException, Response
+
+from auth_dependencies import get_csrf_session, get_optional_current_session
 from config import get_settings
 from schemas.user import (
     CurrentUserResponse,
+    LoginDepartmentOption,
     LoginPayload,
     LoginResponse,
     MessageResponse,
 )
 from modules.identity.api import (
-    authenticate_user,
-    create_user_session,
-    get_csrf_token,
+    AuthenticatedSession,
+    department_login_options,
+    login_user,
     revoke_user_session,
 )
 
@@ -19,18 +22,24 @@ router = APIRouter(tags=["auth"])
 settings = get_settings()
 
 
+@router.get("/login-options", response_model=list[LoginDepartmentOption])
+def login_options(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return department_login_options()
+
+
 @router.post("/login", response_model=LoginResponse)
 def login(payload: LoginPayload, response: Response):
     try:
-        user = authenticate_user(
+        user, session_token, csrf_token = login_user(
             username=payload.username.strip(),
             password=payload.password,
         )
     except ValueError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
-    session_token, csrf_token = create_user_session(user["id"])
     max_age = settings.session_expire_hours * 60 * 60
+    response.headers["Cache-Control"] = "no-store"
     response.set_cookie(
         key=settings.session_cookie_name,
         value=session_token,
@@ -48,20 +57,19 @@ def login(payload: LoginPayload, response: Response):
     response_model=CurrentUserResponse,
     response_model_exclude_none=True,
 )
-def current_user(request: Request, user: dict | None = Depends(get_optional_current_user)):
-    if user is None:
+def current_user(response: Response, session: Annotated[AuthenticatedSession | None, Depends(get_optional_current_session)]):
+    response.headers["Cache-Control"] = "no-store"
+    if session is None:
         return {"data": None}
-    csrf_token = get_csrf_token(request.cookies.get(settings.session_cookie_name))
-    return {"data": user, "csrfToken": csrf_token}
+    return {"data": session.profile, "csrfToken": session.csrf_token}
 
 
 @router.post("/logout", response_model=MessageResponse)
 def logout(
-    request: Request,
     response: Response,
-    _user: dict = Depends(require_csrf),
+    session: Annotated[AuthenticatedSession, Depends(get_csrf_session)],
 ):
-    revoke_user_session(request.cookies.get(settings.session_cookie_name))
+    revoke_user_session(session)
     response.delete_cookie(
         settings.session_cookie_name,
         path="/",

@@ -61,8 +61,8 @@ const localRows = localComputed(() => localFilter(rows.value, planNo.value, ['wo
         </ResizableTable>
       </ElCollapseItem></ElCollapse>
     </div>
-    <ElPagination v-model:current-page="page" :page-size="20" :total="localRows.length" layout="prev, pager, next, total"  />
-    <ElDialog :model-value="!!selected" title="计件单质检记录" width="min(760px, 96vw)" align-center @close="selected = undefined">
+    <ElPagination v-model:current-page="page" :page-size="20" :total="total" @current-change="load" layout="prev, pager, next, total" />
+    <ElDialog :model-value="!!selected" title="计件单质检记录" width="min(760px, 96vw)" align-center @closed="selected = undefined">
       <template v-if="selected"><p class="ticket-context">{{ selected.ticket_no }} · {{ selected.product }} · {{ selected.material }}</p><p>工艺：{{ selected.piecework_process || '—' }}</p><ElEmpty v-if="!selected.events.length" description="尚未质检" />
         <ElTimeline><ElTimelineItem v-for="event in selected.events.filter(item => item.kind === 'inspection')" :key="event.key" :timestamp="formatBusinessDateTime(event.created_at)" placement="top">
           <div class="inspection-record card-motion">

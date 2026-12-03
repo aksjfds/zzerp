@@ -137,6 +137,7 @@ class ProductSummaryResponse(ProductResponseFields):
     id: int
     version: int
     version_value: str
+    version_status: Literal['draft', 'published', 'disabled']
     revision: int
     bom_count: int
     design_ready: bool
@@ -163,6 +164,7 @@ class ProductDetailResponse(ProductResponseFields):
     id: int
     version: int
     version_value: str
+    version_status: Literal['draft', 'published', 'disabled']
     current_version: int
     revision: int
     base_info_editable: bool
@@ -193,3 +195,36 @@ class ProductVersionChoice(ContractModel):
 
 class ProductVersionsEnvelope(ContractModel):
     data: list[ProductVersionChoice]
+
+
+class CreateProductVersionPayload(ContractModel):
+    expected_revision: int = Field(gt=0)
+    version_value: str = Field(min_length=1, max_length=100)
+    source_version: int = Field(gt=0)
+    change_note: str = Field(default='', max_length=1000)
+
+
+class ProductVersionStateUpdate(ContractModel):
+    expected_revision: int = Field(gt=0)
+    action: Literal['publish', 'disable']
+
+
+class ProductVersionPlanReference(ContractModel):
+    plan_no: str
+    kind: Literal['order', 'stock']
+    status: Literal['draft', 'confirmed', 'completed', 'cancelled']
+    confirmed_at: str
+
+
+class ManagedProductVersion(ProductVersionChoice):
+    status: Literal['draft', 'published', 'disabled']
+    source_version: int | None
+    change_note: str
+    created_at: str
+    published_at: str | None
+    disabled_at: str | None
+    locking_plans: list[ProductVersionPlanReference]
+
+
+class ManagedProductVersionsEnvelope(ContractModel):
+    data: list[ManagedProductVersion]

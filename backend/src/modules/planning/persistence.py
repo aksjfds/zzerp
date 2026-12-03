@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from database import Base
+from domain.outsourcing import OUTSOURCE_PROCESS_NAMES
 from sqlalchemy import (
     JSON,
     TIMESTAMP,
@@ -24,6 +24,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from database import Base
 from modules.engineering.model_api import Product, ProductVersion
 
 JSON_TYPE = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
@@ -121,7 +122,8 @@ class OutsourceDispatch(Base):
     __table_args__ = (
         CheckConstraint('(receipt_id IS NULL) <> (rework_receipt_id IS NULL)', name='ck_outsource_dispatch_source'),
         Index('idx_outsource_dispatch_rework', 'rework_receipt_id', 'id'),
-        CheckConstraint("process IN ('etching', 'plating')", name='ck_outsource_process'),
+        CheckConstraint('process IN (' + ', '.join(f"'{process}'" for process in OUTSOURCE_PROCESS_NAMES) + ')',
+                        name='ck_outsource_process'),
         CheckConstraint("length(btrim(vendor)) BETWEEN 1 AND 100 AND vendor ~ '[^[:space:]]'", name='ck_outsource_vendor'),
         CheckConstraint('quantity > 0 AND quantity <= 9007199254740991', name='ck_outsource_dispatch_quantity'),
         UniqueConstraint('request_id', name='uq_outsource_dispatch_request'),

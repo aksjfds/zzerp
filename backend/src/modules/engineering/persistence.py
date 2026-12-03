@@ -103,6 +103,13 @@ class ProductVersion(Base):
         CheckConstraint("version > 0", name="ck_product_version_number"),
         CheckConstraint("length(btrim(value)) BETWEEN 1 AND 100", name="ck_product_version_value"),
         UniqueConstraint("product_id", "value", name="uq_product_version_value"),
+        ForeignKeyConstraint(
+            ["product_id", "source_version"], ["product_version.product_id", "product_version.version"],
+            name="fk_product_version_source",
+        ),
+        CheckConstraint("source_version IS NULL OR source_version < version", name="ck_product_version_source"),
+        CheckConstraint("length(change_note) <= 1000", name="ck_product_version_note"),
+        CheckConstraint("disabled_at IS NULL OR (published_at IS NOT NULL AND disabled_at >= published_at)", name="ck_product_version_lifecycle"),
     )
 
     product_id: Mapped[int] = mapped_column(
@@ -112,6 +119,10 @@ class ProductVersion(Base):
     )
     version: Mapped[int] = mapped_column(Integer, primary_key=True)
     value: Mapped[str] = mapped_column(Text, nullable=False)
+    source_version: Mapped[int | None] = mapped_column(Integer)
+    change_note: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    published_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    disabled_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP")
     )
@@ -122,6 +133,12 @@ class ProductVersion(Base):
     )
     bom_items: Mapped[list[ProductBom]] = relationship(viewonly=True, order_by="ProductBom.sort_order")
     process_flow: Mapped[ProductProcessFlow | None] = relationship(viewonly=True)
+
+    @property
+    def status(self) -> str:
+        if self.disabled_at is not None:
+            return 'disabled'
+        return 'published' if self.published_at is not None else 'draft'
 
 
 class ProductBom(Base):

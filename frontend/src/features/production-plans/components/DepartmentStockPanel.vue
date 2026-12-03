@@ -3,15 +3,16 @@ import ResizableTable from '@/shared/table/ResizableTable.vue'
 import { materialIdentity, materialIdentityColumns } from '@/shared/format/materialIdentity'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { localFilter } from '@/shared/table/localFilter'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type DialogInstance } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
 import { useAuthStore } from '@/stores/auth'
-import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import MaterialRequestsPanel from './MaterialRequestsPanel.vue'
 import { stockLocationNames, type StockLocation } from '../api/warehouse'
 import { queryStockPlans, queryPlanStocks, createMaterialRequest, type PlanStock } from '../api/workbench'
+
+const modalDialog = ref<DialogInstance>()
 const emit = defineEmits<{ changed: [] }>()
 const auth = useAuthStore(), plans = ref<{ id: number; plan_no: string }[]>([]), plan = ref<number>()
 const rows = ref<PlanStock[]>([]), page = ref(1), keyword = ref(''), loadedPlanId = ref<number>()
@@ -34,15 +35,10 @@ async function load() {
   const planId = plan.value
   try {
     if (!planId) { rows.value = []; loadedPlanId.value = undefined; return }
-    const loaded: PlanStock[] = []
-    for (let nextPage = 1; ; nextPage++) {
-      const result = await queryPlanStocks(planId, nextPage, '', null)
-      if (!active || current !== revision) return
-      loaded.push(...result.data)
-      if (!result.data.length || loaded.length >= result.total) break
-    }
+    const loaded = await queryPlanStocks(planId)
+    if (!active || current !== revision) return
     loadedPlanId.value = planId
-    rows.value = [...new Map(loaded.map(row => [row.key, row])).values()]
+    rows.value = loaded
     page.value = Math.min(page.value, Math.max(1, Math.ceil(filteredRows.value.length / 50)))
   } catch (cause) { if (active && current === revision) error.value = getApiErrorDetail(cause)?.message || '仓库库存加载失败' }
   finally { if (active && current === revision) loading.value = false }
@@ -92,13 +88,13 @@ onMounted(refresh); onBeforeUnmount(() => { active = false; revision++ })
       </ElTableColumn>
         <ElTableColumn label="来源部门/加工状态" min-width="190"><template #default="{ row }">{{ row.source_department || '—' }} / {{ row.processing_status || '—' }}</template></ElTableColumn>
         <ElTableColumn class-name="data-metric" label="库存" width="110"><template #default="{ row }">{{ (BigInt(row.available_quantity) + BigInt(row.reserved_quantity)).toString() }}</template></ElTableColumn>
-        <ElTableColumn label="操作" width="120"><template #default="{ row }"><ElButton v-if="auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)" link type="primary" :disabled="loading || saving || !usableTargets(row).length" @click="open(row)">申请领料</ElButton><span v-else>—</span></template></ElTableColumn>
+        <ElTableColumn label="操作" width="120"><template #default="{ row }"><ElButton v-if="auth.hasPermission('material-request:create')" link type="primary" :disabled="loading || saving || !usableTargets(row).length" @click="open(row)">申请领料</ElButton><span v-else>—</span></template></ElTableColumn>
       </ResizableTable>
       <ElPagination v-model:current-page="page" :total="filteredRows.length" :page-size="50" layout="prev, pager, next, total"  />
     </DataTableCard>
-    <MaterialRequestsPanel ref="requests" @changed="load(); emit('changed')" />
+    <MaterialRequestsPanel v-if="auth.hasPermission('material-request:view')" ref="requests" @changed="load(); emit('changed')" />
   </div>
-  <ElDialog :model-value="!!requesting" title="领料申请" width="min(560px, 94vw)" align-center :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @close="requesting = undefined">
+  <ElDialog ref="modalDialog" :model-value="!!requesting" title="领料申请" width="min(560px, 94vw)" align-center :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @closed="requesting = undefined">
     <ElForm v-if="requesting" label-position="top" :disabled="saving" @submit.prevent="save">
       <ElFormItem label="仓位">{{ stockLocationNames[requesting.stock_location] }}</ElFormItem>
       <ElFormItem label="配件">{{ materialIdentity(requesting).factoryCode }} · {{ materialIdentity(requesting).name }} · {{ requesting.version_value }}</ElFormItem>
@@ -110,7 +106,7 @@ onMounted(refresh); onBeforeUnmount(() => { active = false; revision++ })
       <ElFormItem label="备注"><ElInput v-model="note" type="textarea" maxlength="1000" /></ElFormItem>
       <ElAlert v-if="saveError" :title="saveError" type="error" :closable="false" />
     </ElForm>
-    <template #footer><ElButton :disabled="saving" @click="requesting = undefined">取消</ElButton><ElButton type="primary" :loading="saving" @click="save">提交申请</ElButton></template>
+    <template #footer><ElButton :disabled="saving" @click="modalDialog?.handleClose()">取消</ElButton><ElButton type="primary" :loading="saving" @click="save">提交申请</ElButton></template>
   </ElDialog>
 </template>
 <style scoped>.stock-workspace { display: grid; gap: 24px; min-width: 0; }</style>

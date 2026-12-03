@@ -7,7 +7,6 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { HandoffTraceDialog } from '@/features/handoff-documents'
 import { useAuthStore } from '@/stores/auth'
-import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
 import { getApiErrorDetail } from '@/api/request'
 import { formatBusinessDateTime } from '@/shared/format/dateTime'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
@@ -15,8 +14,9 @@ import { queryMaterialRequests, actMaterialRequest, type MaterialRequest } from 
 import { stockLocationNames, type StockLocation } from '../api/warehouse'
 const props = defineProps<{ warehouse?: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
-const auth = useAuthStore(), rows = ref<MaterialRequest[]>([]), page = ref(1)
-const loading = ref(false), busy = ref(false), trace = ref<string>()
+const auth = useAuthStore()
+const canAct = (action: 'ticket' | 'reject' | 'cancel') => auth.hasPermission(`material-request:${action}`), rows = ref<MaterialRequest[]>([]), page = ref(1)
+const loading = ref(false), busy = ref(false), trace = ref<string>(), total = ref(0)
 let active = true, revision = 0
 const statuses = { pending: '待处理', ticketed: '已生成交接票', rejected: '已驳回', cancelled: '已取消' }
 const statusTypes: Record<MaterialRequest['status'], 'warning' | 'success' | 'danger' | 'info'> = {
@@ -25,20 +25,17 @@ const statusTypes: Record<MaterialRequest['status'], 'warning' | 'success' | 'da
 async function load() {
   const current = ++revision; loading.value = true
   try {
-    const loaded: MaterialRequest[] = []
-    for (let nextPage = 1; ; nextPage++) {
-      const result = await queryMaterialRequests(nextPage)
-      if (!active || current !== revision) return
-      loaded.push(...result.data)
-      if (!result.data.length || loaded.length >= result.total) break
-    }
-    rows.value = [...new Map(loaded.map(row => [row.id, row])).values()]
-    page.value = Math.min(page.value, Math.max(1, Math.ceil(rows.value.length / 50)))
+    const result = await queryMaterialRequests(page.value, timeQuery.value)
+    if (!active || current !== revision) return
+    const last = Math.max(1, Math.ceil(result.total / 50))
+    if (page.value > last) { page.value = last; await load(); return }
+    rows.value = result.data
+    total.value = result.total
   } catch (cause) { if (active && current === revision) ElMessage.error(getApiErrorDetail(cause)?.message || '领料申请加载失败') }
   finally { if (active && current === revision) loading.value = false }
 }
 async function act(row: MaterialRequest, action: 'ticket' | 'reject' | 'cancel') {
-  if (busy.value || !auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)) return
+  if (busy.value || !canAct(action)) return
   let note = ''
   try {
     if (action === 'reject') note = (await ElMessageBox.prompt('可填写驳回备注', '驳回领料申请', { inputType: 'textarea', confirmButtonText: '驳回', cancelButtonText: '取消' })).value || ''
@@ -53,16 +50,13 @@ async function act(row: MaterialRequest, action: 'ticket' | 'reject' | 'cancel')
 defineExpose({ refresh: load })
 onMounted(load); onBeforeUnmount(() => { active = false; revision++ })
 
-const sortedRows = computed(() => [...rows.value].sort((left, right) => {
-  const statusOrder = Number(right.status === 'pending') - Number(left.status === 'pending')
-  if (statusOrder) return statusOrder
-  if (timeQuery.value.time_field) {
-    const difference = Date.parse(left.created_at) - Date.parse(right.created_at)
-    if (difference) return timeQuery.value.time_order === 'asc' ? difference : -difference
-  }
-  return right.id - left.id
-}))
-const visibleRows = computed(() => sortedRows.value.slice((page.value - 1) * 50, page.value * 50))
+const visibleRows = computed(() => {
+  if (!timeQuery.value.time_field) return rows.value
+  const sign = timeQuery.value.time_order === 'desc' ? -1 : 1
+  return [...rows.value].sort((left, right) =>
+    Number(right.status === 'pending') - Number(left.status === 'pending')
+    || sign * (Date.parse(left.created_at) - Date.parse(right.created_at)) || right.id - left.id)
+})
 </script>
 <template>
   <DataTableCard>
@@ -82,9 +76,9 @@ const visibleRows = computed(() => sortedRows.value.slice((page.value - 1) * 50,
       <ElTableColumn label="状态" min-width="150"><template #default="{ row }"><div class="request-status"><ElTag :type="statusTypes[row.status as MaterialRequest['status']]" effect="light">{{ statuses[row.status as MaterialRequest['status']] }}</ElTag><ElButton v-if="row.ticket_no" link type="primary" @click="trace = row.ticket_no">{{ row.ticket_no }}</ElButton></div></template></ElTableColumn>
       <ElTableColumn sortable="custom" prop="created_at" label="申请时间" width="160"><template #default="{ row }">{{ formatBusinessDateTime(row.created_at) }}</template></ElTableColumn>
       <ElTableColumn prop="note" label="申请备注" min-width="130" /><ElTableColumn v-if="!warehouse" prop="handling_note" label="处理备注" min-width="130" />
-      <ElTableColumn label="操作" width="180"><template #default="{ row }"><template v-if="row.status === 'pending' && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)"><template v-if="warehouse"><ElButton link type="primary" :disabled="busy" @click="act(row, 'ticket')">生成交接票</ElButton><ElButton link type="danger" :disabled="busy" @click="act(row, 'reject')">驳回</ElButton></template><ElButton v-else link type="danger" :disabled="busy" @click="act(row, 'cancel')">取消申请</ElButton></template></template></ElTableColumn>
+      <ElTableColumn label="操作" width="180"><template #default="{ row }"><template v-if="row.status === 'pending'"><template v-if="warehouse"><ElButton v-if="canAct('ticket')" link type="primary" :disabled="busy" @click="act(row, 'ticket')">生成交接票</ElButton><ElButton v-if="canAct('reject')" link type="danger" :disabled="busy" @click="act(row, 'reject')">驳回</ElButton></template><ElButton v-else-if="canAct('cancel')" link type="danger" :disabled="busy" @click="act(row, 'cancel')">取消申请</ElButton></template></template></ElTableColumn>
     </ResizableTable>
-    <ElPagination v-model:current-page="page" :page-size="50" :total="rows.length" layout="prev, pager, next, total"  />
+    <ElPagination v-model:current-page="page" :page-size="50" :total="total" @current-change="load" layout="prev, pager, next, total" />
   </DataTableCard>
   <HandoffTraceDialog v-if="trace" :number="trace" @close="trace = undefined" />
 </template>

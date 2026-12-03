@@ -42,6 +42,33 @@ class WarehouseStocksEnvelope(PlanningModel):
     total: int
 
 
+class WarehouseStockGroup(PlanningModel):
+    stock_location: Literal['transit', 'finished', 'scrap']
+    factory_code: str
+    name: str
+    search_labels: list[tuple[str, str]]
+    batch_ids: list[int]
+    oldest_rank: int
+    stock: WarehouseStock | None
+
+
+class WarehouseStockGroupsEnvelope(PlanningModel):
+    data: list[WarehouseStockGroup]
+    total: int
+
+
+class SalesFinishedStock(PlanningModel):
+    product: str
+    version_value: str
+    available_quantity: str
+    reserved_quantity: str
+
+
+class SalesFinishedStocksEnvelope(PlanningModel):
+    data: list[SalesFinishedStock]
+    total: int
+
+
 class WarehousePickRow(PlanningModel):
     ticket_no: str
     id: int

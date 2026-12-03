@@ -70,7 +70,7 @@ def raise_integrity_error(exc: IntegrityError) -> None:
     if table_name == "product_process_flow" and column_name == "draft_flow_json":
         raise DomainError(
             "process_flow_draft_column_invalid",
-            "数据库字段 draft_flow_json 不允许清空，请使用最新 zzerp.sql 重建数据库",
+            "数据库字段 draft_flow_json 不允许清空，请将数据库结构同步到当前版本",
             status_code=409,
             path="process_flow",
         ) from exc

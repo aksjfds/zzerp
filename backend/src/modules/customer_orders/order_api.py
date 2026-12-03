@@ -30,10 +30,26 @@ def shipment_source(session, order_id, *, lock=False):
     if order is None:
         raise DomainError('customer_order_missing', '客户订单不存在', status_code=404)
     items = session.scalars(select(CustomerOrderItem).where(CustomerOrderItem.order_id == order_id))
-    return {'order_no': order.order_no, 'customer_id': order.customer_id, 'items': {item.product_id: {
+    return {'order_no': order.order_no, 'customer_id': order.customer_id, 'items': {item.product_id: shipment_item(item) for item in items}}
+
+
+def shipment_item(item):
+    return {
         'version': item.version, 'version_value': item.version_value, 'order_quantity': item.order_quantity,
         'factory_code': item.factory_code, 'product_name': item.product_name,
-    } for item in items}}
+    }
+
+
+def shipment_sources(session, order_ids):
+    if not order_ids:
+        return {}
+    orders = session.scalars(select(CustomerOrder).where(CustomerOrder.id.in_(order_ids)))
+    result = {order.id: {'order_no': order.order_no, 'customer_id': order.customer_id, 'items': {}} for order in orders}
+    for item in session.scalars(select(CustomerOrderItem).where(CustomerOrderItem.order_id.in_(order_ids))):
+        result[item.order_id]['items'][item.product_id] = shipment_item(item)
+    if len(result) != len(order_ids):
+        raise DomainError('customer_order_missing', '客户订单不存在', status_code=404)
+    return result
 
 
 def matching_shipment_items(order_no, product, *, search=""):
@@ -48,7 +64,7 @@ def matching_shipment_items(order_no, product, *, search=""):
     return statement
 
 
-__all__ = ['matching_shipment_items', 'order_dates_projection', 'order_numbers', 'order_source_records', 'require_plan_source', 'shipment_source']
+__all__ = ['matching_shipment_items', 'order_dates_projection', 'order_numbers', 'order_source_records', 'require_plan_source', 'shipment_source', 'shipment_sources']
 
 
 def order_source_records(session, order_ids):

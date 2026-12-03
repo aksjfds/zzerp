@@ -2,6 +2,7 @@
 
 from domain.handoff_routes import department_occurrences, resolve_handoff_routes
 from domain.material_numbers import compact_part_numbers
+from domain.outsourcing import validate_outsource_processes
 from domain.process_flow import material_routes
 from domain.route_order import department_route_order
 from schemas.engineering import ProcessFlowPayload
@@ -34,20 +35,20 @@ def prepare_plan_references(session, payload, plan=None):
     product_ids = {item.product_id for item in payload.items}
     if payload.kind == 'order':
         _, order_versions = require_plan_source(session, payload.customer_order_id, product_ids, allow_closed=plan is not None)
-    existing = {}
+    existing_ids: set[int] = set()
     if plan is not None:
-        existing = dict(session.execute(select(ProductionPlanItem.product_id, ProductionPlanItem.version).where(
-            ProductionPlanItem.production_plan_id == plan.id)).all())
-    lock_product_rows(session, product_ids | existing.keys())
+        existing_ids = set(session.scalars(select(ProductionPlanItem.product_id).where(
+            ProductionPlanItem.production_plan_id == plan.id)))
+    lock_product_rows(session, product_ids | existing_ids)
     products = get_product_references(session, product_ids)
     result = {}
     for item in payload.items:
         product = products.get(item.product_id)
         if product is None:
             raise DomainError('product_missing', '产品不存在', status_code=404)
-        version = order_versions.get(item.product_id) or item.version or existing.get(item.product_id) or product.version
+        version = order_versions[item.product_id] if payload.kind == 'order' else item.version
         selected = [part.model_dump() for part in item.preparation_parts]
-        flow, bom = read_product_design(session, product.id, version)
+        flow, bom = read_product_design(session, product.id, version, selectable_only=payload.kind == 'stock')
         _route_specs(flow, bom, selected)
         result[item.product_id] = {'customer_id': product.customer_id, 'version': version, 'preparation_parts': selected}
     return result
@@ -55,6 +56,7 @@ def prepare_plan_references(session, payload, plan=None):
 
 def _route_specs(flow_json, bom_items, selected):
     flow = ProcessFlowPayload.model_validate(preparation_flow(flow_json, bom_items, selected) if selected else flow_json)
+    validate_outsource_processes(flow)
     parts = {part["id"]: part for part in bom_items}
     nodes = {node.id: node for node in flow.nodes}
     if any(node.type == 'part' and node.bom_item_id not in parts for node in flow.nodes):
@@ -63,6 +65,13 @@ def _route_specs(flow_json, bom_items, selected):
     if not routes:
         raise DomainError('plan_product_routes_missing', '产品版本缺少完整正式路线')
     return nodes, parts, routes
+
+
+def validate_version_production_routes(flow_json, bom_items):
+    nodes, parts, routes = _route_specs(flow_json, bom_items, [])
+    routed_parts = {nodes[node_id].bom_item_id for route in routes for node_id in route.part_node_ids}
+    if routed_parts != parts.keys():
+        raise DomainError('product_routes_incomplete', '配件 BOM 中每个配件都需要有效的生产路线', status_code=409)
 
 
 def create_plan_routes(session, item):

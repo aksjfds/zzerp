@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
-import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
 import PageHeader from '@/shared/layout/PageHeader.vue'
 import { DepartmentTodoPanel, DepartmentLedgerPanel, DepartmentMaterialsPanel, HandoffTicketsPanel, PurchasingPanel, WarehousePanel, queryDepartmentLedger } from '@/features/production-plans'
 
-const todos = ref<InstanceType<typeof DepartmentTodoPanel>>()
-async function navigateTodo(name: string) { warehouseTab.value = name; await nextTick(); warehouseTabChanged(name) }
+function navigateTodo(name: string) { if (canView(name)) warehouseTab.value = name }
 const code = 'warehouse'
 const queryWarehouseLedger: typeof queryDepartmentLedger = (page, _department, _path, workOrderId, filters) =>
   queryDepartmentLedger(page, undefined, '/departments/warehouse/ledger', workOrderId, filters)
@@ -15,47 +13,53 @@ const warehousePanel = ref<InstanceType<typeof WarehousePanel>>()
 const warehouseTickets = ref<InstanceType<typeof HandoffTicketsPanel>>()
 const purchasingPanel = ref<InstanceType<typeof PurchasingPanel>>()
 const purchaseMaterials = ref<InstanceType<typeof DepartmentMaterialsPanel>>()
-const warehouseLedger = ref<InstanceType<typeof DepartmentLedgerPanel>>()
-const warehouseTab = ref('handoffs')
-const operationRevision = ref(0)
-function warehouseTabChanged(name: string | number) {
-  todos.value?.refresh()
-  if (name === 'handoffs') { void warehouseTickets.value?.refresh(); }
+const tabPermissions: Record<string, string | string[]> = {
+  handoffs: ["handoff:view","handoff:history"],
+  todos: ["todo:view","material-request:view"],
+  stock: "stock:view",
+  purchasing: "purchase:view",
+  ledger: "ledger:view",
+}
+function canView(name: string) {
+  const required = tabPermissions[name]
+  return !!required && auth.hasPermission(required)
+}
+const warehouseTab = ref(Object.keys(tabPermissions).find(name => canView(name)) ?? '')
+watch(warehouseTab, name => {
+  if (name === 'handoffs') void warehouseTickets.value?.refresh()
   else if (name === 'stock') void warehousePanel.value?.refresh()
   else if (name === 'purchasing') {
     void purchasingPanel.value?.refresh()
     void purchaseMaterials.value?.refresh()
   }
-  else if (name === 'ledger') void warehouseLedger.value?.refresh()
-}
+})
 </script>
 
 <template>
   <main class="department-page">
     <PageHeader section-name="仓库管理" page-title="仓库工作台" />
     <div class="warehouse-workspace">
-      <ElTabs v-model="warehouseTab" class="workspace-tabs warehouse-tabs" @tab-change="warehouseTabChanged">
-        <ElTabPane label="物料交接" name="handoffs" lazy>
+      <ElTabs v-model="warehouseTab" class="workspace-tabs warehouse-tabs">
+        <ElTabPane v-if="canView('handoffs')" label="物料交接" name="handoffs" lazy>
           <div class="warehouse-tab-content">
-            <HandoffTicketsPanel ref="warehouseTickets" :key="`warehouse-tickets:${code}:${operationRevision}`" :department-code="code" @changed="warehousePanel?.refresh(); purchaseMaterials?.refresh(); warehouseLedger?.refresh(); todos?.refresh()" />
+            <HandoffTicketsPanel ref="warehouseTickets" :department-code="code" />
           </div>
         </ElTabPane>
-        <ElTabPane label="待办处理" name="todos">
-          <DepartmentTodoPanel ref="todos" warehouse @navigate="navigateTodo" @changed="warehousePanel?.refresh(); warehouseTickets?.refresh(); warehouseLedger?.refresh()" />
+        <ElTabPane v-if="canView('todos')" label="待办处理" name="todos" lazy>
+          <DepartmentTodoPanel warehouse :visible="warehouseTab === 'todos'" @navigate="navigateTodo" />
         </ElTabPane>
-        <ElTabPane label="库存" name="stock" lazy>
-          <WarehousePanel ref="warehousePanel" :key="`${code}:${operationRevision}`" :can-dispatch="auth.user?.department_code === code && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)" @dispatched="purchaseMaterials?.refresh(); warehouseLedger?.refresh(); todos?.refresh()" />
+        <ElTabPane v-if="canView('stock')" label="库存" name="stock" lazy>
+          <WarehousePanel ref="warehousePanel" :can-dispatch="auth.user?.department_code === code && auth.hasPermission('warehouse:issue')" :can-manual-stock="auth.hasPermission('warehouse:manual-stock')" />
         </ElTabPane>
-        <ElTabPane label="采购" name="purchasing" lazy>
+        <ElTabPane v-if="canView('purchasing')" label="采购" name="purchasing" lazy>
           <div class="warehouse-tab-content">
-            <PurchasingPanel ref="purchasingPanel" :key="`purchase:${code}:${operationRevision}`" @changed="purchaseMaterials?.refresh(); warehousePanel?.refresh(); warehouseLedger?.refresh(); todos?.refresh()" />
-            <DepartmentMaterialsPanel ref="purchaseMaterials" :key="`purchase-materials:${operationRevision}`" department-code="purchase"
-              @changed="warehouseTickets?.refresh(); warehousePanel?.refresh(); todos?.refresh()" />
+            <PurchasingPanel ref="purchasingPanel" @changed="purchaseMaterials?.refresh()" />
+            <DepartmentMaterialsPanel ref="purchaseMaterials" department-code="purchase" @changed="purchasingPanel?.refresh()" />
           </div>
         </ElTabPane>
-        <ElTabPane label="部门流水" name="ledger" lazy>
+        <ElTabPane v-if="canView('ledger')" label="部门流水" name="ledger" lazy>
           <div class="warehouse-tab-content">
-            <DepartmentLedgerPanel ref="warehouseLedger" :key="code" :department-code="code" :query-ledger="queryWarehouseLedger" @changed="operationRevision++; todos?.refresh()" />
+            <DepartmentLedgerPanel :department-code="code" :query-ledger="queryWarehouseLedger" :active="warehouseTab === 'ledger'" />
           </div>
         </ElTabPane>
       </ElTabs>

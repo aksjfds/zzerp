@@ -133,7 +133,7 @@ defineExpose({ refresh })
   </ElCard>
   <ElDialog v-if="selected" :model-value="true" :title="`登记到料 · ${selected.ticket_no}`"
     width="min(460px, 94vw)" align-center :show-close="!saving" :close-on-click-modal="!saving"
-    :close-on-press-escape="!saving" @close="selected = undefined">
+    :close-on-press-escape="!saving" @closed="selected = undefined">
     <p>{{ selected.product }} · {{ selected.material }}</p>
     <ElForm label-position="top" :disabled="saving" @submit.prevent="receive">
       <ElFormItem label="到料数量" required><ElInputNumber v-model="quantity" :min="1" :max="selected.quantity" :precision="0" /></ElFormItem>

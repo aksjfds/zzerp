@@ -9,6 +9,7 @@ from modules.errors import DomainError
 from modules.organization.read_api import RECEIPT_DISABLED_CODES, department_names
 from modules.planning.current_records import select_current
 from modules.planning.handoff_lifecycle import handoff_number
+from modules.planning.handoff_reservations import pending_rework_returns
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrder,
@@ -137,7 +138,7 @@ def auxiliary_outgoing_tickets():
 
 def pending_incoming_condition(tickets):
     return (tickets.c.action.not_in(('none', 'outsource'))
-        & ~((tickets.c.target_code == 'outsource') & (tickets.c.action == 'rework_return')))
+        & ~(tickets.c.target_code.in_(('grinding', 'outsource')) & (tickets.c.action == 'rework_return')))
 
 
 def handoff_statement(*, department_scope, unreceived=False, processed=False, plan_no=None, target_order_id=None, department_code=None, direction='incoming'):
@@ -203,7 +204,9 @@ def serialize_tickets(session, rows):
     receipt_ids = {('normal', row.ticket_id) if row.ticket_id is not None else ('warehouse', row.warehouse_pick_id): row.id
                    for row in receipts}
     processing = outsource_ticket_status(session, receipts)
+    reserved_returns = pending_rework_returns(session, {row.id for row in rows if row.action == 'rework_return'})
     return [serialize_ticket(row, component_labels[row.id] if row.kind == 'component' else labels[row.material_order_id], names) | {
+        'action': 'none' if row.action == 'rework_return' and row.id in reserved_returns else row.action,
         'frozen_product': row.material_order_id in frozen_orders,
         'receipt_id': receipt_ids.get((row.kind, row.id)),
         'outsource_available_quantity': processing.get(receipt_ids.get((row.kind, row.id)), (None, False))[0] if row.action == 'outsource' else None,

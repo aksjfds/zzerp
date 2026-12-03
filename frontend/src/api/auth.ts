@@ -1,4 +1,4 @@
-import type { LoginPayload, UserProfile } from '@/types/auth'
+import type { LoginDepartmentOption, LoginPayload, UserProfile } from '@/types/auth'
 import { service } from './request'
 
 export async function login(payload: LoginPayload) {
@@ -8,6 +8,11 @@ export async function login(payload: LoginPayload) {
   })
 
   return res.data.data
+}
+
+export async function queryDepartmentLoginOptions() {
+  const res = await service.get<LoginDepartmentOption[]>('/login-options')
+  return res.data
 }
 
 export async function queryCurrentUser() {

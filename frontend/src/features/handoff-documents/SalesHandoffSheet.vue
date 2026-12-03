@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import ProductionDocumentSheet from '@/shared/printing/ProductionDocumentSheet.vue'
+import type { DocumentScanField } from '@/shared/printing/documentScanText'
 import type { SalesHandoffLine } from './api'
 
 const props = defineProps<{ record: {
@@ -15,16 +16,25 @@ const fields = computed<[string, string | null][]>(() => [
   ['状态', statuses[props.record.status] ?? props.record.status],
   ['备注', props.record.note ?? null],
 ])
+const lines = computed(() => props.record.sales_lines ?? [])
+const scanFields = computed<DocumentScanField[]>(() => {
+  if (!lines.value.length) return fields.value
+  const quantity = lines.value.reduce((total, line) => total + line.quantity, 0)
+  return [...fields.value, ['总数量', `${quantity} 件`], ['物料明细数', String(lines.value.length)]]
+})
+const scanDetails = computed(() => lines.value.map(line =>
+  `${line.factory_code} × ${line.quantity} 件${line.version_value ? ` · ${line.version_value}` : ''} · ${line.product_name}`))
 </script>
 
 <template>
-  <ProductionDocumentSheet title="物料交接单 - 销售出库" :number="record.ticket_no" :fields="fields" :time="record.issued_at ?? record.created_at">
+  <ProductionDocumentSheet title="物料交接单 - 销售出库" :number="record.ticket_no" :fields="fields"
+    :time="record.issued_at ?? record.created_at" :scan-fields="scanFields" :scan-details="scanDetails">
     <template #details>
       <table class="sales-materials">
         <caption>物料清单</caption>
         <thead><tr><th scope="col">厂编</th><th scope="col">产品</th><th scope="col">版本</th><th scope="col">数量（件）</th><th scope="col">状态</th></tr></thead>
         <tbody>
-          <tr v-for="line in record.sales_lines" :key="`${line.product_id}:${line.status}`">
+          <tr v-for="line in lines" :key="`${line.product_id}:${line.status}`">
             <td>{{ line.factory_code }}</td><td>{{ line.product_name }}</td><td>{{ line.version_value || '—' }}</td>
             <td>{{ line.quantity }}</td><td>{{ statuses[line.status] }}</td>
           </tr>

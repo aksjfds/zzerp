@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type DialogInstance } from 'element-plus'
 import { service, getApiErrorDetail } from '@/api/request'
 import type { HandoffTicket } from '../api/plans'
 import ActualReceiptSheet from './ActualReceiptSheet.vue'
+
+const modalDialog = ref<DialogInstance>()
 const props = defineProps<{ ticket: HandoffTicket; qc?: boolean }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const quantity = ref<number | undefined>(props.ticket.quantity)
@@ -25,12 +27,12 @@ async function save() {
 }
 </script>
 <template>
-  <ElDialog class="handoff-document-dialog" :model-value="true" title="物料交接单" width="min(760px, 96vw)" align-center
-    :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @close="emit('close')">
+  <ElDialog ref="modalDialog" class="handoff-document-dialog" :model-value="true" title="物料交接单" width="min(760px, 96vw)" align-center
+    :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @closed="emit('close')">
     <ElForm label-position="top" :disabled="saving" @submit.prevent="save">
       <ActualReceiptSheet :ticket="ticket" v-model:quantity="quantity" v-model:note="note" :disabled="saving" />
       <ElAlert v-if="error" :title="error" type="error" :closable="false" />
     </ElForm>
-    <template #footer><ElButton :disabled="saving" @click="emit('close')">关闭</ElButton><ElButton type="primary" :loading="saving" @click="save">登记到料</ElButton></template>
+    <template #footer><ElButton :disabled="saving" @click="modalDialog?.handleClose()">关闭</ElButton><ElButton type="primary" :loading="saving" @click="save">登记到料</ElButton></template>
   </ElDialog>
 </template>

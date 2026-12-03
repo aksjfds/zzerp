@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 import { GrindingCatalogPanel } from '@/features/grinding'
 import { ProductionDepartmentWorkspace, departmentWorkOrderQuery, WorkerPieceworkPanel } from '@/features/production-plans'
 
 const queryOrders = departmentWorkOrderQuery('grinding')
 const route = useRoute()
-const catalog = computed(() => route.query.view === 'catalog')
-const workers = computed(() => route.query.view === 'workers')
+const auth = useAuthStore()
+const catalog = computed(() => route.query.view === 'catalog' && auth.hasPermission(['grinding:workers:manage', 'grinding:processes:manage']))
+const workers = computed(() => route.query.view === 'workers' && auth.hasPermission('grinding:statistics'))
 </script>
 
 <template>

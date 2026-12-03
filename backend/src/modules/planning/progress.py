@@ -1,21 +1,26 @@
 """Plan-paged, read-only production progress from real department orders."""
 
-from database import SessionLocal
 from query_filters import search_term
 from sqlalchemy import func, select
 
+from database import SessionLocal
+from modules.customer_orders.order_api import order_source_records
+from modules.engineering.model_api import Product
 from modules.errors import DomainError
-from modules.planning.completion import completed_quantities
+from modules.planning.completion import completed_quantities, plan_completion
 from modules.planning.persistence import (
     DepartmentWorkOrder,
+    PlanProductRoute,
     ProductionPlan,
     ProductionPlanItem,
 )
 from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
+    material_number,
     order_product_filter,
-    plan_department_orders,
+    plan_items,
+    plan_material_context,
 )
 from modules.planning.work_orders import serialize_work_orders
 from modules.sales.customer_api import customer_names_by_ids
@@ -50,21 +55,16 @@ def group_progress(orders, route_orders, product_ids, plan_quantities):
         materials.sort(key=lambda material: (
             min(ranks[order["department_node_id"]] for order in material["work_orders"]),
             material["part_no"], material["material_node_id"]))
-        schedule_groups = {}
         for material in materials:
             for order in material['work_orders']:
-                if order['department_code'] != 'warehouse':
-                    schedule_groups.setdefault(order['material_node_id'], []).append(order)
-        for group in schedule_groups.values():
-            group.sort(key=lambda order: (ranks[order['department_node_id']], order['id']))
-            for index, order in enumerate(group):
-                order['schedule_following_ids'] = [target['id'] for target in group[index:]]
+                order['schedule_rank'] = ranks[order['department_node_id']]
         product["materials"] = materials
         result.append(product)
     return result
 
 
-def list_production_progress(page, page_size, *, department_scope, plan_no=None, product_keyword=None, plan_id=None, table_filters=None):
+def list_production_progress(page, page_size, *, department_scope, plan_no=None, product_keyword=None, plan_id=None,
+                             product_id=None, summary=False, table_filters=None):
     if department_scope is not None:
         raise DomainError("progress_access_denied", "生产账号仅可查看所属部门工单", status_code=403)
     with SessionLocal() as session:
@@ -88,19 +88,24 @@ def list_production_progress(page, page_size, *, department_scope, plan_no=None,
             .order_by(plan_query.c.id.desc()).offset((page-1)*page_size).limit(page_size)))
         if not plan_ids:
             return [], total
+        if summary:
+            return progress_summaries(session, plan_ids, plan_id), total
         rows = session.execute(select(DepartmentWorkOrder, ProductionPlan, ProductionPlanItem.plan_quantity)
             .select_from(DepartmentWorkOrder)
             .join(ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
             .join(ProductionPlanItem,
                   (ProductionPlanItem.production_plan_id == DepartmentWorkOrder.production_plan_id)
                   & (ProductionPlanItem.product_id == DepartmentWorkOrder.product_id))
-            .where(*conditions, ProductionPlan.id.in_(plan_ids))).all()
+            .where(*conditions, ProductionPlan.id.in_(plan_ids),
+                   DepartmentWorkOrder.product_id == product_id if product_id is not None else True)).all()
         plan_quantities = {(plan.id, order.product_id): quantity for order, plan, quantity in rows}
         rows = [(order, plan) for order, plan, quantity in rows]
-        orders = serialize_work_orders(session, rows, include_components=False)
-        contexts = handoff_contexts(session, {item_key(order) for order, plan in rows})
+        items = plan_items(session, {item_key(order) for order, plan in rows}, with_design=True)
+        contexts = {key: plan_material_context(item) for key, item in items.items()}
+        orders = serialize_work_orders(session, rows, include_components=False, include_assignments=False,
+                                       items=items, contexts=contexts)
         attach_progress_connections(orders, contexts)
-        route_orders = plan_department_orders(session, {item_key(order) for order, plan in rows})
+        route_orders = {key: context['ranks'] for key, context in contexts.items()}
         progress = group_plan_progress(orders, route_orders, plan_ids, plan_quantities)
         completed = completed_quantities(session, orders)
         for plan in progress:
@@ -109,6 +114,51 @@ def list_production_progress(page, page_size, *, department_scope, plan_no=None,
         if plan_id is not None:
             progress = focused_progress(session, plan_id, progress)
         return progress, total
+
+
+def progress_summaries(session, plan_ids, focus_plan_id):
+    order, plan, item, route = DepartmentWorkOrder, ProductionPlan, ProductionPlanItem, PlanProductRoute
+    rows = session.execute(select(plan, item.product_id, Product.factory_code, Product.product_name,
+        item.plan_quantity, func.jsonb_array_length(item.preparation_parts), route.material_node_id,
+        route.department_code, route.part_no, route.part_name).select_from(order)
+        .join(plan, plan.id == order.production_plan_id)
+        .join(item, (item.production_plan_id == order.production_plan_id) & (item.product_id == order.product_id))
+        .join(Product, Product.id == item.product_id)
+        .join(route, (route.production_plan_id == order.production_plan_id) & (route.product_id == order.product_id)
+            & (route.material_node_id == order.material_node_id) & (route.department_node_id == order.department_node_id))
+        .where(plan.id.in_(plan_ids)).distinct()).all()
+    customers = customer_names_by_ids(session, {row[0].customer_id for row in rows})
+    sources = order_source_records(session, {row[0].customer_order_id for row in rows if row[0].kind == 'order'})
+    completed, _ = plan_completion(session, plan_ids)
+    combined = handoff_contexts(session, {(plan.id, product_id) for plan, product_id, _, _, _, _, _, department, number, _ in rows
+        if department != 'finished' and ' + ' in number})
+    plans, products, materials = {}, {}, {}
+    for data, product_id, factory_code, name, target, part_count, node, department, part_no, part_name in rows:
+        key = (data.id, product_id)
+        plans.setdefault(data.id, {'production_plan_id': data.id, 'plan_no': data.plan_no,
+            'customer_name': customers.get(data.customer_id, '跨客户备料'), 'products': []})
+        if key not in products:
+            sources_for_plan = sources[data.customer_order_id]['quantities'] if data.kind == 'order' else {}
+            products[key] = {'product_id': product_id, 'factory_code': factory_code, 'product_name': name,
+                'order_quantity': sources_for_plan.get(product_id), 'plan_quantity': target,
+                'preparation_type': ('parts' if part_count else 'finished') if data.kind == 'stock' else None,
+                'completed_quantity': str(completed.get(key, 0)), 'materials': [],
+                'plan_status': data.status, 'can_schedule': False}
+            plans[data.id]['products'].append(products[key])
+            materials[key] = {}
+        product = products[key]
+        product['can_schedule'] |= department != 'warehouse' and data.status == 'confirmed'
+        if department == 'finished':
+            materials[key][('finished', product_id)] = {'part_no': factory_code, 'part_name': '成品'}
+        else:
+            number = material_number(combined[key], node) if ' + ' in part_no else part_no
+            materials[key][('material', node)] = {'part_no': number, 'part_name': part_name}
+    for key, product in products.items():
+        product['search_materials'] = list(materials[key].values())
+    progress = [plans[plan_id] for plan_id in plan_ids if plan_id in plans]
+    for plan_data in progress:
+        plan_data['products'].sort(key=lambda product: product['product_id'])
+    return focused_progress(session, focus_plan_id, progress) if focus_plan_id is not None else progress
 
 
 def focused_progress(session, plan_id, progress):

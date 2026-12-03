@@ -84,6 +84,7 @@ from modules.planning.queries import (
     get_plan,
     get_plan_product_design,
     list_order_plan_links,
+    list_order_plan_products,
     list_plans,
 )
 from modules.planning.reports import export_production_report, report_plan_choices
@@ -148,6 +149,7 @@ __all__ = [
     'list_material_requests',
     'list_movements',
     'list_order_plan_links',
+    'list_order_plan_products',
     'list_pending_handoffs',
     'list_plans',
     'list_production_progress',

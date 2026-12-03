@@ -6,24 +6,19 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getApiErrorDetail } from '@/api/request'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
-import { stockLocationNames, type WarehouseStock } from '../api/warehouse'
-import { querySalesFinishedStocks } from '../api/salesDispatch'
+import { stockLocationNames } from '../api/warehouse'
+import { querySalesFinishedStocks, type SalesFinishedStock } from '../api/salesDispatch'
 
 const props = defineProps<{ refreshVersion?: number }>()
-const rows = ref<WarehouseStock[]>([]), page = ref(1)
+const rows = ref<SalesFinishedStock[]>([]), page = ref(1)
 const loading = ref(false), error = ref(''), product = ref('')
 let active = true, revision = 0
 async function load() {
   const current = ++revision; loading.value = true; error.value = ''
   try {
-    const batches: WarehouseStock[] = []
-    for (let nextPage = 1; ; nextPage++) {
-      const result = await querySalesFinishedStocks(nextPage, '')
-      if (!active || current !== revision) return
-      batches.push(...result.data)
-      if (!result.data.length || batches.length >= result.total) break
-    }
-    rows.value = [...new Map(batches.map(row => [row.id, row])).values()]
+    const stocks = await querySalesFinishedStocks()
+    if (!active || current !== revision) return
+    rows.value = stocks
     page.value = Math.min(page.value, Math.max(1, Math.ceil(filteredRows.value.length / 50)))
   } catch (cause) { if (active && current === revision) error.value = getApiErrorDetail(cause)?.message || '成品库存加载失败' }
   finally { if (active && current === revision) loading.value = false }
@@ -34,8 +29,8 @@ const groups = computed(() => {
     stock: bigint; available: bigint; reserved: bigint
   }>()
   for (const batch of rows.value) {
-    const identity = materialIdentity(batch)
-    const key = JSON.stringify([batch.stock_location, identity.factoryCode, identity.name, identity.version])
+    const identity = materialIdentity({ ...batch, is_finished: true })
+    const key = JSON.stringify([identity.factoryCode, identity.name, identity.version])
     const row = grouped.get(key) ?? { key, product: batch.product, ...identity, stock: 0n, available: 0n, reserved: 0n }
     row.available += BigInt(batch.available_quantity)
     row.reserved += BigInt(batch.reserved_quantity)

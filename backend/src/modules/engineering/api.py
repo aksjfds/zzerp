@@ -3,13 +3,15 @@
 from modules.engineering.commands import create_product
 from modules.engineering.queries import (
     get_product,
-    list_product_versions,
+    list_managed_product_versions,
+    list_selectable_product_versions,
     list_products,
 )
 
 __all__ = [
     "create_product",
     "get_product",
-    "list_product_versions",
+    "list_managed_product_versions",
+    "list_selectable_product_versions",
     "list_products",
 ]

@@ -1,24 +1,44 @@
-from database import SessionLocal
+import hashlib
+import secrets
+
 from modules.identity.persistence import User
-from modules.identity.permissions import parse_permissions
-from modules.identity.repository import find_user_by_credentials
+from modules.identity.permissions import account_department, account_permissions
+from modules.identity.repository import find_user_for_login
+
+
+def _digest(password: str, salt: bytes) -> str:
+    return hashlib.scrypt(password.encode('utf-8'), salt=salt, n=32768, r=8, p=1, maxmem=64 * 1024 * 1024).hex()
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    return f'scrypt${salt.hex()}${_digest(password, salt)}'
+
+
+def verify_password(password: str, encoded: str) -> bool:
+    try:
+        algorithm, salt, digest = encoded.split('$')
+        return algorithm == 'scrypt' and secrets.compare_digest(_digest(password, bytes.fromhex(salt)), digest)
+    except ValueError:
+        return False
 
 
 def serialize_user(user: User) -> dict:
     return {
         "id": user.id,
         "username": user.username,
-        "name": user.username,
+        "name": user.display_name,
         "is_system": user.is_system,
         "role": user.role,
         "department_code": user.department_code,
-        "permissions": parse_permissions(user.permissions),
+        "account_department": account_department(user),
+        "position": user.position,
+        "permissions": account_permissions(user),
     }
 
 
-def authenticate_user(username: str, password: str) -> dict:
-    with SessionLocal() as session:
-        user = find_user_by_credentials(session, username, password)
-        if user is None:
-            raise ValueError("用户名或密码错误")
-        return serialize_user(user)
+def authenticate_user(session, username: str, password: str) -> User:
+    user = find_user_for_login(session, username)
+    if user is not None and user.password_hash is not None and verify_password(password, user.password_hash):
+        return user
+    raise ValueError('用户名或密码错误，或账号尚未设置密码')

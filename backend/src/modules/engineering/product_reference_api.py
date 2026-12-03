@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from domain.errors import DomainViolation
 from domain.handoff_routes import department_occurrences, resolve_handoff_routes
+from domain.outsourcing import validate_outsource_processes
 from domain.process_flow import validate_process_flow
 from domain.product import ProductReference
 from domain.route_order import department_route_order
@@ -63,11 +64,17 @@ def get_product_references(
     }
 
 
-def require_product_version(session: Session, product_id: int, version: int) -> str:
-    record = session.get(ProductVersion, (product_id, version))
+def require_selectable_product_version(session: Session, product_id: int, version: int) -> str:
+    record = session.get(ProductVersion, (product_id, version), populate_existing=True)
     if record is None:
         raise DomainError('product_version_missing', '所选产品版本不存在', path='version', status_code=409)
+    ensure_selectable_version(record)
     return record.value
+
+
+def ensure_selectable_version(version: ProductVersion) -> None:
+    if version.status != 'published':
+        raise DomainError('product_version_not_selectable', '请选择已发布且未停用的版本', path='version', status_code=409)
 
 
 def resolve_plan_product(
@@ -91,18 +98,25 @@ def get_product_design_readinesses(
     products: Collection[Product],
     requested_versions: Mapping[int, int] | None = None,
 ) -> dict[int, ProductDesignReadiness]:
-    product_list = list(products)
-    if not product_list:
-        return {}
     requested_versions = requested_versions or {}
-    version_keys = {(product.id, requested_versions.get(product.id, product.version)) for product in product_list}
-    bom_ids: dict[tuple[int, int], set[int]] = {key: set() for key in version_keys}
-    for product_id, product_version, bom_id in session.execute(
-        select(ProductBom.product_id, ProductBom.product_version, ProductBom.id).where(
-            tuple_(ProductBom.product_id, ProductBom.product_version).in_(list(version_keys))
+    version_keys = {(product.id, requested_versions.get(product.id, product.version)) for product in products}
+    return {product_id: readiness for (product_id, _), readiness in get_version_design_readinesses(session, version_keys).items()}
+
+
+def get_version_design_readinesses(
+    session: Session,
+    version_keys: Collection[tuple[int, int]],
+) -> dict[tuple[int, int], ProductDesignReadiness]:
+    if not version_keys:
+        return {}
+    versions = list(version_keys)
+    versions_with_bom = {
+        (product_id, version) for product_id, version in session.execute(
+            select(ProductBom.product_id, ProductBom.product_version).where(
+                tuple_(ProductBom.product_id, ProductBom.product_version).in_(versions)
+            ).distinct()
         )
-    ):
-        bom_ids[(product_id, product_version)].add(bom_id)
+    }
     flows = {
         (product_id, product_version): flow_json
         for product_id, product_version, flow_json in session.execute(
@@ -114,32 +128,34 @@ def get_product_design_readinesses(
                 tuple_(
                     ProductProcessFlow.product_id,
                     ProductProcessFlow.product_version,
-                ).in_(list(version_keys))
+                ).in_(versions)
             )
         )
     }
-    result: dict[int, ProductDesignReadiness] = {}
-    for product in product_list:
-        key = (product.id, requested_versions.get(product.id, product.version))
-        if not bom_ids[key]:
-            result[product.id] = ProductDesignReadiness(False, "所选版本缺少 BOM")
+    result: dict[tuple[int, int], ProductDesignReadiness] = {}
+    for key in versions:
+        if key not in versions_with_bom:
+            result[key] = ProductDesignReadiness(False, "所选版本缺少 BOM")
             continue
         flow = flows.get(key)
         if not flow or not flow.get("nodes"):
-            result[product.id] = ProductDesignReadiness(False, "所选版本缺少正式流程图")
+            result[key] = ProductDesignReadiness(False, "所选版本缺少正式流程图")
             continue
         try:
-            validate_process_flow(ProcessFlowPayload.model_validate(flow))
-        except (ValidationError, DomainViolation):
-            result[product.id] = ProductDesignReadiness(False, "所选版本正式流程图不完整")
+            drawing = validate_process_flow(ProcessFlowPayload.model_validate(flow))
+            validate_outsource_processes(drawing)
+        except (ValidationError, DomainViolation) as error:
+            reason = error.message if isinstance(error, DomainViolation) and error.code == 'outsource_process_required' else '所选版本正式流程图不完整'
+            result[key] = ProductDesignReadiness(False, reason)
             continue
-        result[product.id] = ProductDesignReadiness(True, "")
+        result[key] = ProductDesignReadiness(True, "")
     return result
 
 
 __all__ = [
     "ProductDesignReadiness",
     "ProductReference",
+    "ensure_selectable_version",
     "get_product_design_readinesses",
     "get_product_reference",
     "get_product_references",
@@ -147,7 +163,7 @@ __all__ = [
     "matching_product_ids",
     "product_design_values",
     "read_product_design",
-    "require_product_version",
+    "require_selectable_product_version",
     "resolve_plan_product",
     "warehouse_catalog",
 ]
@@ -174,12 +190,14 @@ def product_design_values(version: ProductVersion) -> tuple[dict, list[dict]]:
     ]
 
 
-def read_product_design(session: Session, product_id: int, version: int) -> tuple[dict, list[dict]]:
+def read_product_design(session: Session, product_id: int, version: int, *, selectable_only: bool = False) -> tuple[dict, list[dict]]:
     design = session.scalar(select(ProductVersion).options(
         joinedload(ProductVersion.process_flow), selectinload(ProductVersion.bom_items),
-    ).where(ProductVersion.product_id == product_id, ProductVersion.version == version))
+    ).where(ProductVersion.product_id == product_id, ProductVersion.version == version).execution_options(populate_existing=True))
     if design is None:
         raise DomainError('product_version_missing', '所选产品版本不存在', path='version', status_code=409)
+    if selectable_only:
+        ensure_selectable_version(design)
     return product_design_values(design)
 
 

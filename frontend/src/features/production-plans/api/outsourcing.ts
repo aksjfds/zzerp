@@ -1,8 +1,8 @@
 import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import { service } from '@/api/request'
+import type { OutsourceProcess } from '@/shared/outsourcing/processes'
 
 export type OutsourceReturn = { id: number; quantity: string; actor_username: string; created_at: string; note: string }
-export type OutsourceProcess = 'etching' | 'plating'
 export type OutsourceDispatch = OutsourceReturn & {
   process: OutsourceProcess; vendor: string; returned_quantity: string; returns: OutsourceReturn[]
 }

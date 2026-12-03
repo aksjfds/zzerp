@@ -11,8 +11,8 @@ import OrderPlanCreateDialog from '../components/OrderPlanCreateDialog.vue'
 import ProductionPlansCard from '../components/ProductionPlansCard.vue'
 import PlanEditor from '../components/PlanEditor.vue'
 
-const tab = ref('orders')
 const auth = useAuthStore()
+const tab = ref(auth.hasPermission('order:view') ? 'orders' : 'production')
 const creating = ref<CustomerOrder>()
 const plansRefreshVersion = ref(0)
 const stockRefreshVersion = ref(0), stockCreating = ref(false), stockEditorBusy = ref(false)
@@ -81,7 +81,7 @@ onBeforeUnmount(() => linksRequest?.abort())
   <main class="plans-page">
     <PageHeader section-name="计划管理" page-title="生产计划" />
     <ElTabs v-model="tab" class="plan-tabs">
-      <ElTabPane label="客户订单" name="orders">
+      <ElTabPane v-if="auth.hasPermission('order:view')" label="客户订单" name="orders">
         <CustomerOrdersCard :focus-order="focusOrder" :refresh-version="plansRefreshVersion" @loaded="ordersLoaded">
           <template #feedback><LoadErrorAlert :message="linksError" :loading="linksLoading" @retry="loadLinks" /></template>
           <template #product-plans="{ order, product }">
@@ -100,7 +100,7 @@ onBeforeUnmount(() => linksRequest?.abort())
       <ElTabPane label="生产计划" name="production" lazy><ProductionPlansCard :refresh-version="plansRefreshVersion" :focus="focusPlan" @show-order="showOrder" @changed="plansRefreshVersion++" /></ElTabPane>
       <ElTabPane label="备料计划" name="stock" lazy>
         <ProductionPlansCard kind="stock" :refresh-version="stockRefreshVersion" @changed="stockRefreshVersion++">
-          <template #actions><ElButton v-if="auth.hasPermission(PLAN_PERMISSIONS.add)" type="primary" @click="stockCreating = true">创建计划</ElButton></template>
+          <template #actions><ElButton v-if="auth.hasPermission(PLAN_PERMISSIONS.preparationAdd)" type="primary" @click="stockCreating = true">创建计划</ElButton></template>
         </ProductionPlansCard>
       </ElTabPane>
     </ElTabs>

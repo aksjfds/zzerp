@@ -1,6 +1,7 @@
 """Independent departmental receipts/issues and immutable movement history."""
 
 from database import SessionLocal
+from domain import permissions as p
 from domain.time import BUSINESS_TIMEZONE
 from domain.warehouse import finished_source_units, handoff_quantity, material_stock_key
 from query_filters import time_ordering
@@ -351,7 +352,7 @@ def validate_issue_request(session, order, payload, context, key, department, as
     return warehouse_issue_source(session, order, payload, context, department) if payload.quality_status == 'good' else None
 
 
-def record_movement(order_id: int, payload: DepartmentMovementCreate, *, department_scope: str | None, actor_user_id: int):
+def record_movement(order_id: int, payload: DepartmentMovementCreate, *, department_scope: str | None, actor_user_id: int, permissions):
     if payload.direction == 'issue':
         raise DomainError('issue_confirmation_required', '出料请先创建交接票，再在物料交接中确认', status_code=409)
     if department_scope is None:
@@ -359,10 +360,11 @@ def record_movement(order_id: int, payload: DepartmentMovementCreate, *, departm
     payload = MovementCommand.model_validate(payload.model_dump())
     validate_movement_shape(payload)
     with SessionLocal.begin() as session:
-        return record_movement_in_session(session, order_id, payload, department_scope=department_scope, actor_user_id=actor_user_id)
+        return record_movement_in_session(session, order_id, payload, department_scope=department_scope, actor_user_id=actor_user_id,
+                                          permissions=permissions)
 
 
-def record_movement_in_session(session, order_id, payload, *, department_scope, actor_user_id):
+def record_movement_in_session(session, order_id, payload, *, department_scope, actor_user_id, permissions):
     payload = MovementCommand.model_validate(payload.model_dump())
     validate_movement_shape(payload)
     load_order = load_material_order if payload.direction == 'issue' else load_scoped_order
@@ -371,6 +373,8 @@ def record_movement_in_session(session, order_id, payload, *, department_scope, 
     order = load_order(session, order_id, department_scope)
     context, key = order_context(session, order)
     logical_department = context['departments'][order.department_node_id]
+    if payload.direction == 'receipt':
+        p.require_grant(permissions, p.WAREHOUSE_FINISHED_RECEIVE if logical_department == 'finished' else p.HANDOFF_RECEIVE)
     if logical_department in {'purchase', 'finished'} and department_scope != 'warehouse':
         raise DomainError('purchase_operator_denied', '外购及成品入库由仓库负责操作', status_code=403)
     if payload.direction == 'issue' and logical_department == 'finished':

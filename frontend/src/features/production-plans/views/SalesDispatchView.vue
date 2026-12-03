@@ -17,7 +17,7 @@ function saved() { shipping.value = undefined; refreshVersion.value++ }
     <PageHeader section-name="业务部" page-title="销售出库" />
     <ElTabs v-model="tab" class="sales-tabs">
       <ElTabPane label="库存" name="stocks"><FinishedStocksCard :refresh-version="refreshVersion" /></ElTabPane>
-      <ElTabPane label="客户订单" name="orders" lazy>
+      <ElTabPane v-if="auth.hasPermission('order:view')" label="客户订单" name="orders" lazy>
         <CustomerOrdersCard :refresh-version="refreshVersion">
           <template v-if="auth.hasPermission('sales:add')" #order-actions="{ order }">
             <ElButton link type="primary" @click="shipping = order">销售出库</ElButton>

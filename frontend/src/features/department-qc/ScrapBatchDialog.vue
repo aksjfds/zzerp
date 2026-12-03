@@ -4,6 +4,9 @@ import { materialIdentity, materialIdentityColumns } from '@/shared/format/mater
 import { computed, ref } from 'vue'
 import { getApiErrorDetail } from '@/api/request'
 import { issueScrapBatch, type QcMaterial, type ScrapBatch } from './api'
+import type { DialogInstance } from 'element-plus'
+
+const modalDialog = ref<DialogInstance>()
 
 const props = defineProps<{ materials: QcMaterial[] }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
@@ -44,8 +47,8 @@ function scrapIdentity(row: QcMaterial) { return row.order }
 </script>
 
 <template>
-  <ElDialog :model-value="true" title="统一报废出料 · 报废仓" width="min(820px, 94vw)" align-center
-    :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" @close="emit('close')">
+  <ElDialog ref="modalDialog" :model-value="true" title="统一报废出料 · 报废仓" width="min(820px, 94vw)" align-center
+    :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @closed="emit('close')">
     <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <ResizableTable width-key="qc.scrap-batch" :data="materials" max-height="420">
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
@@ -65,7 +68,7 @@ function scrapIdentity(row: QcMaterial) { return row.order }
       <ElFormItem label="备注"><ElInput v-model="note" type="textarea" :rows="2" maxlength="1000" /></ElFormItem>
     </ElForm>
     <template #footer>
-      <ElButton :disabled="saving" @click="emit('close')">取消</ElButton>
+      <ElButton :disabled="saving" @click="modalDialog?.handleClose()">取消</ElButton>
       <ElButton type="primary" :loading="saving" :disabled="!ready" @click="save">创建报废交接票</ElButton>
     </template>
   </ElDialog>

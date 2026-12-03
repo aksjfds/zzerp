@@ -3,10 +3,10 @@
 from datetime import date
 from decimal import Decimal
 
-from database import SessionLocal
 from domain.time import business_now
 from sqlalchemy import func, select, tuple_
 
+from database import SessionLocal
 from modules.customer_orders.order_api import (
     order_dates_projection,
     order_source_records,
@@ -14,7 +14,7 @@ from modules.customer_orders.order_api import (
 from modules.engineering.model_api import Product
 from modules.errors import DomainError
 from modules.organization.read_api import department_names
-from modules.planning.completion import completed_quantities
+from modules.planning.completion import completed_quantities, plan_completion
 from modules.planning.material_search import matching_material_orders
 from modules.planning.persistence import (
     DepartmentWorkOrder,
@@ -24,7 +24,8 @@ from modules.planning.persistence import (
 from modules.planning.plan_design import (
     item_key,
     order_department_filter,
-    plan_department_orders,
+    plan_items,
+    plan_material_context,
 )
 from modules.planning.report_workbook import ReportColumn, ReportSheet, build_workbook
 from modules.planning.work_orders import serialize_work_orders
@@ -73,7 +74,7 @@ def report_plan_query(plan_no, delivery_from, delivery_to, department_code, *, p
     return statement.order_by(func.coalesce(SOURCE_DATES.c.delivery_date, date.max), ProductionPlan.id)
 
 
-def report_batches(session, statement, department_code, product=""):
+def report_batches(session, statement, department_code, product="", *, include_orders=True):
     after = None
     while True:
         query = statement
@@ -88,13 +89,20 @@ def report_batches(session, statement, department_code, product=""):
             ProductionPlanItem.production_plan_id.in_(ids)).order_by(ProductionPlanItem.production_plan_id, ProductionPlanItem.product_id)))
         if ids - {item.production_plan_id for item in items}:
             raise DomainError('report_plan_missing_items', '计划缺少产品明细，无法导出完整报表', status_code=409)
+        after = (sources.get(plans[-1].customer_order_id, {}).get('delivery_date') or date.max, plans[-1].id)
+        if not include_orders:
+            yield plans, items, [], sources
+            continue
         orders_query = select(DepartmentWorkOrder, ProductionPlan).join(
             ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(ProductionPlan.id.in_(ids))
         if department_code:
             orders_query = orders_query.where(order_department_filter(department_code))
         rows = session.execute(orders_query).all()
-        orders = serialize_work_orders(session, rows, include_components=False, include_assignments=False)
-        ranks = plan_department_orders(session, {item_key(order) for order, _ in rows})
+        ordered_items = plan_items(session, {item_key(order) for order, _ in rows}, with_design=True)
+        contexts = {key: plan_material_context(item) for key, item in ordered_items.items()}
+        orders = serialize_work_orders(session, rows, include_components=False, include_assignments=False,
+            items=ordered_items, contexts=contexts)
+        ranks = {key: context['ranks'] for key, context in contexts.items()}
         by_id = {plan.id: plan for plan in plans}
         orders.sort(key=lambda order: (sources.get(by_id[order['production_plan_id']].customer_order_id, {}).get('delivery_date') or date.max,
             order['production_plan_id'], order['product_id'],
@@ -108,7 +116,6 @@ def report_batches(session, statement, department_code, product=""):
             items = [item for item in items if (item.production_plan_id, item.product_id) in matched
                      or term in (item.factory_code + ' ' + item.product_name).casefold()]
         yield plans, items, orders, sources
-        after = (sources.get(plans[-1].customer_order_id, {}).get('delivery_date') or date.max, plans[-1].id)
 
 
 def attainment(quantity, target):
@@ -120,8 +127,9 @@ def quantity_value(value):
 
 
 def summary_rows(session, statement, product=""):
-    for plans, items, orders, sources in report_batches(session, statement, None, product):
-        completed = completed_quantities(session, orders)
+    filtered = bool(product.strip())
+    for plans, items, orders, sources in report_batches(session, statement, None, product, include_orders=filtered):
+        completed = completed_quantities(session, orders) if filtered else plan_completion(session, {plan.id for plan in plans})[0]
         customers = customer_names_by_ids(session, {plan.customer_id for plan in plans})
         by_plan = {plan.id: plan for plan in plans}
         items.sort(key=lambda item: (sources.get(by_plan[item.production_plan_id].customer_order_id, {}).get('delivery_date') or date.max, item.production_plan_id, item.product_id))

@@ -7,9 +7,10 @@ from modules.engineering.commands import (
     update_product_info,
     update_product_process_flow,
 )
-from modules.engineering.versions import create_product_version
+from modules.engineering.versions import change_product_version_state, create_product_version
 
 __all__ = [
+    "change_product_version_state",
     "create_product_version",
     "replace_product_bom",
     "save_product_process_flow_draft",

@@ -6,7 +6,7 @@ export const erpMotion = {
     enter: 180,
     exit: 200,
     dialogEnter: 200,
-    dialogExit: 160,
+    dialogExit: 180,
   },
   easing: {
     enter: 'ease-out',

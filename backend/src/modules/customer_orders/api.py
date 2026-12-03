@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from modules.customer_orders.persistence import CustomerOrder, CustomerOrderItem
 from modules.engineering.product_reference_api import (
     get_product_references,
-    require_product_version,
+    require_selectable_product_version,
     resolve_plan_product,
 )
 from modules.errors import DomainError
@@ -76,7 +76,7 @@ def create_order(payload):
             session.flush()
             for item in sorted(payload.items, key=lambda item: item.product_id):
                 product = resolve_plan_product(session, item.product_id, payload.customer_id)
-                version_value = require_product_version(session, item.product_id, item.version)
+                version_value = require_selectable_product_version(session, item.product_id, item.version)
                 session.add(CustomerOrderItem(order_id=order.id, customer_id=payload.customer_id,
                     **item.model_dump(), version_value=version_value, product_name=product.product_name, factory_code=product.factory_code))
             session.flush()

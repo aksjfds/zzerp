@@ -1,5 +1,5 @@
 import type { RouteRecordRaw } from 'vue-router'
-import { DEPARTMENT_WORK_ORDER_VIEW, PLAN_PERMISSIONS } from '@/permission/constants'
+import { DEPARTMENT_REPORT_PERMISSIONS, DEPARTMENT_WORKSPACE_PERMISSIONS } from '@/permission/constants'
 
 const views = {
   stamp: () => import('@/features/department-stamp').then(module => module.DepartmentView),
@@ -17,7 +17,7 @@ const workOrderRoutes: RouteRecordRaw[] = Object.entries(views).map(([code, comp
   path: `/departments/${code}/work-orders`,
   name: `department-${code}`,
   component,
-  meta: { departmentCode: code, requiresAuth: true, permissions: [PLAN_PERMISSIONS.view, DEPARTMENT_WORK_ORDER_VIEW] },
+  meta: { departmentCode: code, requiresAuth: true, permissions: DEPARTMENT_WORKSPACE_PERMISSIONS },
 }))
 
 
@@ -28,6 +28,6 @@ export const departmentRoutes: RouteRecordRaw[] = [
     name: `department-${code}-reports`,
     component: () => import('@/features/production-plans').then(module => module.DepartmentReportsView),
     props: { departmentCode: code },
-    meta: { departmentCode: code, requiresAuth: true, permissions: [PLAN_PERMISSIONS.view, DEPARTMENT_WORK_ORDER_VIEW] },
+    meta: { departmentCode: code, requiresAuth: true, permissions: DEPARTMENT_REPORT_PERMISSIONS },
   })),
 ]

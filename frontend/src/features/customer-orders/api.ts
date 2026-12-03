@@ -11,8 +11,8 @@ export async function getOrder(id: number) { return (await service.get<{ data: C
 export async function createOrder(input: OrderInput) { return (await service.post('/customer-orders', input)).data }
 
 export type ProductChoice = { id: number; factory_code: string; product_name: string }
-export async function queryOrderProducts(customerId: number, keyword: string) {
-  return (await service.get<{ data: ProductChoice[] }>('/products', { params: { customer_id: customerId, keyword, page_size: 200 } })).data.data
+export async function queryOrderProducts(customerId: number, keyword: string, signal?: AbortSignal) {
+  return (await service.get<{ data: ProductChoice[] }>('/products', { params: { customer_id: customerId, keyword, page_size: 200 }, signal })).data.data
 }
 
 export async function closeOrder(order: CustomerOrder) {

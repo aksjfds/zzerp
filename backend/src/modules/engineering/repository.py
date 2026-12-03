@@ -25,16 +25,19 @@ class EngineeringProductRepository:
         offset: int = 0,
         limit: int = 50,
         keyword: str | None = None,
-        customer_id: int | None = None, table_filters=None,
-    ) -> list[tuple[Product, int, str]]:
+        customer_id: int | None = None, table_filters=None, *, include_versions: bool = False,
+    ) -> list[tuple[Product, int, ProductVersion]]:
         condition = self._search_condition(keyword)
+        version_condition = ProductVersion.product_id == Product.id
+        if not include_versions:
+            version_condition &= ProductVersion.version == Product.version
         statement = (
-            select(Product, func.count(ProductBom.id), ProductVersion.value)
-            .join(ProductVersion, (ProductVersion.product_id == Product.id) & (ProductVersion.version == Product.version))
+            select(Product, func.count(ProductBom.id), ProductVersion)
+            .join(ProductVersion, version_condition)
             .outerjoin(
                 ProductBom,
                 (ProductBom.product_id == Product.id)
-                & (ProductBom.product_version == Product.version),
+                & (ProductBom.product_version == ProductVersion.version),
             )
             .where(
                 condition,
@@ -42,23 +45,23 @@ class EngineeringProductRepository:
                 if customer_id is not None
                 else True,
             )
-            .group_by(Product.id, ProductVersion.value)
-            .order_by(*time_ordering(table_filters, {'updated_at': Product.updated_at}, (Product.updated_at.desc(), Product.id.desc())))
+            .group_by(Product.id, ProductVersion.product_id, ProductVersion.version)
+            .order_by(*time_ordering(table_filters, {'updated_at': Product.updated_at}, (
+                Product.updated_at.desc(), Product.id.desc(), ProductVersion.version.desc(),
+            )))
             .offset(offset)
             .limit(limit)
         )
-        return [(product, count, value) for product, count, value in self.session.execute(statement).all()]
+        return [(product, count, version) for product, count, version in self.session.execute(statement).all()]
 
-    def count(self, keyword: str | None = None, customer_id: int | None = None) -> int:
-        return self.session.scalar(
-            select(func.count(Product.id))
-            .where(
-                self._search_condition(keyword),
-                Product.customer_id == customer_id
-                if customer_id is not None
-                else True,
-            )
-        ) or 0
+    def count(self, keyword: str | None = None, customer_id: int | None = None, *, include_versions: bool = False) -> int:
+        statement = select(func.count(Product.id)).where(
+            self._search_condition(keyword),
+            Product.customer_id == customer_id if customer_id is not None else True,
+        )
+        if include_versions:
+            statement = statement.join(ProductVersion, ProductVersion.product_id == Product.id)
+        return self.session.scalar(statement) or 0
 
     def _search_condition(self, keyword: str | None):
         value = (keyword or "").strip()

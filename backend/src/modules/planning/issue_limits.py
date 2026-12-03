@@ -1,7 +1,7 @@
 """Exact unit/kit capacity from immutable movement quantities."""
 
 from domain.warehouse import material_stock_key
-from sqlalchemy import func
+from sqlalchemy import Numeric, cast, func, select
 
 from modules.errors import DomainError
 from modules.organization.read_api import allows_unreceived_issue, requires_inspection
@@ -43,7 +43,11 @@ def available_issue_quantity(session, order, context, department_code, *, exclud
         quantities = available_components(session, order, context, exclude_request_id=exclude_request_id)
         return min(quantities.get(part, 0) // units for part, units in context['requirements'][order.material_node_id].items())
     if allows_unreceived_issue(department_code):
-        return None
+        movement = DepartmentWorkOrderMovement
+        issued = session.scalar(select_current(func.coalesce(func.sum(movement.quantity), 0)).where(
+            movement.work_order_id == order.id, movement.direction == 'issue'))
+        pending = pending_issue_quantity(session, order.id, exclude_request_id=exclude_request_id)
+        return max(order.plan_quantity - int(issued) - pending, 0)
     if department_code == 'purchase':
         key = material_stock_key(context, order.material_node_id)
         return pool_quantities(session, order.product_id, {key}).get(key, 0)
@@ -99,7 +103,13 @@ def available_components(session, order, context, *, exclude_request_id=None):
             outputs[output] = int(quantity)
         else:
             issued += int(quantity)
-    for document in pending_movements(session, {order.id}, exclude_request_id=exclude_request_id):
+    pending = pending_movements(session, {order.id}, exclude_request_id=exclude_request_id)
+    return components_after_pending(context, order, receipts, issued, outputs, pending)
+
+
+def components_after_pending(context, order, receipts, issued, outputs, pending):
+    outputs = outputs.copy()
+    for document in pending:
         command = document.payload['command']
         output = command.get('output_material_node_id')
         quantity = command['quantity']
@@ -127,22 +137,22 @@ def qc_issue_quantity(session, order_id, quality_status, *, exclude_request_id=N
 
 def plan_output_remaining(session, order, department, *, exclude_request_id=None):
     movement = DepartmentWorkOrderMovement
-    statement = select_current(func.coalesce(func.sum(movement.quantity), 0)).where(movement.work_order_id == order.id,
-        movement.direction == 'issue', movement.quality_status == 'good', movement.output_material_node_id.is_(None))
-    statement = statement.where(movement.freeze_to_warehouse.is_(False))
-    issued = int(session.scalar(statement) or 0)
+    document = DepartmentHandoffTicket
+    command = document.payload['command']
+    issued = select(func.coalesce(func.sum(movement.quantity), 0)).where(
+        movement.work_order_id == order.id, movement.revoked_at.is_(None), movement.direction == 'issue',
+        movement.quality_status == 'good', movement.output_material_node_id.is_(None),
+        movement.freeze_to_warehouse.is_(False)).scalar_subquery()
     if department == 'purchase':
-        issued += int(session.scalar(select_current(func.coalesce(func.sum(WarehousePick.quantity), 0)).where(
-            WarehousePick.route_warehouse_order_id == order.id)) or 0)
-    pending = select_current(DepartmentHandoffTicket).where(DepartmentHandoffTicket.work_order_id == order.id,
-        DepartmentHandoffTicket.kind.in_(('movement', 'warehouse') if department == 'purchase' else ('movement',)), DepartmentHandoffTicket.status == 'pending')
+        issued += select(func.coalesce(func.sum(WarehousePick.quantity), 0)).where(
+            WarehousePick.route_warehouse_order_id == order.id, WarehousePick.revoked_at.is_(None)).scalar_subquery()
+    pending = select(func.coalesce(func.sum(cast(document.quantity, Numeric) * document.source_units_per_item), 0)).where(
+        document.work_order_id == order.id, document.status == 'pending',
+        document.kind.in_(('movement', 'warehouse') if department == 'purchase' else ('movement',)),
+        func.coalesce(command['quality_status'].as_string(), 'good') != 'scrap',
+        func.coalesce(command['output_material_node_id'].as_string(), '') == '',
+        func.coalesce(command['freeze_to_warehouse'].as_boolean(), False).is_(False))
     if exclude_request_id is not None:
-        pending = pending.where(DepartmentHandoffTicket.request_id != exclude_request_id)
-    for document in session.scalars(pending):
-        command = document.payload['command']
-        if command.get('quality_status', 'good') == 'scrap' or command.get('output_material_node_id'):
-            continue
-        if command.get('freeze_to_warehouse'):
-            continue
-        issued += document.quantity * document.source_units_per_item
-    return max(order.plan_quantity - issued, 0)
+        pending = pending.where(document.request_id != exclude_request_id)
+    used = int(session.scalar(select(issued + pending.scalar_subquery())) or 0)
+    return max(order.plan_quantity - used, 0)

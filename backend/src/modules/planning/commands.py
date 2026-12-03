@@ -127,7 +127,6 @@ TRANSITIONS = {
     "confirm": ("draft", "confirmed"),
     "unconfirm": ("confirmed", "draft"),
     "complete": ("confirmed", "completed"),
-    "reopen": ("completed", "confirmed"),
 }
 
 
@@ -169,9 +168,6 @@ def change_plan_status(
         elif action == "complete":
             plan.completed_at = now
             plan.completed_by = actor_username
-        elif action == "reopen":
-            plan.completed_at = None
-            plan.completed_by = None
         plan.status = target
         plan.revision += 1
         plan.updated_at = now

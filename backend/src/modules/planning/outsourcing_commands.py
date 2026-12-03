@@ -1,10 +1,11 @@
 """External processing of received material, serialized by its parent plan."""
 
-from database import SessionLocal
+from domain import permissions as p
 from domain.outsourcing import OUTSOURCE_PROCESS_BY_NODE_LABEL
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from database import SessionLocal
 from modules.errors import DomainError
 from modules.planning.current_records import require_effective, select_current
 from modules.planning.handoffs import order_context
@@ -72,7 +73,9 @@ def dispatch_outsource(payload, *, department_scope, actor_user_id):
             context, _ = order_context(session, order)
             label = context['department_labels'][order.department_node_id]
             required_process = OUTSOURCE_PROCESS_BY_NODE_LABEL.get(label)
-            if required_process is not None and payload.process != required_process:
+            if required_process is None:
+                raise DomainError('outsource_process_required', '此工单的流程节点未设置外发工序，请联系工程部', path='process', status_code=409)
+            if payload.process != required_process:
                 raise DomainError('outsource_process_mismatch', f'{label}工序只能开对应工艺的外发单', path='process', status_code=409)
             dispatched = session.scalar(select_current(func.coalesce(func.sum(OutsourceDispatch.quantity), 0)).where(
                 OutsourceDispatch.receipt_id == receipt.id))
@@ -86,7 +89,7 @@ def dispatch_outsource(payload, *, department_scope, actor_user_id):
         raise DomainError('outsource_dispatch_conflict', '外发数量或提交标识冲突，请刷新后重试', status_code=409) from exc
 
 
-def return_outsource(dispatch_id, payload, *, department_scope, actor_user_id):
+def return_outsource(dispatch_id, payload, *, department_scope, actor_user_id, permissions):
     require_outsource_operator(department_scope)
     values = payload.model_dump() | {'dispatch_id': dispatch_id, 'actor_user_id': actor_user_id}
     try:
@@ -100,6 +103,7 @@ def return_outsource(dispatch_id, payload, *, department_scope, actor_user_id):
                 OutsourceDispatch.id == dispatch_id).with_for_update())
             if dispatch is None:
                 raise DomainError('outsource_dispatch_revoked', '外发已撤回，请刷新', status_code=409)
+            p.require_grant(permissions, p.OUTSOURCE_REPAIR_RECEIVE if dispatch.rework_receipt_id else p.OUTSOURCE_RETURN)
             previous = session.scalar(select(OutsourceReturn).where(OutsourceReturn.request_id == payload.request_id))
             if previous is not None:
                 require_effective(previous)

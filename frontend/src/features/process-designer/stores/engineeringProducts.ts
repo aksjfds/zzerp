@@ -1,8 +1,9 @@
-import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { getApiErrorDetail } from '@/api/request'
+import { productVersionKey } from '../domain/types'
 import {
+  changeProductVersionState,
   createProduct as createProductApi,
   createProductVersion as createProductVersionApi,
   queryProduct,
@@ -21,11 +22,11 @@ import type {
   ProductFields,
   ProductForm,
   ProductSummary,
+  ProductVersionAction,
 } from '../domain/types'
 
 export const useEngineeringProductsStore = defineStore('engineeringProducts', () => {
   const products = ref<ProductSummary[]>([])
-  const productTotal = ref(0)
   const activeProduct = ref<EngineeringProduct | null>(null)
   const productsLoading = ref(false)
   const productLoading = ref(false)
@@ -35,15 +36,22 @@ export const useEngineeringProductsStore = defineStore('engineeringProducts', ()
   let productRequest = 0
   const saving = ref(false)
 
-  async function loadProducts(page = 1, pageSize = 50, tableQuery: TableQuery = {}) {
+  async function loadProducts() {
     const request = ++productsRequest
     productsLoading.value = true
     productsError.value = ''
     try {
-      const result = await queryProducts(page, pageSize, undefined, tableQuery)
+      const batchSize = 200
+      const first = await queryProducts(1, batchSize)
       if (request !== productsRequest) return
-      products.value = result.items
-      productTotal.value = result.total
+      const items = new Map(first.items.map(item => [productVersionKey(item), item]))
+      const pageCount = Math.ceil(first.total / batchSize)
+      for (let page = 2; page <= pageCount; page += 1) {
+        const batch = await queryProducts(page, batchSize)
+        if (request !== productsRequest) return
+        for (const item of batch.items) items.set(productVersionKey(item), item)
+      }
+      products.value = [...items.values()]
     } catch (error) {
       if (request !== productsRequest) return
       productsError.value = getApiErrorDetail(error)?.message || '产品列表加载失败'
@@ -149,15 +157,25 @@ export const useEngineeringProductsStore = defineStore('engineeringProducts', ()
     productId: number,
     expectedRevision: number,
     versionValue: string,
-    version?: number,
+    sourceVersion: number,
+    changeNote: string,
   ) {
     return withSaving(async () => {
       const product = await createProductVersionApi(
         productId,
         expectedRevision,
         versionValue,
-        version,
+        sourceVersion,
+        changeNote,
       )
+      commitActive(product)
+      return product
+    })
+  }
+
+  async function changeVersionState(productId: number, version: number, revision: number, action: ProductVersionAction) {
+    return withSaving(async () => {
+      const product = await changeProductVersionState(productId, version, revision, action)
       commitActive(product)
       return product
     })
@@ -165,23 +183,28 @@ export const useEngineeringProductsStore = defineStore('engineeringProducts', ()
 
   function commitActive(product: EngineeringProduct) {
     activeProduct.value = product
-    const summary: ProductSummary = {
-      id: product.id,
-      version: product.version,
-      version_value: product.version_value,
+    const shared = {
       revision: product.revision,
       customer_id: product.customer_id,
       customer_name: product.customer_name,
       product_name: product.product_name,
       factory_code: product.factory_code,
       customer_code: product.customer_code,
+      updated_at: product.updated_at,
+    }
+    const summary: ProductSummary = {
+      ...shared,
+      id: product.id,
+      version: product.version,
+      version_value: product.version_value,
+      version_status: product.version_status,
       bom_count: product.bom_items.length,
       design_ready: product.design_ready,
       design_ready_reason: product.design_ready_reason,
       created_at: product.created_at,
-      updated_at: product.updated_at,
     }
-    products.value = [summary, ...products.value.filter(item => item.id !== product.id)]
+    const otherVersions = products.value.filter(item => productVersionKey(item) !== productVersionKey(summary))
+    products.value = [summary, ...otherVersions.map(item => item.id === product.id ? { ...item, ...shared } : item)]
   }
 
   async function withSaving<T>(action: () => Promise<T>) {
@@ -195,6 +218,7 @@ export const useEngineeringProductsStore = defineStore('engineeringProducts', ()
 
   return {
     activeProduct,
+    changeVersionState,
     createProduct,
     createVersion,
     loadProduct,
@@ -202,7 +226,6 @@ export const useEngineeringProductsStore = defineStore('engineeringProducts', ()
     loading,
     productsError,
     products,
-    productTotal,
     saveAssemblyBom,
     saveProcessFlow,
     saveProcessFlowDraft,

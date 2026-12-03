@@ -1,10 +1,11 @@
 """Department work orders are derived assignments, without execution state."""
 
-from database import SessionLocal
 from query_filters import search_term, time_ordering
 from sqlalchemy import delete, func, select
 
+from database import SessionLocal
 from modules.customer_orders.order_api import order_source_records
+from modules.engineering.product_reference_api import ensure_selectable_version
 from modules.errors import DomainError
 from modules.organization.read_api import (
     allows_manual_issue,
@@ -53,6 +54,8 @@ def rebuild_work_orders(session, plan: ProductionPlan) -> None:
     if not items:
         raise DomainError("plan_products_required", "生产计划至少需要一个产品")
     for item in items:
+        if plan.kind == 'stock':
+            ensure_selectable_version(item.design_version)
         create_plan_routes(session, item)
     session.flush()
     routes_by_product = {}
@@ -175,18 +178,21 @@ def route_neighbor_names(context):
     } for key, targets in successors.items()}
 
 
-def serialize_work_orders(session, rows, *, include_components=True, include_assignments=True, departments=None):
+def serialize_work_orders(session, rows, *, include_components=True, include_assignments=True, departments=None,
+                          items=None, contexts=None):
     if not rows:
         return []
     routes = route_references(session, route_keys={route_key(order) for order, plan in rows})
-    items = plan_items(session, {item_key(order) for order, plan in rows}, with_design=True)
+    if items is None:
+        items = plan_items(session, {item_key(order) for order, plan in rows}, with_design=contexts is None)
     customers = customer_names_by_ids(session, {plan.customer_id for order, plan in rows})
     if departments is None:
         departments = department_names(session)
     if any(route_key(order) not in routes for order, plan in rows):
         raise DomainError("department_work_order_route_missing", "部门工单关联的计划执行路线不存在，请检查计划资料", status_code=409)
     orders = [order for order, plan in rows]
-    contexts = {key: plan_material_context(item) for key, item in items.items()}
+    if contexts is None:
+        contexts = {key: plan_material_context(item) for key, item in items.items()}
     neighbors = {key: route_neighbor_names(context) for key, context in contexts.items()}
     components = assembly_components(session, orders, routes, contexts) if include_components else {}
     totals = movement_totals(session, orders, contexts)

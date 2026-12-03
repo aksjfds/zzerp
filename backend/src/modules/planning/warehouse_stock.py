@@ -57,16 +57,20 @@ def create_scrap_lot(session, order, movement, context):
 def has_stock_commitments(session, lot_ids):
     if not lot_ids:
         return False
+    return session.scalar(stock_commitment_lots(lot_ids).limit(1)) is not None
+
+
+def stock_commitment_lots(lot_ids):
     ticket = DepartmentHandoffTicket
     allocation = HandoffStockAllocation
-    return session.scalar(select_current(ticket.id).join(allocation, allocation.handoff_id == ticket.id)
+    return (select_current(allocation.lot_id).select_from(allocation).join(ticket, ticket.id == allocation.handoff_id)
         .where(allocation.lot_id.in_(lot_ids), (ticket.status == 'pending') | (
-            (ticket.kind == 'sales') & (ticket.status == 'received'))).limit(1)) is not None
+            (ticket.kind == 'sales') & (ticket.status == 'received'))))
 
 
 
-def lot_balances(*, exclude_request_id=None):
-    allocated = select_current(WarehouseAllocation.lot_id, func.sum(WarehouseAllocation.quantity).label('quantity')).group_by(WarehouseAllocation.lot_id).subquery()
+def lot_balances(*, exclude_request_id=None, lot_ids=None):
+    allocated_query = select_current(WarehouseAllocation.lot_id, func.sum(WarehouseAllocation.quantity).label('quantity'))
     ticket = DepartmentHandoffTicket
     allocation = HandoffStockAllocation
     usage_query = select_current(allocation.lot_id,
@@ -76,14 +80,21 @@ def lot_balances(*, exclude_request_id=None):
             (ticket.status == 'pending') | ((ticket.kind == 'sales') & (ticket.status == 'received')))
     if exclude_request_id is not None:
         usage_query = usage_query.where(ticket.request_id != exclude_request_id)
+    if lot_ids is not None:
+        allocated_query = allocated_query.where(WarehouseAllocation.lot_id.in_(lot_ids))
+        usage_query = usage_query.where(allocation.lot_id.in_(lot_ids))
+    allocated = allocated_query.group_by(WarehouseAllocation.lot_id).subquery()
     usage = usage_query.group_by(allocation.lot_id).subquery()
     reserved = func.coalesce(usage.c.reserved, 0)
-    return select_current(WarehouseLot.id.label('lot_id'), WarehouseLot.warehouse_order_id.label('order_id'), WarehouseLot.frozen_issue_id,
+    statement = select_current(WarehouseLot.id.label('lot_id'), WarehouseLot.warehouse_order_id.label('order_id'), WarehouseLot.frozen_issue_id,
         WarehouseLot.product_id, WarehouseLot.material_key, WarehouseLot.stock_location, WarehouseLot.version,
         WarehouseLot.version_value, WarehouseLot.created_at.label('arrived_at'), reserved.label('reserved_quantity'),
         (WarehouseLot.quantity - func.coalesce(allocated.c.quantity, 0) - func.coalesce(usage.c.sold, 0) - reserved).label('available')
         ).select_from(WarehouseLot).outerjoin(allocated, allocated.c.lot_id == WarehouseLot.id).outerjoin(
-            usage, usage.c.lot_id == WarehouseLot.id).subquery()
+            usage, usage.c.lot_id == WarehouseLot.id)
+    if lot_ids is not None:
+        statement = statement.where(WarehouseLot.id.in_(lot_ids))
+    return statement.subquery()
 
 
 

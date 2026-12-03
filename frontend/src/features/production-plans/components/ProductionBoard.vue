@@ -3,16 +3,18 @@ import { localFilter } from '@/shared/table/localFilter'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import SearchFilters from '@/shared/layout/SearchFilters.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useAuthStore } from '@/stores/auth'
 import { useRoute, useRouter } from 'vue-router'
 import { queryProductionDepartments, type ProductionDepartment } from '@/features/production-departments'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
-import { queryProductionProgress, type ProgressPlan, type WorkOrderSchedule } from '../api/plans'
+import { queryProductionProgress, type ProgressPlan } from '../api/plans'
 import ProductProgressTree from './ProductProgressTree.vue'
 import ProductionReportDialog from './ProductionReportDialog.vue'
 
 const departments = ref<ProductionDepartment[]>([])
 const route = useRoute()
+const auth = useAuthStore()
 const router = useRouter()
 function queryId(value: unknown) {
   if (typeof value !== 'string' || !/^\d+$/.test(value)) return undefined
@@ -43,21 +45,11 @@ function toggleProduct(planId: number, productId: number) {
   expandedProducts.value = next
 }
 const pageSize = 20
-function applySchedule(updates: WorkOrderSchedule[]) {
-  const byId = new Map(updates.map(item => [item.id, item]))
-  const visibleOrders = plans.value.flatMap(plan => plan.products.flatMap(item => item.materials.flatMap(material => material.work_orders)))
-  for (const order of visibleOrders) {
-    const update = byId.get(order.id)
-    if (update) Object.assign(order, update)
-  }
-}
 let active = true, revision = 0, departmentRevision = 0
 async function load() {
   const current = ++revision; loading.value = true; error.value = ''
-  const filters = { page: page.value, search: undefined }
   try {
-    const result = await queryProductionProgress(focusPlanId.value
-      ? { page: page.value, plan_id: focusPlanId.value } : filters)
+    const result = await queryProductionProgress({ page: page.value, plan_id: focusPlanId.value, summary: true })
     if (!active || current !== revision) return
     plans.value = result.data; total.value = result.total
     const visible = new Set(result.data.flatMap(plan => plan.products.map(item => productKey(plan.production_plan_id, item.product_id))))
@@ -113,7 +105,14 @@ async function initialize() {
 }
 onMounted(initialize)
 onBeforeUnmount(() => { active = false; revision += 1; departmentRevision += 1; productTrees.clear() })
-const localPlans = computed(() => localFilter(plans.value, planNo.value, ['plan_no', 'factory_code', 'product_name', 'part_no', 'part_name']))
+const searchablePlans = computed(() => plans.value.map(plan => ({
+  original: plan, plan_no: plan.plan_no,
+  products: plan.products.map(product => ({
+    factory_code: product.factory_code, product_name: product.product_name, materials: product.search_materials,
+  })),
+})))
+const localPlans = computed(() => localFilter(searchablePlans.value, planNo.value,
+  ['plan_no', 'factory_code', 'product_name', 'part_no', 'part_name']).map(plan => plan.original))
 </script>
 <template>
   <SearchFilters class="progress-filters" aria-label="生产计划搜索">
@@ -122,7 +121,7 @@ const localPlans = computed(() => localFilter(plans.value, planNo.value, ['plan_
     </ElFormItem>
     <div class="search-actions">
       <ElButton :loading="loading" @click="initialize">刷新</ElButton>
-      <ElButton :disabled="loading || !departments.length" @click="reportDialog = true">导出报表</ElButton>
+      <ElButton v-if="auth.hasPermission('plan:report-export')" :disabled="loading || !departments.length" @click="reportDialog = true">导出报表</ElButton>
       <ElButton v-if="focusPlanId" @click="showAllOrders">返回全部计划</ElButton>
     </div>
   </SearchFilters>
@@ -133,11 +132,11 @@ const localPlans = computed(() => localFilter(plans.value, planNo.value, ['plan_
       <DataTableCard v-for="plan in localPlans" :key="plan.production_plan_id">
         <template #title>{{ plan.plan_no }}</template>
         <template #summary><span class="plan-customer">{{ plan.customer_name }}</span></template>
-        <div class="route-list"><ProductProgressTree v-for="item in plan.products" :ref="instance => registerProductTree(plan.production_plan_id, item.product_id, instance)" :key="item.product_id" :id="productAnchor(plan.production_plan_id, item.product_id)" :product="item" :plan-id="plan.production_plan_id" :expanded="expandedProducts.has(productKey(plan.production_plan_id, item.product_id))" @toggle="toggleProduct(plan.production_plan_id, item.product_id)" @scheduled="applySchedule" /></div>
+        <div class="route-list"><ProductProgressTree v-for="item in plan.products" :ref="instance => registerProductTree(plan.production_plan_id, item.product_id, instance)" :key="item.product_id" :id="productAnchor(plan.production_plan_id, item.product_id)" :product="item" :plan-id="plan.production_plan_id" :expanded="expandedProducts.has(productKey(plan.production_plan_id, item.product_id))" @toggle="toggleProduct(plan.production_plan_id, item.product_id)" /></div>
       </DataTableCard>
     </div>
   </div>
-  <ElPagination v-model:current-page="page" :page-size="pageSize" :total="localPlans.length" layout="prev, pager, next, total"  />
+  <ElPagination v-model:current-page="page" :page-size="pageSize" :total="total" @current-change="load" layout="prev, pager, next, total" />
   <ProductionReportDialog v-if="reportDialog" :departments="departments" :initial-plan-no="planNo" @close="reportDialog = false" />
 
 </template>

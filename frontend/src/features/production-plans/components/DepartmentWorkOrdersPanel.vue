@@ -13,7 +13,6 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import { useAuthStore } from '@/stores/auth'
-import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
 import GrindingAssignmentDialog from './GrindingAssignmentDialog.vue'
 import HandoffTicketsPanel from './HandoffTicketsPanel.vue'
 import DepartmentMovementDialog from './DepartmentMovementDialog.vue'
@@ -37,7 +36,7 @@ const ticketsPanel = ref<InstanceType<typeof HandoffTicketsPanel>>()
 function movementChanged() { void load(); void ticketsPanel.value?.refresh() }
 function canOperate(order: DepartmentWorkOrder) {
   return authStore.user?.department_code === order.department_code
-    && authStore.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)
+    && authStore.hasPermission(['handoff:create', 'transfer:create'])
 }
 function openMovement(order: DepartmentWorkOrder, direction?: 'receipt' | 'issue', component?: WorkOrderComponent, assignment?: GrindingAssignment) {
   if (!direction && ['grinding', 'qc'].includes(order.department_code)) { ledgerOrder.value = order; return }
@@ -103,7 +102,7 @@ async function load() {
     rows.value = result.data
     total.value = result.total
   } catch (cause) {
-    if (active && current === revision) error.value = getApiErrorDetail(cause)?.message || '部门生产安排加载失败'
+    if (active && current === revision) error.value = getApiErrorDetail(cause)?.message || '生产安排加载失败'
   } finally { if (active && current === revision) loading.value = false }
 }
 function search() { page.value = 1; void load() }
@@ -126,7 +125,7 @@ function workOrderIdentity(row: WorkOrderRow) {
   <div class="department-panels">
     <HandoffTicketsPanel v-if="!planId && !hideHandoffs" ref="ticketsPanel" :department-code="departmentCode" @changed="load" />
   <DataTableCard class="work-orders-card" v-model:search="filters.plan_no" search-placeholder="计划号 / 产品 / 配件" @search="search" @reset-search="clear" :search-loading="loading">
-<template #title>部门生产安排</template>
+<template #title>生产安排</template>
 <template #actions><ElButton :loading="loading" @click="load">刷新</ElButton></template>
 
 <template #before-filters>
@@ -136,7 +135,7 @@ function workOrderIdentity(row: WorkOrderRow) {
 <template #filters><ElFormItem v-if="!departmentCode" ><ElSelect aria-label="部门" v-model="filters.department_code" clearable placeholder="部门" :loading="departmentLoading" :disabled="departmentLoading || !!departmentError" ><ElOption v-for="department in departments" :key="department.code" :label="department.name" :value="department.code" /></ElSelect></ElFormItem></template>
 
     <LoadErrorAlert v-if="error" :message="error" :loading="loading" @retry="load" />
-    <ResizableTable width-key="planning.department-work-orders" @sort-change="handleSortChange" v-loading="loading" :data="localRows" row-key="row_key" default-expand-all stripe empty-text="暂无部门生产安排">
+    <ResizableTable width-key="planning.department-work-orders" @sort-change="handleSortChange" v-loading="loading" :data="localRows" row-key="row_key" default-expand-all stripe empty-text="暂无生产安排">
       <ElTableColumn class-name="data-reference" prop="plan_no" label="计划号" width="160">
         <template #default="{ row }"><span>{{ row.component || row.assignment ? '' : row.plan_no }}</span></template>
       </ElTableColumn>
@@ -177,12 +176,12 @@ function workOrderIdentity(row: WorkOrderRow) {
       <ElTableColumn label="操作" width="190" :fixed="compact ? false : 'right'"><template #default="{ row }">
         <ElButton v-if="!readonlyOperations && !row.component && !row.assignment && row.department_code === 'grinding' && canOperate(row)" link type="primary" :disabled="row.plan_status !== 'confirmed'" @click="assigning = row">派工</ElButton>
         <ElButton v-if="!readonlyOperations && !hideIssue && !row.component && canOperate(row) && row.can_issue" link type="primary" :disabled="!['confirmed', 'completed'].includes(row.plan_status) || (row.assignment && BigInt(row.assignment.remaining_quantity) <= 0n)" @click="openMovement(row, 'issue', undefined, row.assignment)">出料</ElButton>
-        <ElButton link type="primary" @click="openMovement(row, undefined, row.component, row.assignment)">{{ readonlyOperations ? '流水' : row.component ? '到料流水' : '流水' }}</ElButton>
+        <ElButton v-if="authStore.hasPermission('ledger:view')" link type="primary" @click="openMovement(row, undefined, row.component, row.assignment)">{{ readonlyOperations ? '流水' : row.component ? '到料流水' : '流水' }}</ElButton>
       </template></ElTableColumn>
     </ResizableTable>
-    <ElPagination v-model:current-page="page" class="pagination" layout="prev, pager, next, total" :total="localRows.length" :page-size="50"  />
+    <ElPagination v-model:current-page="page" class="pagination" layout="prev, pager, next, total" :total="total" @current-change="load" :page-size="50" />
     <GrindingAssignmentDialog v-if="assigning" :order="assigning" @close="assigning = undefined" @saved="assignmentSaved" />
-    <ElDialog v-if="ledgerOrder" :model-value="true" title="工单流水" width="min(1100px, 96vw)" align-center @close="ledgerOrder = undefined">
+    <ElDialog v-if="ledgerOrder" :model-value="true" title="工单流水" width="min(1100px, 96vw)" align-center @closed="ledgerOrder = undefined">
       <DepartmentLedgerPanel :department-code="ledgerOrder.department_code" :work-order-id="ledgerOrder.id" readonly />
     </ElDialog>
     <DepartmentMovementDialog v-if="movementOrder" :key="`${movementOrder.id}:${movementDirection}:${movementComponent?.material_node_id || ''}:${movementAssignment?.id || ''}`" :order="movementOrder" :direction="movementDirection" :component="movementComponent" :assignment="movementAssignment" @close="movementOrder = null" @changed="movementChanged" />

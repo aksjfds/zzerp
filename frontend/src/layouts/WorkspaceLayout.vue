@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { PRODUCT_PERMISSIONS, PLAN_PERMISSIONS, DEPARTMENT_WORK_ORDER_VIEW } from '@/permission/constants'
+import { ADMIN_ACCOUNTS, PRODUCT_PERMISSIONS, PLAN_PERMISSIONS, DEPARTMENT_REPORT_PERMISSIONS, DEPARTMENT_WORKSPACE_PERMISSIONS, PROGRESS_VIEW_PERMISSIONS } from '@/permission/constants'
 import { getDefaultDashboardPath } from '@/permission/defaultRoute'
 import AppIcon from '@/shared/icons/AppIcon.vue'
 
@@ -13,21 +13,28 @@ const auth = useAuthStore()
 const leaving = ref(false)
 const sidebarCollapsed = ref(false)
 const links = computed(() => {
+  if (auth.hasPermission(ADMIN_ACCOUNTS)) return [
+    { path: '/admin/accounts', label: '账户管理', icon: 'products' as const },
+  ]
   const department = auth.user?.department_code
-  if (department) return auth.hasPermission([PLAN_PERMISSIONS.view, DEPARTMENT_WORK_ORDER_VIEW])
-    ? [{ path: `/departments/${encodeURIComponent(department)}/work-orders`, label: '我的工作台', icon: 'progress' as const },
-      ...(['stamp', 'cnc', 'vibration', 'laser', 'assembly', 'grinding', 'qc', 'outsource'].includes(department) ? [{ path: `/departments/${encodeURIComponent(department)}/reports`, label: '报表', icon: 'plans' as const }] : []),
-      ...(department === 'grinding' ? [{ path: '/departments/grinding/work-orders?view=workers', label: '工人计件', icon: 'products' as const }, { path: '/departments/grinding/work-orders?view=catalog', label: '工艺与工人', icon: 'products' as const }] : []),
-      ...(department === 'qc' ? [{ path: '/departments/qc/work-orders?view=workers', label: '工人工作情况', icon: 'progress' as const }, { path: '/departments/qc/work-orders?view=catalog', label: '工人管理', icon: 'products' as const }] : [])] : []
+  if (department) {
+    return [
+      ...(auth.hasPermission(DEPARTMENT_WORKSPACE_PERMISSIONS) ? [{ path: `/departments/${encodeURIComponent(department)}/work-orders`, label: '我的工作台', icon: 'progress' as const }] : []),
+      ...(auth.hasPermission(DEPARTMENT_REPORT_PERMISSIONS) ? [{ path: `/departments/${encodeURIComponent(department)}/reports`, label: '报表', icon: 'plans' as const }] : []),
+      ...(auth.hasPermission('grinding:statistics') ? [{ path: '/departments/grinding/work-orders?view=workers', label: '工人计件', icon: 'products' as const }] : []),
+      ...(auth.hasPermission(['grinding:workers:manage', 'grinding:processes:manage']) ? [{ path: '/departments/grinding/work-orders?view=catalog', label: '工艺与工人', icon: 'products' as const }] : []),
+      ...(auth.hasPermission('qc:workers:statistics') ? [{ path: '/departments/qc/work-orders?view=workers', label: '工人工作情况', icon: 'progress' as const }] : []),
+      ...(auth.hasPermission('qc:workers:manage') ? [{ path: '/departments/qc/work-orders?view=catalog', label: '工人管理', icon: 'products' as const }] : []),
+    ]
+  }
   return [
     ...(auth.hasPermission('sales:view') ? [{ path: '/sales-dispatch', label: '销售出库', icon: 'plans' as const }] : []),
     ...(auth.hasPermission('order:view') ? [{ path: '/customer-orders', label: '客户订单', icon: 'plans' as const }] : []),
-    ...(auth.hasPermission(PRODUCT_PERMISSIONS.view) ? [{ path: '/products', label: '产品工程', icon: 'products' as const }] : []),
+    ...(auth.hasPermission(PRODUCT_PERMISSIONS.view) ? [{ path: '/products', label: '工程资料', icon: 'products' as const }] : []),
     ...(auth.hasPermission(PLAN_PERMISSIONS.view) ? [
       { path: '/production-plans', label: '生产计划', icon: 'plans' as const },
-      { path: '/department-work-orders', label: '生产进度', icon: 'progress' as const },
-
     ] : []),
+    ...(auth.hasPermission(PROGRESS_VIEW_PERMISSIONS) ? [{ path: '/department-work-orders', label: '生产进度', icon: 'progress' as const }] : []),
   ]
 })
 const current = computed(() => links.value.find(link => {

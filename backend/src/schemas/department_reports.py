@@ -28,6 +28,7 @@ class DepartmentReportFilters(PlanningModel):
 class DepartmentReportQuery(DepartmentReportFilters):
     page: int = Field(default=1, gt=0)
     page_size: int = Field(default=50, gt=0, le=100)
+    include_total: bool = True
 
 
 class DepartmentReportColumn(PlanningModel):
@@ -43,4 +44,5 @@ class DepartmentReportPage(PlanningModel):
     note: str
     columns: list[DepartmentReportColumn]
     data: list[dict[str, str | None]]
-    total: int
+    total: int | None
+    has_more: bool

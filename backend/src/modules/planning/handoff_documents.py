@@ -1,6 +1,7 @@
 """Create and confirm the same handoff document throughout its lifecycle."""
 
 from database import SessionLocal
+from domain import permissions as p
 from domain.time import business_iso, utc_now
 from domain.warehouse import finished_source_units, handoff_quantity
 from schemas.planning import DepartmentMovementCreate
@@ -16,6 +17,7 @@ from modules.organization.read_api import (
 from modules.planning.current_records import select_current
 from modules.planning.grinding_assignments import prepare_assignment_issue
 from modules.planning.handoff_lifecycle import handoff_kind, handoff_number
+from modules.planning.handoff_reservations import pending_rework_returns
 from modules.planning.handoffs import order_context
 from modules.planning.issue_limits import plan_output_remaining
 from modules.planning.material_movements import (
@@ -131,7 +133,20 @@ def create_movement_handoff_in_session(session, order_id, payload, *, department
     return handoff_summary(row)
 
 
-def create_movement_handoff(order_id, payload, *, department_scope, actor_user_id):
+def movement_create_permission(payload: DepartmentMovementCreate, department_scope: str | None) -> str:
+    if payload.output_material_node_id:
+        return p.COMPONENT_TRANSFER
+    if payload.quality_status == 'scrap':
+        return p.QC_SCRAP
+    if payload.freeze_to_warehouse:
+        return p.TRANSFER_CREATE
+    if payload.assignment_id is not None:
+        return p.GRIND_ISSUE
+    return p.QC_GOOD if department_scope == 'qc' else p.HANDOFF_CREATE
+
+
+def create_movement_handoff(order_id, payload, *, department_scope, actor_user_id, permissions):
+    p.require_grant(permissions, movement_create_permission(payload, department_scope))
     with SessionLocal.begin() as session:
         return create_movement_handoff_in_session(session, order_id, payload,
             department_scope=department_scope, actor_user_id=actor_user_id)
@@ -195,10 +210,7 @@ def create_rework_handoff(ticket_id, payload, *, department_scope, actor_user_id
         ensure_rework_sequence(session, ticket_id, 'return')
         values = rework_values(payload)
         validate_rework_quantity(session, ticket_id, inspection.rework_quantity, payload, values['quantity'])
-        duplicate = session.scalar(select(DepartmentHandoffTicket.id).where(DepartmentHandoffTicket.kind == 'rework',
-            DepartmentHandoffTicket.status == 'pending', DepartmentHandoffTicket.department_code == department_scope,
-            DepartmentHandoffTicket.payload['ticket_id'].as_integer() == ticket_id).limit(1))
-        if duplicate is not None:
+        if pending_rework_returns(session, {ticket_id}):
             raise DomainError('rework_return_draft_exists', '此返修票已有待确认回交单，请到物料交接确认或取消', status_code=409)
         row = DepartmentHandoffTicket(kind='rework', work_order_id=order.id, department_code=department_scope,
             payload=data, request_id=payload.request_id, actor_user_id=actor_user_id)
@@ -208,12 +220,24 @@ def create_rework_handoff(ticket_id, payload, *, department_scope, actor_user_id
         return handoff_summary(row)
 
 
-def act_on_handoff(draft_id, payload, *, confirm, department_scope, actor_user_id):
+def confirmation_permission(row):
+    if row.kind == 'rework':
+        return p.REPAIR_CONFIRM
+    command = row.payload['command']
+    if command.get('quality_status') == 'scrap':
+        return p.QC_SCRAP_CONFIRM
+    if command.get('freeze_to_warehouse') or command.get('output_material_node_id'):
+        return p.TRANSFER_CONFIRM
+    return p.HANDOFF_CONFIRM
+
+
+def act_on_handoff(draft_id, payload, *, confirm, department_scope, actor_user_id, permissions):
     from modules.planning.sales_dispatch import act_on_sales_dispatch
 
     with SessionLocal() as session:
         kind = session.scalar(select(DepartmentHandoffTicket.kind).where(DepartmentHandoffTicket.id == draft_id))
     if kind == 'sales':
+        p.require_grant(permissions, p.WAREHOUSE_SALE_CONFIRM if confirm else p.WAREHOUSE_SALE_CANCEL)
         return act_on_sales_dispatch(draft_id, payload, confirm=confirm, department_scope=department_scope, actor_user_id=actor_user_id)
     with SessionLocal.begin() as session:
         seed = session.execute(select(DepartmentHandoffTicket, DepartmentWorkOrder.production_plan_id)
@@ -229,6 +253,7 @@ def act_on_handoff(draft_id, payload, *, confirm, department_scope, actor_user_i
             raise DomainError('issue_document_missing', '出料票已随计划变更失效，请刷新', status_code=404)
         if department_scope is None or row.department_code != department_scope:
             raise DomainError('issue_document_scope', '只能操作本部门出料票', status_code=403)
+        p.require_grant(permissions, confirmation_permission(row) if confirm else p.HANDOFF_CANCEL)
         if (confirm and row.status in {'confirmed', 'received'}) or (not confirm and row.status == 'cancelled'):
             return handoff_summary(row)
         if row.status != 'pending' or row.revision != payload.expected_revision:
@@ -242,7 +267,7 @@ def act_on_handoff(draft_id, payload, *, confirm, department_scope, actor_user_i
             command = row.payload['command']
             if row.kind == 'movement':
                 result = record_movement_in_session(session, row.work_order_id, DepartmentMovementCreate.model_validate(command),
-                    department_scope=department_scope, actor_user_id=actor_user_id)
+                    department_scope=department_scope, actor_user_id=actor_user_id, permissions=permissions)
                 row.issue_movement_id = result['id']
             elif row.kind == 'warehouse':
                 result = dispatch_warehouse_in_session(session, row, department_scope=department_scope, actor_user_id=actor_user_id)

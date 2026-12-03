@@ -4,7 +4,6 @@ from typing import Annotated
 
 from authorization import require_any_permission
 from domain.permissions import (
-    DEPARTMENT_WORK_ORDER_OPERATE,
     DEPARTMENT_WORK_ORDER_VIEW,
     PLAN_VIEW,
 )
@@ -13,7 +12,6 @@ from schemas.planning import DepartmentWorkOrderListEnvelope
 from schemas.table_filters import TableFilters
 
 WorkOrderReader = Annotated[dict, Depends(require_any_permission(PLAN_VIEW, DEPARTMENT_WORK_ORDER_VIEW))]
-MovementOperator = Annotated[dict, Depends(require_any_permission(DEPARTMENT_WORK_ORDER_OPERATE, csrf=True))]
 
 
 def work_order_router(code: str, list_orders: Callable) -> APIRouter:

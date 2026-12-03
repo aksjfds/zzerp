@@ -6,9 +6,9 @@ import { localFilter } from '@/shared/table/localFilter'
 import DataTableCard from '@/shared/layout/DataTableCard.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { service, getApiErrorDetail } from '@/api/request'
-import { DEPARTMENT_WORK_ORDER_OPERATE } from '@/permission/constants'
 import { useAuthStore } from '@/stores/auth'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
+import { outsourcePermission, outsourceProcessNames } from '@/shared/outsourcing/processes'
 import DepartmentMovementDialog from './DepartmentMovementDialog.vue'
 import GrindingAssignmentDialog from './GrindingAssignmentDialog.vue'
 import QcReworkDialog from './QcReworkDialog.vue'
@@ -31,10 +31,11 @@ type TableRow = MaterialRow & {
   key: string; dispatch?: OutsourceDispatch; assignment?: GrindingAssignment; component?: HeldComponent; children?: TableRow[]
 }
 const auth = useAuthStore()
+const canViewOutsourcing = computed(() => auth.hasPermission('outsource:view'))
 const rows = ref<MaterialRow[]>([])
 function materialChildren(row: MaterialRow): TableRow[] {
   if (props.departmentCode === 'outsource') {
-    return (row.outsource_dispatches || []).map(dispatch => ({ ...row, dispatch, key: `outsource:${dispatch.id}` }))
+    return canViewOutsourcing.value ? (row.outsource_dispatches || []).map(dispatch => ({ ...row, dispatch, key: `outsource:${dispatch.id}` })) : []
   }
   if ((props.departmentCode === 'assembly' || props.departmentCode === 'laser') && row.components?.length) {
     return row.components.map(component => ({
@@ -54,7 +55,7 @@ const purchaseDispatch = ref<DepartmentWorkOrder>()
 const assigning = ref<DepartmentWorkOrder>()
 const returning = ref<HandoffTicket>()
 const outsourcing = ref<TableRow>()
-const vendorRework = ref<HandoffTicket>()
+const vendorRework = ref<TableRow>()
 const outsourceContext = computed(() => ({
   product: outsourcing.value?.order ? `${outsourcing.value.order.factory_code} · ${outsourcing.value.order.product_name}`
     : `${outsourcing.value?.repair?.factory_code} · ${outsourcing.value?.repair?.product_name}`,
@@ -63,22 +64,30 @@ const outsourceContext = computed(() => ({
   plan_status: outsourcing.value?.order?.plan_status || outsourcing.value?.repair?.plan_status || '',
 }))
 function canDispatch(row: TableRow) {
-  return Boolean(row.can_outsource && (row.repair || row.outsource_receipts?.some(receipt => BigInt(receipt.quantity) > BigInt(receipt.dispatched_quantity))))
+  return Boolean(row.can_outsource && (row.repair
+    ? canOperate(row, 'outsource:repair-send')
+    : row.outsource_receipts?.some(receipt => receipt.required_process
+        && canOperate(row, outsourcePermission(receipt.required_process))
+        && BigInt(receipt.quantity) > BigInt(receipt.dispatched_quantity))))
 }
 function outsource(row: TableRow) {
-  if (row.repair && !row.dispatch) vendorRework.value = row.repair
+  if (row.repair && !row.dispatch) vendorRework.value = row
   else outsourcing.value = row
 }
 const planNo = ref(''), appliedPlanNo = ref('')
 function search() { appliedPlanNo.value = planNo.value.trim(); page.value = 1; refresh() }
 function resetSearch() { planNo.value = ''; search() }
 let request: AbortController | undefined
-function canOperate(row: TableRow) {
-  if (props.departmentCode === 'purchase') {
-    return auth.user?.department_code === 'warehouse' && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)
-  }
-  return auth.user?.department_code === props.departmentCode && auth.hasPermission(DEPARTMENT_WORK_ORDER_OPERATE)
+function canOperate(row: TableRow, permission: string | string[]) {
+  const department = props.departmentCode === 'purchase' ? 'warehouse' : props.departmentCode
+  return auth.user?.department_code === department && auth.hasPermission(permission)
     && ['confirmed', 'completed'].includes((row.order?.plan_status || row.repair?.plan_status) || '')
+}
+function canIssue(row: TableRow) {
+  const permission = row.repair ? 'repair:return' : row.component ? 'transfer:component'
+    : row.order?.is_frozen || row.order?.plan_status === 'completed' ? 'transfer:create'
+      : row.assignment ? 'grinding:assignment-issue' : 'handoff:create'
+  return canOperate(row, permission)
 }
 function issue(row: TableRow) {
   if (props.departmentCode === 'purchase') {
@@ -139,7 +148,7 @@ function heldMaterialIdentity(row: TableRow) {
 
       <ElTableColumn label="计划号" width="160"><template #default="{ row }">{{ row.assignment || row.component || row.dispatch ? '' : row.order?.plan_no || row.repair?.plan_no }}</template></ElTableColumn>
       <ElTableColumn label="上下游" min-width="200"><template #default="{ row }">
-        <span v-if="row.dispatch">{{ row.dispatch.process === 'etching' ? '蚀字' : '电镀' }}/{{ row.dispatch.vendor }}</span>
+        <span v-if="row.dispatch">{{ outsourceProcessNames[row.dispatch.process as OutsourceDispatch['process']] }}/{{ row.dispatch.vendor }}</span>
         <span v-else-if="row.assignment">工人{{ row.assignment.worker_name }} · 工艺{{ row.assignment.process_name }}</span>
         <span v-else-if="row.component">{{ row.component.upstream_departments.join('、') || '—' }}</span>
         <span v-else-if="row.components?.length">{{ row.order.downstream_departments.join('、') || '—' }}</span>
@@ -151,23 +160,23 @@ function heldMaterialIdentity(row: TableRow) {
         <span v-else>{{ row.held_quantity }}<template v-if="row.component"> 件<span v-if="row.can_transfer_components"> · 可转仓 {{ row.component.transfer_quantity }} 件</span></template><template v-else-if="row.components?.length"> 套</template></span><ElTag v-if="row.can_transfer_components" type="warning" size="small">{{ row.order?.plan_status === 'completed' ? '计划已完成' : '已冻结' }}</ElTag>
       </template></ElTableColumn>
       <ElTableColumn label="操作" width="190"><template #default="{ row }">
-        <ElButton v-if="row.dispatch" link type="primary" :disabled="loading || !canOperate(row) || BigInt(row.dispatch.returned_quantity) >= BigInt(row.dispatch.quantity)" @click="outsource(row)">登记外发到料</ElButton>
-        <ElButton v-else-if="departmentCode === 'outsource' && (row.order?.plan_status || row.repair?.plan_status) === 'confirmed'" link type="primary" :disabled="loading || !canOperate(row) || !canDispatch(row)" @click="outsource(row)">{{ row.repair ? '退货到原厂商' : '外发' }}</ElButton>
-        <ElButton v-if="row.order && !row.component && !row.assignment && departmentCode === 'grinding' && row.order.plan_status === 'confirmed'" link type="primary" :disabled="loading || !canOperate(row)" @click="assigning = row.order">派工</ElButton>
+        <ElButton v-if="row.dispatch" link type="primary" :disabled="loading || !canOperate(row, row.repair ? 'outsource:repair-receive' : 'outsource:return') || BigInt(row.dispatch.returned_quantity) >= BigInt(row.dispatch.quantity)" @click="outsource(row)">登记外发到料</ElButton>
+        <ElButton v-else-if="departmentCode === 'outsource' && canViewOutsourcing && (row.order?.plan_status || row.repair?.plan_status) === 'confirmed'" link type="primary" :disabled="loading || !canDispatch(row)" @click="outsource(row)">{{ row.repair ? '退货到原厂商' : '外发' }}</ElButton>
+        <ElButton v-if="row.order && !row.component && !row.assignment && departmentCode === 'grinding' && row.order.plan_status === 'confirmed'" link type="primary" :disabled="loading || !canOperate(row, 'grinding:assign')" @click="assigning = row.order">派工</ElButton>
         <ElButton v-if="departmentCode === 'purchase'" link type="primary"
-          :disabled="loading || !canOperate(row) || row.order?.plan_status !== 'confirmed' || row.order.is_frozen || BigInt(row.available_quantity ?? '0') <= 0n"
+          :disabled="loading || !canOperate(row, 'purchase:issue') || row.order?.plan_status !== 'confirmed' || row.order.is_frozen || BigInt(row.available_quantity ?? '0') <= 0n"
           @click="issue(row)">出料</ElButton>
-        <ElButton v-else-if="!row.dispatch" link type="primary" :title="row.component && !row.can_transfer_components ? '计划产品冻结或计划完成后才可转入半成品仓' : undefined" :disabled="loading || !canOperate(row) || (row.repair ? !row.can_return : row.component ? !row.can_transfer_components || BigInt(row.held_quantity) <= 0n : !row.order?.can_issue)" @click="issue(row)">{{ row.repair ? (row.repair.plan_status === 'completed' || row.repair.frozen_product) ? '转入仓库' : '回交QC' : '出料' }}</ElButton>
+        <ElButton v-else-if="!row.dispatch" link type="primary" :title="row.component && !row.can_transfer_components ? '计划产品冻结或计划完成后才可转入半成品仓' : undefined" :disabled="loading || !canIssue(row) || (row.repair ? !row.can_return : row.component ? !row.can_transfer_components || BigInt(row.component.transfer_quantity) <= 0n : !row.order?.can_issue)" @click="issue(row)">{{ row.repair ? (row.repair.plan_status === 'completed' || row.repair.frozen_product) ? '转入仓库' : '回交QC' : '出料' }}</ElButton>
       </template></ElTableColumn>
     </ResizableTable>
-    <ElPagination v-model:current-page="page" :total="departmentCode === 'purchase' ? total : localRows.length" :page-size="50"
-      @current-change="departmentCode === 'purchase' && refresh()"
+    <ElPagination v-model:current-page="page" :total="total" :page-size="50"
+      @current-change="refresh"
       layout="prev, pager, next, total"  />
     <WarehouseDispatchDialog v-if="purchaseDispatch" :purchase-order="purchaseDispatch" @close="purchaseDispatch = undefined" @saved="changed" />
     <OutsourceMaterialDialog v-if="outsourcing" :context="outsourceContext" :receipts="outsourcing.outsource_receipts || []" :dispatch="outsourcing.dispatch"
       @close="outsourcing = undefined" @saved="changed" />
-    <OutsourceReworkDialog v-if="vendorRework" :ticket="vendorRework" @close="vendorRework = undefined" @changed="changed"
-      @qc-return="returning = vendorRework; vendorRework = undefined" />
+    <OutsourceReworkDialog v-if="vendorRework?.repair" :ticket="vendorRework.repair" :can-return="!!vendorRework.can_return"
+      @close="vendorRework = undefined" @changed="changed" @qc-return="returning = vendorRework?.repair; vendorRework = undefined" />
     <GrindingAssignmentDialog v-if="assigning" :order="assigning" @close="assigning = undefined" @saved="changed" />
     <DepartmentMovementDialog v-if="issuing?.order" :order="issuing.order" :assignment="issuing.assignment" :component="issuing.component"
       direction="issue" @close="issuing = undefined" @changed="changed" />
