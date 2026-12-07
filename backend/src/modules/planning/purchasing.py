@@ -22,13 +22,18 @@ from modules.planning.plan_design import order_department_filter
 from modules.planning.queries import load_plan
 from modules.planning.stock_metadata import stock_metadata
 from modules.planning.warehouse_stock import lot_balances
-from modules.planning.work_order_access import load_scoped_order
+from modules.planning.work_order_access import load_scoped_order, require_execution_target
+from domain.production_scope import execution_scope
 from modules.planning.work_orders import list_work_orders, serialize_work_orders
 
 
 def require_purchase_scope(department_scope, *, writing=False):
     if department_scope != 'warehouse' and (writing or department_scope is not None):
         raise DomainError('purchase_operator_denied', '采购、采购到料及外购出料由仓库负责，业务只读', status_code=403)
+
+
+    if writing:
+        require_execution_target(department_scope, 'purchase')
 
 
 def locked_purchase_order(session, work_order_id):
@@ -106,7 +111,7 @@ def receive_purchase(purchase_id, payload, *, department_scope, actor_user_id):
 
 def purchase_work_orders(page, page_size, *, department_scope):
     require_purchase_scope(department_scope)
-    data, total = list_work_orders(page, page_size, department_scope=None, department_code='purchase')
+    data, total = list_work_orders(page, page_size, department_scope=department_scope, department_code='purchase')
     with SessionLocal() as session:
         purchases = list(session.scalars(select_current(PurchaseOrder).where(
             PurchaseOrder.work_order_id.in_({row['id'] for row in data})).order_by(PurchaseOrder.id))) if data else []
@@ -130,6 +135,9 @@ def purchase_work_orders(page, page_size, *, department_scope):
 
 def purchase_materials(page, page_size, *, department_scope, search=''):
     require_purchase_scope(department_scope)
+    targets = execution_scope(department_scope)
+    if targets is not None and 'purchase' not in targets:
+        return [], 0
     with SessionLocal() as session:
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         balance = lot_balances()

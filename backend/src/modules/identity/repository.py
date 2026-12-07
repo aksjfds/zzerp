@@ -1,9 +1,42 @@
 from datetime import datetime
 
-from sqlalchemy import delete, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from modules.identity.persistence import User, UserSession
+from modules.identity.persistence import User, UserExecutionTarget, UserSession, UserWorkshop
+
+
+def workshop_codes_projection():
+    return select(func.array_agg(UserWorkshop.workshop_code)).where(
+        UserWorkshop.user_id == User.id).correlate(User).scalar_subquery()
+
+
+def execution_codes_projection():
+    return select(func.array_agg(UserExecutionTarget.target_code)).where(
+        UserExecutionTarget.user_id == User.id).correlate(User).scalar_subquery()
+
+
+def account_execution_codes(session: Session, user: User) -> list[str]:
+    if user.position != 'clerk' or user.department_code is None:
+        return []
+    return list(session.scalars(select(UserExecutionTarget.target_code).where(UserExecutionTarget.user_id == user.id)))
+
+
+def replace_execution_codes(session: Session, user: User, execution_codes: set[str]) -> None:
+    session.execute(delete(UserExecutionTarget).where(UserExecutionTarget.user_id == user.id))
+    session.add_all(UserExecutionTarget(user_id=user.id, department_code=user.department_code, target_code=code)
+                    for code in sorted(execution_codes))
+
+def account_workshop_codes(session: Session, user: User) -> list[str]:
+    if user.position != 'clerk' or user.department_code is None:
+        return []
+    return list(session.scalars(select(UserWorkshop.workshop_code).where(UserWorkshop.user_id == user.id)))
+
+
+def replace_workshop_codes(session: Session, user: User, workshop_codes: set[str]) -> None:
+    session.execute(delete(UserWorkshop).where(UserWorkshop.user_id == user.id))
+    session.add_all(UserWorkshop(user_id=user.id, department_code=user.department_code, workshop_code=code)
+                    for code in sorted(workshop_codes))
 
 
 def find_user_for_login(session: Session, username: str) -> User | None:
@@ -27,9 +60,9 @@ def delete_session(session: Session, session_id: int) -> None:
     session.execute(delete(UserSession).where(UserSession.id == session_id))
 
 
-def find_session_user(session: Session, token_hash: str) -> tuple[UserSession, User] | None:
+def find_session_user(session: Session, token_hash: str) -> tuple[UserSession, User, list[str] | None, list[str] | None] | None:
     return (
-        session.query(UserSession, User)
+        session.query(UserSession, User, workshop_codes_projection(), execution_codes_projection())
         .join(User, User.id == UserSession.user_id)
         .filter(UserSession.token_hash == token_hash)
         .one_or_none()

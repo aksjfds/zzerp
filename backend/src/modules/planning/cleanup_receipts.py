@@ -4,7 +4,7 @@ from domain.warehouse import material_stock_key
 from sqlalchemy import select
 
 from modules.errors import DomainError
-from modules.organization.read_api import department_names
+from modules.organization.read_api import operation_names
 from modules.planning.current_records import require_effective, select_current
 from modules.planning.handoff_lifecycle import (
     find_handoff,
@@ -21,9 +21,11 @@ from modules.planning.persistence import (
 )
 from modules.planning.queries import load_plan
 from modules.planning.stock_metadata import stock_metadata
+from modules.planning.work_order_access import require_execution_target
 
 
 def receive_cleanup(document_id, payload, *, department_scope, actor_user_id):
+    require_execution_target(department_scope, 'warehouse')
     if department_scope != 'warehouse':
         raise DomainError('cleanup_scope', '仅仓库可以接收冻结或完成计划的返修物料', status_code=403)
     with SessionLocal.begin() as session:
@@ -75,7 +77,7 @@ def receive_cleanup(document_id, payload, *, department_scope, actor_user_id):
                        and key[0] == source.material_node_id]
             metadata['completed_department_node_id'] = matches[0][1] if len(matches) == 1 else f'cleanup:{document.id}'
             metadata['completed_department_code'] = code
-        names = department_names(session)
+        names = operation_names(session)
         lot = WarehouseLot(cleanup_handoff_id=document.id, warehouse_order_id=order.id, product_id=order.product_id,
             **metadata, stock_location='transit', material_key=material_stock_key(context, source.material_node_id),
             quantity=payload.quantity, request_id=payload.request_id, actor_user_id=actor_user_id, note=payload.note,

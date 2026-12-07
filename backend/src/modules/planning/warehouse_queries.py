@@ -1,17 +1,19 @@
 from domain.time import business_iso
 from domain.warehouse import material_stock_key
 from query_filters import search_term, time_ordering
-from sqlalchemy import case, func, or_, tuple_
+from sqlalchemy import case, func, or_, select, tuple_
 
 from database import SessionLocal
+from domain.production_scope import execution_scope
 from modules.engineering.model_api import Product
 from modules.errors import DomainError
 from modules.identity.read_api import usernames_by_ids
 from modules.organization.read_api import (
     allows_pick_history,
-    department_names,
+    operation_names,
     is_warehouse,
 )
+from modules.planning.handoff_access import handoff_side_filter
 from modules.planning.current_records import select_current
 from modules.planning.handoff_lifecycle import handoff_number
 from modules.planning.material_search import filter_dates
@@ -28,7 +30,7 @@ from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
     material_labels,
-    order_department_filter,
+    order_scope_filter,
     route_key,
     route_references,
 )
@@ -51,7 +53,7 @@ def department_warehouse_stocks(page, page_size, *, department_scope, department
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         orders = list(session.scalars(select_current(DepartmentWorkOrder).join(
             ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(
-            ProductionPlan.status != 'draft', ProductionPlan.confirmed_at.is_not(None), order_department_filter(scope))))
+            ProductionPlan.status != 'draft', ProductionPlan.confirmed_at.is_not(None), order_scope_filter(scope))))
         contexts = handoff_contexts(session, {item_key(order) for order in orders})
         skus = set()
         for order in orders:
@@ -71,6 +73,9 @@ def warehouse_stocks(page, page_size, *, department_scope, keyword="", stock_loc
                      table_filters=None, grouped=False, lot_ids=None, finished_summary=False):
     if department_scope is not None and not is_warehouse(department_scope):
         raise DomainError('warehouse_stock_scope', '请从本人部门的仓库库存页签查看库存', status_code=403)
+    targets = execution_scope(department_scope)
+    if targets is not None and 'warehouse' not in targets:
+        return [], 0
     with SessionLocal() as session:
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         if stock_location is not None:
@@ -110,7 +115,7 @@ def filter_stock_keyword(session, statement, balances, keyword, *, products_only
         statement = statement.join(lot, lot.id == balances.c.lot_id).outerjoin(
             order, order.id == balances.c.order_id).outerjoin(Product, Product.id == order.product_id
         ).outerjoin(route, (route.production_plan_id == order.production_plan_id)
-            & (route.product_id == order.product_id) & (route.material_node_id == order.material_node_id)
+            & (route.plan_item_id == order.plan_item_id) & (route.material_node_id == order.material_node_id)
             & (route.department_node_id == order.department_node_id))
         term = keyword.strip()
         fields = [lot.product_label, Product.factory_code, Product.product_name]
@@ -152,7 +157,7 @@ def stock_display_labels(session, rows):
         return {}
     labels = select_current(order.id, Product.factory_code, Product.product_name, route.part_no, route.part_name).select_from(order)
     labels = labels.join(Product, Product.id == order.product_id)
-    labels = labels.join(route, (route.production_plan_id == order.production_plan_id) & (route.product_id == order.product_id)
+    labels = labels.join(route, (route.production_plan_id == order.production_plan_id) & (route.plan_item_id == order.plan_item_id)
         & (route.material_node_id == order.material_node_id) & (route.department_node_id == order.department_node_id))
     references = session.execute(labels.where(order.id.in_(order_ids))).all()
     combined = material_labels(session, {row.id for row in references if ' + ' in row.part_no})
@@ -202,7 +207,7 @@ def serialize_stock_rows(session, rows, *, lots=None, labels=None):
         labels = stock_display_labels(session, rows)
     if lots is None:
         lots = load_stock_lots(session, rows)
-    names = department_names(session)
+    names = operation_names(session)
     sources = stock_source_labels(session, (lots[row.lot_id] for row in rows), names)
     result = []
     for row in rows:
@@ -230,14 +235,17 @@ def warehouse_picks(page, page_size, *, department_scope, pick_id=None):
             .join(DepartmentWorkOrder, DepartmentWorkOrder.id == WarehousePick.target_order_id)\
             .join(ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
         if department_scope is not None and not is_warehouse(department_scope):
-            statement = statement.where(order_department_filter(department_scope))
+            statement = statement.where(order_scope_filter(department_scope))
+        if is_warehouse(department_scope):
+            statement = statement.where(WarehousePick.id.in_(select(DepartmentHandoffTicket.warehouse_pick_id).where(
+                handoff_side_filter(department_scope, incoming=False))))
         if pick_id is not None:
             statement = statement.where(WarehousePick.id == pick_id)
         total = session.scalar(select_current(func.count()).select_from(statement.subquery())) or 0
         rows = session.execute(statement.order_by(WarehousePick.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
         labels = material_labels(session, {pick.route_warehouse_order_id for pick, order, plan in rows})
         refs = route_references(session, route_keys={route_key(order) for pick, order, plan in rows})
-        names = department_names(session)
+        names = operation_names(session)
         users = usernames_by_ids(session, {pick.actor_user_id for pick, order, plan in rows})
         sources = pick_sources(session, {pick.id for pick, order, plan in rows})
         numbers = dict(session.execute(select_current(DepartmentHandoffTicket.warehouse_pick_id, DepartmentHandoffTicket.id)

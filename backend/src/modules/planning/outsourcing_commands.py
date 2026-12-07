@@ -20,11 +20,13 @@ from modules.planning.persistence import (
 from modules.planning.queries import load_plan
 from modules.planning.work_order_access import (
     load_scoped_order,
+    require_execution_target,
     require_product_unfrozen,
 )
 
 
 def require_outsource_operator(department_scope):
+    require_execution_target(department_scope, 'outsource')
     if department_scope != 'outsource':
         raise DomainError('outsource_operator_denied', '仅委外部门可登记外发和回料', status_code=403)
 

@@ -23,7 +23,7 @@ from modules.planning.document_queries import (
     trace_document,
 )
 from modules.planning.frozen_transfers import pending_transfers, receive_frozen_transfer
-from modules.planning.grinding_assignments import create_assignment
+from modules.planning.workshop_assignments import assignment_options, create_assignment
 from modules.planning.handoff_documents import (
     act_on_handoff,
     create_movement_handoff,
@@ -68,8 +68,6 @@ from modules.planning.qc_worker_queries import worker_workload as qc_worker_work
 from modules.planning.qc_workflow import assign_material as assign_qc_material
 from modules.planning.qc_workflow import receipt_rows as qc_receipts
 from modules.planning.qc_workflow import receive_material as receive_qc_material
-from modules.planning.qc_workflow import save_worker as save_qc_worker
-from modules.planning.qc_workflow import workers as qc_workers
 from modules.planning.quality_commands import (
     inspect_material,
     qc_source_origin,
@@ -84,7 +82,6 @@ from modules.planning.queries import (
     get_plan,
     get_plan_product_design,
     list_order_plan_links,
-    list_order_plan_products,
     list_plans,
 )
 from modules.planning.reports import export_production_report, report_plan_choices
@@ -115,6 +112,7 @@ __all__ = [
     'act_material_request',
     'act_on_handoff',
     'assign_qc_material',
+    'assignment_options',
     'change_plan_status',
     'change_product_freeze',
     'create_assignment',
@@ -149,7 +147,6 @@ __all__ = [
     'list_material_requests',
     'list_movements',
     'list_order_plan_links',
-    'list_order_plan_products',
     'list_pending_handoffs',
     'list_plans',
     'list_production_progress',
@@ -170,7 +167,6 @@ __all__ = [
     'qc_source_origin',
     'qc_worker_assignments',
     'qc_worker_workload',
-    'qc_workers',
     'receive_cleanup',
     'receive_frozen_transfer',
     'receive_purchase',
@@ -186,7 +182,6 @@ __all__ = [
     'sales_documents',
     'sales_stock_choices',
     'sales_summary',
-    'save_qc_worker',
     'stock_plan_choices',
     'trace_document',
     'update_plan',

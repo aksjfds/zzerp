@@ -1,104 +1,134 @@
-import type { FlowEdge, ProcessFlow } from './types'
+import type { FlowEdge, FlowNode, FlowPoint, ProcessFlow } from './types'
 
-export const QC_WAREHOUSE_LABEL = 'QC入库'
+type DepartmentNode = Extract<FlowNode, { type: 'department' }>
 
-export type QcWarehouseLink = { qcId: string; warehouseId: string; edgeId: string }
+export type QcWarehouseAttachment = {
+  warehouse: DepartmentNode
+  edge: FlowEdge
+  qcPosition: FlowPoint
+  nodeIndex: number
+  edgeIndex: number
+}
+
+export function qcWarehouseAttachment(properties: Record<string, unknown> | undefined) {
+  return properties?.qcWarehouse as QcWarehouseAttachment | undefined
+}
 
 function withSource(edge: FlowEdge, sourceId: string): FlowEdge {
-  const anchorPrefix = `${edge.source_node_id}_`
+  const prefix = `${edge.source_node_id}_`
   return {
     ...edge,
     source_node_id: sourceId,
-    source_anchor_id: edge.source_anchor_id?.startsWith(anchorPrefix)
-      ? `${sourceId}_${edge.source_anchor_id.slice(anchorPrefix.length)}` : undefined,
+    source_anchor_id: edge.source_anchor_id?.startsWith(prefix)
+      ? `${sourceId}_${edge.source_anchor_id.slice(prefix.length)}` : undefined,
   }
 }
 
-export function collapseQcWarehouseNodes(flow: ProcessFlow) {
-  const nodes = new Map(flow.nodes.map(node => [node.id, node]))
-  const incoming = new Map<string, number>()
-  const outgoing = new Map<string, FlowEdge[]>()
-  for (const edge of flow.edges) {
-    incoming.set(edge.target_node_id, (incoming.get(edge.target_node_id) ?? 0) + 1)
-    const edges = outgoing.get(edge.source_node_id) ?? []
-    edges.push(edge)
-    outgoing.set(edge.source_node_id, edges)
-  }
-  const links = new Map<string, QcWarehouseLink>()
-  for (const node of flow.nodes) {
-    if (node.type !== 'department' || node.department_code !== 'warehouse' || !node.operation_owner_id) continue
-    const owner = nodes.get(node.operation_owner_id)
-    const edges = outgoing.get(node.operation_owner_id)
-    if (owner?.type !== 'department' || owner.department_code !== 'qc' || owner.operation_owner_id
-      || edges?.length !== 1 || edges[0]?.target_node_id !== node.id || incoming.get(node.id) !== 1) continue
-    links.set(owner.id, { qcId: owner.id, warehouseId: node.id, edgeId: edges[0].id })
-  }
-  if (!links.size) return { flow, links }
+export function projectQcWarehouseNodes(flow: ProcessFlow, merge = true) {
+  const attachments = new Map<string, QcWarehouseAttachment>()
+  const visibleNodeIds = new Map<string, string>()
+  if (!merge) return { flow, attachments, visibleNodeIds }
 
-  const warehouseSources = new Map([...links.values()].map(link => [link.warehouseId, link.qcId]))
-  const internalEdges = new Set([...links.values()].map(link => link.edgeId))
+  const byId = new Map(flow.nodes.map((node, index) => [node.id, { node, index }]))
+  const incomingCount = new Map<string, number>()
+  const outgoing = new Map<string, { edge: FlowEdge; index: number }[]>()
+  flow.edges.forEach((edge, index) => {
+    incomingCount.set(edge.target_node_id, (incomingCount.get(edge.target_node_id) ?? 0) + 1)
+    const edges = outgoing.get(edge.source_node_id) ?? []
+    edges.push({ edge, index })
+    outgoing.set(edge.source_node_id, edges)
+  })
+
+  for (const qc of flow.nodes) {
+    if (qc.type !== 'department' || qc.department_code !== 'qc') continue
+    const exits = outgoing.get(qc.id)
+    const entry = exits?.[0]
+    if (exits?.length !== 1 || !entry) continue
+    const target = byId.get(entry.edge.target_node_id)
+    if (!target) continue
+    const warehouse = target.node
+    if (warehouse.type !== 'department' || !['warehouse', 'finished'].includes(warehouse.department_code)
+      || incomingCount.get(warehouse.id) !== 1
+      || outgoing.get(warehouse.id)?.some(({ edge }) => edge.target_node_id === qc.id)) continue
+    attachments.set(qc.id, {
+      warehouse, edge: entry.edge, qcPosition: { x: qc.x, y: qc.y },
+      nodeIndex: target.index, edgeIndex: entry.index,
+    })
+    visibleNodeIds.set(warehouse.id, qc.id)
+  }
+
+  if (!attachments.size) return { flow, attachments, visibleNodeIds }
+  const internalEdges = new Set([...attachments.values()].map(({ edge }) => edge.id))
   return {
-    links,
+    attachments, visibleNodeIds,
     flow: {
       ...flow,
-      nodes: flow.nodes.filter(node => !warehouseSources.has(node.id)).map(node => (
-        node.type === 'department' && links.has(node.id)
-          ? { ...node, department_code: 'warehouse', label: QC_WAREHOUSE_LABEL }
-          : node
-      )),
-      edges: flow.edges.filter(edge => !internalEdges.has(edge.id)).map(edge => {
-        const source = warehouseSources.get(edge.source_node_id)
-        return source === undefined ? edge : withSource(edge, source)
+      nodes: flow.nodes.filter(node => !visibleNodeIds.has(node.id)),
+      edges: flow.edges.flatMap(edge => {
+        if (internalEdges.has(edge.id)) return []
+        const source = visibleNodeIds.get(edge.source_node_id)
+        return [source ? withSource(edge, source) : edge]
       }),
     },
   }
 }
 
-function reserveId(base: string, used: Set<string>) {
-  let id = base
-  for (let index = 1; used.has(id); index++) id = `${base}:${index}`
+function reserveId(used: Set<string>, preferred: string) {
+  let id = preferred
+  for (let index = 1; used.has(id); index++) id = `${preferred}:${index}`
   used.add(id)
   return id
 }
 
-export function expandQcWarehouseNodes(flow: ProcessFlow, composites: ReadonlyMap<string, true | QcWarehouseLink>): ProcessFlow {
-  if (!composites.size) return flow
+function insertAt<T>(items: T[], positions: { item: T; index: number }[]) {
+  positions.sort((left, right) => left.index - right.index)
+  for (const { item, index } of positions) items.splice(index, 0, item)
+  return items
+}
+
+export function expandQcWarehouseNodes(flow: ProcessFlow, attachments: ReadonlyMap<string, QcWarehouseAttachment>): ProcessFlow {
+  if (!attachments.size) return flow
   const used = new Set([...flow.nodes, ...flow.edges].map(item => item.id))
-  const links = new Map<string, QcWarehouseLink>()
-  for (const [qcId, link] of composites) {
-    if (link === true || link.qcId !== qcId || link.edgeId === link.warehouseId
-      || used.has(link.warehouseId) || used.has(link.edgeId)) continue
-    links.set(qcId, link)
-    used.add(link.warehouseId)
-    used.add(link.edgeId)
-  }
-  for (const qcId of composites.keys()) {
-    if (links.has(qcId)) continue
-    const base = qcId.slice(0, 70)
-    links.set(qcId, {
-      qcId, warehouseId: reserveId(`${base}:warehouse`, used),
-      edgeId: reserveId(`${base}:qc-warehouse`, used),
+  const nodes: { item: FlowNode; index: number }[] = []
+  const edges: { item: FlowEdge; index: number }[] = []
+  const warehouseIds = new Map<string, string>()
+
+  for (const qc of flow.nodes) {
+    const attachment = attachments.get(qc.id)
+    if (!attachment || qc.type !== 'department' || qc.department_code !== 'qc') continue
+    const { warehouse, edge, qcPosition, nodeIndex, edgeIndex } = attachment
+    const original = edge.source_node_id === qc.id
+    const baseId = qc.id.slice(0, 70)
+    const warehouseId = reserveId(used, original ? warehouse.id : `${baseId}:store`)
+    const edgeId = reserveId(used, original ? edge.id : `${baseId}:store-link`)
+    const move = (point: FlowPoint) => ({ x: point.x + qc.x - qcPosition.x, y: point.y + qc.y - qcPosition.y })
+    nodes.push({
+      index: original ? nodeIndex : flow.nodes.length + nodes.length,
+      item: {
+        ...warehouse, ...move(warehouse), id: warehouseId,
+        label_position: warehouse.label_position && move(warehouse.label_position),
+        operation_owner_id: warehouse.operation_owner_id === edge.source_node_id ? qc.id : warehouse.operation_owner_id,
+      },
     })
+    const targetAnchor = edge.target_anchor_id?.startsWith(`${warehouse.id}_`)
+      ? `${warehouseId}_${edge.target_anchor_id.slice(warehouse.id.length + 1)}` : undefined
+    edges.push({
+      index: original ? edgeIndex : flow.edges.length + edges.length,
+      item: {
+        ...withSource(edge, qc.id), id: edgeId, target_node_id: warehouseId, target_anchor_id: targetAnchor,
+        start_point: edge.start_point && move(edge.start_point), end_point: edge.end_point && move(edge.end_point),
+        label_position: edge.label_position && move(edge.label_position), points: edge.points?.map(move),
+      },
+    })
+    warehouseIds.set(qc.id, warehouseId)
   }
 
-  const internalEdges: FlowEdge[] = []
-  const nodes = flow.nodes.flatMap(node => {
-    const link = links.get(node.id)
-    if (!link || node.type !== 'department') return [node]
-    internalEdges.push({
-      id: link.edgeId, edge_type: 'polyline', source_node_id: link.qcId, target_node_id: link.warehouseId,
-    })
-    return [
-      { ...node, department_code: 'qc', label: 'QC部', requires_warehouse_receipt: undefined, operation_owner_id: undefined },
-      {
-        id: link.warehouseId, type: 'department' as const, department_code: 'warehouse', label: '入库', x: node.x, y: node.y,
-        operation_owner_id: node.id, requires_warehouse_receipt: true as const,
-      },
-    ]
-  })
-  const edges = flow.edges.map(edge => {
-    const source = links.get(edge.source_node_id)
-    return source ? withSource(edge, source.warehouseId) : edge
-  })
-  return { ...flow, nodes, edges: [...edges, ...internalEdges] }
+  return {
+    ...flow,
+    nodes: insertAt([...flow.nodes], nodes),
+    edges: insertAt(flow.edges.map(edge => {
+      const source = warehouseIds.get(edge.source_node_id)
+      return source ? withSource(edge, source) : edge
+    }), edges),
+  }
 }

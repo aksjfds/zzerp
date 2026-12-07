@@ -7,12 +7,11 @@ from modules.errors import DomainError
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrderMovement,
-    GrindingAssignment,
+    WorkshopAssignment,
     OutsourceDispatch,
     OutsourceReturn,
     PurchaseOrder,
     PurchaseReceipt,
-    QcAssignment,
     QcInspection,
     QcReceipt,
     QcRepairCase,
@@ -22,7 +21,7 @@ from modules.planning.persistence import (
     WarehousePick,
 )
 
-OPERATION_MODELS = {'cleanup_receipt': WarehouseLot, 'qc_receipt': QcReceipt, 'qc_assignment': QcAssignment, 'assignment': GrindingAssignment, 'movement': DepartmentWorkOrderMovement, 'inspection': QcInspection,
+OPERATION_MODELS = {'cleanup_receipt': WarehouseLot, 'qc_receipt': QcReceipt, 'qc_assignment': WorkshopAssignment, 'assignment': WorkshopAssignment, 'movement': DepartmentWorkOrderMovement, 'inspection': QcInspection,
                     'rework': QcReworkEvent, 'warehouse': WarehousePick,
                     'outsource': OutsourceDispatch, 'outsource_return': OutsourceReturn,
                     'manual_stock': WarehouseLot, 'frozen_receipt': WarehouseLot, 'purchase': PurchaseOrder, 'purchase_receipt': PurchaseReceipt}

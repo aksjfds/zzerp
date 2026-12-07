@@ -8,7 +8,7 @@ const modalDialog = ref<DialogInstance>()
 
 const emit = defineEmits<{ close: []; saved: [] }>()
 const products = ref<WarehouseCatalog['data']>([]), materials = ref<WarehouseCatalog['data']>([])
-const versions = ref<WarehouseCatalog['versions']>([]), departments = ref<WarehouseCatalog['departments']>([])
+const versions = ref<WarehouseCatalog['versions']>([])
 const productId = ref<number>(), version = ref<number>(), materialKey = ref<string>(), checkpointId = ref<string>()
 const checkpoints = ref<WarehouseCheckpoint[]>([]), finishedKey = ref('')
 const stockLocation = ref<StockLocation>('transit'), processingStatus = ref(''), quantity = ref(1), note = ref('')
@@ -16,9 +16,8 @@ const isFinished = computed(() => !!finishedKey.value && materialKey.value === f
 const materialChoices = computed(() => finishedKey.value ? [...materials.value, { key: finishedKey.value, label: '成品' }] : materials.value)
 const checkpointChoices = computed(() => checkpoints.value.filter(row => row.material_key === materialKey.value))
 function checkpointLabel(row: WarehouseCheckpoint) {
-  const name = departments.value.find(item => item.code === row.department_code)?.name || row.department_code
-  return checkpointChoices.value.filter(item => item.department_code === row.department_code).length > 1
-    ? `${name} · 第${row.department_occurrence}次` : name
+  return checkpointChoices.value.filter(item => item.operation_name === row.operation_name).length > 1
+    ? `${row.operation_name} · 第${row.department_occurrence}次` : row.operation_name
 }
 const catalogLoading = ref(false), productLoading = ref(false), saving = ref(false), error = ref('')
 let active = true, productRevision = 0, catalogRevision = 0
@@ -51,7 +50,7 @@ async function loadCatalog(selectedVersion?: number) {
     const data = await queryManualStockChoices('', productId.value, selectedVersion, request.signal)
     if (!active || current !== catalogRevision) return
     materials.value = data.data; checkpoints.value = data.checkpoints; finishedKey.value = data.finished_material_key
-    versions.value = data.versions; version.value = data.version ?? undefined; departments.value = data.departments
+    versions.value = data.versions; version.value = data.version ?? undefined
   } catch (cause) {
     if (active && current === catalogRevision && !request.signal.aborted) error.value = getApiErrorDetail(cause)?.message || '版本物料加载失败'
   } finally { if (active && current === catalogRevision) catalogLoading.value = false }

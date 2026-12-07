@@ -27,20 +27,21 @@ GROUPS = (
     ('冻结、完工及配件转仓', PRODUCTION - {'warehouse'}, {
         p.TRANSFER_CREATE: '创建冻结或完成转仓票', p.TRANSFER_CONFIRM: '确认冻结或完成转仓',
     }),
-    ('冻结、完工及配件转仓', {'assembly', 'laser'}, {p.COMPONENT_TRANSFER: '创建配件转仓票'}),
+    ('冻结、完工及配件转仓', {'assembly'}, {p.COMPONENT_TRANSFER: '创建配件转仓票'}),
     ('撤回已办操作', PRODUCTION - {'warehouse'}, {p.REVOKE_PERMISSIONS['issue']: '撤回出料'}),
     ('撤回已办操作', PRODUCTION - {'stamp', 'qc'}, {p.REVOKE_PERMISSIONS['receipt']: '撤回到料'}),
     ('撤回已办操作', PRODUCTION, {p.REVOKE_PERMISSIONS['rework']: '撤回返修操作'}),
     ('单据打印与报表', PRODUCTION, {p.DOCUMENT_PRINT: '打印或重打单据'}),
     ('单据打印与报表', REPORTING, {p.REPORT_EXPORT: '导出出料报表'}),
-    ('磨房派工与计件', {'grinding'}, {
-        p.GRIND_ASSIGN: '创建磨房派工', p.GRIND_ISSUE: '创建派工出料票', p.GRIND_STATS: '查看工人计件及质检',
+    ('车间派工', {'stamp', 'machining', 'surface'}, {
+        p.GRIND_ASSIGN: '创建车间派工', p.GRIND_ISSUE: '创建派工出料票',
     }),
-    ('工人和工艺档案', {'grinding'}, {
-        p.GRIND_WORKER_MANAGE: '维护磨房工人', p.GRIND_PROCESS_MANAGE: '维护磨房工艺',
+    ('磨房计件', {'surface'}, {p.GRIND_STATS: '查看工人计件及质检'}),
+    ('工人和工艺档案', {'stamp', 'machining', 'surface', 'qc'}, {
+        p.GRIND_WORKER_MANAGE: '维护车间工人', p.GRIND_PROCESS_MANAGE: '维护车间工艺',
     }),
-    ('撤回已办操作', {'grinding'}, {p.REVOKE_PERMISSIONS['assignment']: '撤回磨房派工'}),
-    ('单据打印与报表', {'grinding'}, {
+    ('撤回已办操作', {'stamp', 'machining', 'surface'}, {p.REVOKE_PERMISSIONS['assignment']: '撤回派工'}),
+    ('单据打印与报表', {'surface'}, {
         p.REPORT_PERMISSIONS['grinding_workers'][0]: '查看磨房工人质检表',
         p.REPORT_PERMISSIONS['grinding_workers'][1]: '导出磨房工人质检表',
     }),
@@ -55,7 +56,6 @@ GROUPS = (
         p.QC_GOOD: '创建合格料出料票', p.QC_SCRAP: '创建单笔报废出料票', p.QC_SCRAP_BATCH: '创建批量报废出料票',
         p.QC_SCRAP_CONFIRM: '确认报废出料',
     }),
-    ('工人和工艺档案', {'qc'}, {p.QC_WORKER_MANAGE: '维护质检工人'}),
     ('撤回已办操作', {'qc'}, {
         p.REVOKE_PERMISSIONS['qc_receipt']: '撤回质检到料',
         p.REVOKE_PERMISSIONS['qc_assignment']: '撤回质检派工', p.REVOKE_PERMISSIONS['inspection']: '撤回质检',
@@ -159,7 +159,7 @@ BASIC_GROUPS = (
     ('发起返修与办理返修交接', {'qc'}, (
         p.QC_REPAIR_ORIGINAL, p.QC_REPAIR_CROSS, p.REPAIR_RECEIVE, p.REPAIR_RETURN, p.REPAIR_CONFIRM,
     )),
-    ('磨房派工与计件出料', {'grinding'}, (p.GRIND_ASSIGN, p.GRIND_ISSUE)),
+    ('车间派工与出料', {'stamp', 'machining', 'surface'}, (p.GRIND_ASSIGN, p.GRIND_ISSUE)),
     ('分派质检与登记结果', {'qc'}, (p.QC_ASSIGN, p.QC_INSPECT, p.QC_REINSPECT)),
     ('办理报废料出料', {'qc'}, (p.QC_SCRAP, p.QC_SCRAP_BATCH, p.QC_SCRAP_CONFIRM)),
     ('办理委外加工及返修', {'outsource'}, (
@@ -171,7 +171,7 @@ BASIC_GROUPS = (
     )),
     ('无来源入库', {'warehouse'}, (p.WAREHOUSE_MANUAL,)),
     ('确认或取消销售出库', {'warehouse'}, (p.WAREHOUSE_SALE_CONFIRM, p.WAREHOUSE_SALE_CANCEL)),
-    ('维护工人或工艺', {'grinding', 'qc'}, (p.GRIND_WORKER_MANAGE, p.GRIND_PROCESS_MANAGE, p.QC_WORKER_MANAGE)),
+    ('维护工人或工艺', {'stamp', 'machining', 'surface', 'qc'}, (p.GRIND_WORKER_MANAGE, p.GRIND_PROCESS_MANAGE)),
     ('撤回已登记业务', PRODUCTION, tuple(dict.fromkeys(p.REVOKE_PERMISSIONS.values()))),
     ('打印单据与查阅、导出报表', PRODUCTION - {'warehouse'}, (
         p.DOCUMENT_PRINT, *(code for report in p.REPORT_PERMISSIONS.values() for code in report),
@@ -200,7 +200,7 @@ BASIC_GROUPS = (
 )
 
 SUPERVISOR_DEFAULTS = frozenset(p.REVOKE_PERMISSIONS.values()) | {
-    p.GRIND_WORKER_MANAGE, p.GRIND_PROCESS_MANAGE, p.QC_WORKER_MANAGE, p.WAREHOUSE_MANUAL,
+    p.GRIND_WORKER_MANAGE, p.GRIND_PROCESS_MANAGE, p.WAREHOUSE_MANUAL,
     p.WAREHOUSE_SALE_CONFIRM, p.WAREHOUSE_SALE_CANCEL, p.ORDER_CLOSE, p.PLAN_CONFIRM, p.PLAN_UNCONFIRM,
     p.PLAN_COMPLETE, p.PLAN_CANCEL, p.PLAN_DELETE, p.PLAN_FREEZE, p.PLAN_UNFREEZE,
     p.PRODUCT_VERSION_PUBLISH, p.PRODUCT_VERSION_DISABLE,

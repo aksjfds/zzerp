@@ -19,7 +19,7 @@ def matching_material_orders(keyword="", plan_no="", *, search=""):
     term = keyword.strip()
     statement = select(order.id).join(ProductionPlan, ProductionPlan.id == order.production_plan_id).join(
         Product, Product.id == order.product_id
-    ).join(route, (route.production_plan_id == order.production_plan_id) & (route.product_id == order.product_id)
+    ).join(route, (route.production_plan_id == order.production_plan_id) & (route.plan_item_id == order.plan_item_id)
         & (route.material_node_id == order.material_node_id) & (route.department_node_id == order.department_node_id)).where(or_(*[
         field.icontains(term, autoescape=True) for field in (
             Product.factory_code, Product.product_name, route.part_no, route.part_name)

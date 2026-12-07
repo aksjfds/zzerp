@@ -17,7 +17,7 @@ SCHEMA_FILES = _files("schema", (
     "03_products_versions_bom_and_routes.sql",
     "04_customer_orders.sql",
     "05_production_plans_and_work_orders.sql",
-    "06_grinding_workers_processes_and_assignments.sql",
+    "06_workshop_staff_and_assignments.sql",
     "07_material_handoffs_and_department_ledger.sql",
     "08_qc_inspections_and_rework.sql",
     "09_warehouse_stock_and_handoff_allocations.sql",

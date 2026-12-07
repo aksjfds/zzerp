@@ -1,6 +1,8 @@
 import hashlib
 import secrets
 
+from domain.production_operations import department_operations
+
 from modules.identity.persistence import User
 from modules.identity.permissions import account_department, account_permissions
 from modules.identity.repository import find_user_for_login
@@ -23,7 +25,8 @@ def verify_password(password: str, encoded: str) -> bool:
         return False
 
 
-def serialize_user(user: User) -> dict:
+def serialize_user(user: User, workshop_codes: list[str] | None, execution_codes: list[str] | None) -> dict:
+    is_production_clerk = user.department_code is not None and user.position == 'clerk'
     return {
         "id": user.id,
         "username": user.username,
@@ -31,6 +34,9 @@ def serialize_user(user: User) -> dict:
         "is_system": user.is_system,
         "role": user.role,
         "department_code": user.department_code,
+        "operation_codes": department_operations(user.department_code),
+        "workshop_codes": sorted(workshop_codes or ()) if is_production_clerk else None,
+        "execution_target_codes": sorted(execution_codes or ()) if is_production_clerk else None,
         "account_department": account_department(user),
         "position": user.position,
         "permissions": account_permissions(user),

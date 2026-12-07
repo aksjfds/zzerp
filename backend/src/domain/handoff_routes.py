@@ -11,7 +11,7 @@ class HandoffRoutes:
     successors: dict[tuple[str, str], frozenset[tuple[str, str]]]
 
 
-def department_occurrences(routes: HandoffRoutes, departments: dict[str, str], ranks: dict[str, int]):
+def department_occurrences(routes: HandoffRoutes, departments: dict[str, str | tuple[str, str | None]], ranks: dict[str, int]):
     predecessors = {key: set() for key in routes.successors}
     for source, targets in routes.successors.items():
         for target in targets:

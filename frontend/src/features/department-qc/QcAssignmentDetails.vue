@@ -11,6 +11,7 @@ const emit = defineEmits<{ inspect: [assignment: QcAssignment] }>()
     <h3>派工明细</h3>
     <ResizableTable width-key="qc.materials.assignments" :data="receipt.assignments" row-key="id" size="small">
       <ElTableColumn label="质检工人" prop="worker_name" min-width="140" />
+      <ElTableColumn label="检验工艺" prop="process_name" min-width="120" />
       <ElTableColumn label="质检数量" prop="quantity" min-width="110" />
       <ElTableColumn label="操作" min-width="105">
         <template #default="{ row }">

@@ -1,12 +1,15 @@
 """Live obligations derived from frozen holdings and pending sales handoffs."""
 
 from database import SessionLocal
+from domain.production_operations import selected_operations
+from domain.production_scope import execution_scope
 from domain.time import business_iso
 from query_filters import time_ordering
 from sqlalchemy import func, select
 
 from modules.errors import DomainError
 from modules.planning.current_records import select_current
+from modules.planning.handoff_access import handoff_side_filter
 from modules.planning.handoff_reservations import pending_rework_returns
 from modules.planning.material_balances import held_components
 from modules.planning.persistence import (
@@ -23,7 +26,7 @@ from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
     material_labels,
-    order_department_filter,
+    order_scope_filter,
 )
 from modules.planning.sales_dispatch import serialize_sales_tickets
 from modules.planning.work_orders import serialize_work_orders
@@ -32,6 +35,7 @@ FROZEN_TRANSFER_NOTE = '生产计划已冻结，\n请将物料转到仓库'
 
 
 def frozen_repair_todos(session, scope):
+    targets = execution_scope(scope)
     returned = select_current(QcReworkEvent.id).where(QcReworkEvent.ticket_id == QcRepairCase.id,
         QcReworkEvent.action == 'return').correlate(QcRepairCase).exists()
     rows = session.execute(select_current(QcReworkEvent, QcRepairCase, DepartmentWorkOrder, ProductionPlan).select_from(QcReworkEvent)
@@ -39,8 +43,9 @@ def frozen_repair_todos(session, scope):
         .join(DepartmentWorkOrder, DepartmentWorkOrder.id == QcInspection.work_order_id)
         .join(ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
         .join(ProductionPlanItem, (ProductionPlanItem.production_plan_id == DepartmentWorkOrder.production_plan_id)
-            & (ProductionPlanItem.product_id == DepartmentWorkOrder.product_id)).where(
-            QcReworkEvent.action == 'receive', QcInspection.repair_department_code == scope,
+            & (ProductionPlanItem.plan_item_id == DepartmentWorkOrder.plan_item_id)).where(
+            QcReworkEvent.action == 'receive', QcInspection.repair_department_code.in_(selected_operations(scope)),
+            QcInspection.repair_department_code.in_(targets) if targets is not None else True,
             ProductionPlanItem.freeze_note.is_not(None), ProductionPlan.status.in_(('confirmed', 'completed')), ~returned).order_by(QcReworkEvent.id)).all()
     labels = material_labels(session, {order.id for _, _, order, _ in rows})
     pending = pending_rework_returns(session, {case.id for _, case, _, _ in rows})
@@ -59,7 +64,8 @@ def department_todos(page, page_size, *, department_scope, table_filters=None):
     with SessionLocal() as session:
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
         if department_scope == 'warehouse':
-            query = select(DepartmentHandoffTicket).where(DepartmentHandoffTicket.kind == 'sales', DepartmentHandoffTicket.status == 'pending')
+            query = select(DepartmentHandoffTicket).where(DepartmentHandoffTicket.kind == 'sales', DepartmentHandoffTicket.status == 'pending',
+                handoff_side_filter(department_scope, incoming=False))
             total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
             tickets = list(session.scalars(query.order_by(*time_ordering(table_filters, {'created_at': DepartmentHandoffTicket.created_at}, (DepartmentHandoffTicket.id,))).offset((page - 1) * page_size).limit(page_size)))
             sales = serialize_sales_tickets(session, [ticket.id for ticket in tickets])
@@ -71,9 +77,9 @@ def department_todos(page, page_size, *, department_scope, table_filters=None):
         pairs = session.execute(select(DepartmentWorkOrder, ProductionPlan).join(ProductionPlan,
             ProductionPlan.id == DepartmentWorkOrder.production_plan_id).join(ProductionPlanItem,
             (ProductionPlanItem.production_plan_id == DepartmentWorkOrder.production_plan_id)
-            & (ProductionPlanItem.product_id == DepartmentWorkOrder.product_id)).where(
+            & (ProductionPlanItem.plan_item_id == DepartmentWorkOrder.plan_item_id)).where(
             ProductionPlan.status.in_(('confirmed', 'completed')), ProductionPlanItem.freeze_note.is_not(None),
-            order_department_filter(department_scope)).order_by(DepartmentWorkOrder.id)).all()
+            order_scope_filter(department_scope)).order_by(DepartmentWorkOrder.id)).all()
         repairs = frozen_repair_todos(session, department_scope)
         if not pairs:
             return sorted_todos(repairs, table_filters)[(page - 1) * page_size:page * page_size], len(repairs)

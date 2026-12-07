@@ -7,20 +7,20 @@ import PageHeader from '@/shared/layout/PageHeader.vue'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import { getApiErrorDetail } from '@/api/request'
 import { queryOrderPlanLinks, type OrderPlanLink } from '../api/plans'
-import OrderPlanCreateDialog from '../components/OrderPlanCreateDialog.vue'
 import ProductionPlansCard from '../components/ProductionPlansCard.vue'
 import PlanEditor from '../components/PlanEditor.vue'
 
 const auth = useAuthStore()
 const tab = ref(auth.hasPermission('order:view') ? 'orders' : 'production')
 const creating = ref<CustomerOrder>()
+const productionEditorBusy = ref(false)
 const plansRefreshVersion = ref(0)
 const stockRefreshVersion = ref(0), stockCreating = ref(false), stockEditorBusy = ref(false)
 function stockCreated() {
   stockCreating.value = false
   stockRefreshVersion.value++
 }
-const focusPlan = ref<{ planId: number; productId: number }>()
+const focusPlan = ref<{ planId: number; planItemId: number }>()
 const focusOrder = ref<{ orderId: number }>()
 const planLinks = ref<OrderPlanLink[]>([])
 const linksLoading = ref(false), linksError = ref('')
@@ -29,7 +29,7 @@ let linksRequest: AbortController | undefined
 const linksByProduct = computed(() => {
   const grouped = new Map<string, OrderPlanLink[]>()
   for (const link of planLinks.value) {
-    const key = `${link.customer_order_id}:${link.product_id}`
+    const key = `${link.customer_order_id}:${link.customer_order_item_id}`
     const links = grouped.get(key) || []
     links.push(link)
     grouped.set(key, links)
@@ -57,7 +57,7 @@ function ordersLoaded(orders: CustomerOrder[]) {
 }
 
 function showPlan(link: OrderPlanLink) {
-  focusPlan.value = { planId: link.plan_id, productId: link.product_id }
+  focusPlan.value = { planId: link.plan_id, planItemId: link.plan_item_id }
   tab.value = 'production'
 }
 function showOrder(orderId: number) {
@@ -71,7 +71,7 @@ function planCreated() {
 }
 
 function createPlan(order: CustomerOrder) {
-  if (order.is_closed || !auth.hasPermission(PLAN_PERMISSIONS.add)) return
+  if (order.is_closed || !order.items.length || !auth.hasPermission(PLAN_PERMISSIONS.add)) return
   creating.value = order
 }
 onBeforeUnmount(() => linksRequest?.abort())
@@ -87,13 +87,13 @@ onBeforeUnmount(() => linksRequest?.abort())
           <template #product-plans="{ order, product }">
             <span v-if="linksLoading">加载中</span>
             <div v-else class="plan-links">
-              <ElButton v-for="link in linksByProduct.get(`${order.id}:${product.product_id}`) || []" :key="link.plan_id"
-                link type="primary" @click="showPlan(link)">{{ link.plan_no }}</ElButton>
-              <span v-if="!linksByProduct.has(`${order.id}:${product.product_id}`)">—</span>
+              <ElButton v-for="link in linksByProduct.get(`${order.id}:${product.id}`) || []" :key="link.plan_item_id"
+                link type="primary" @click="showPlan(link)">{{ link.plan_no }} · {{ link.version_value }}</ElButton>
+              <span v-if="!linksByProduct.has(`${order.id}:${product.id}`)">—</span>
             </div>
           </template>
           <template v-if="auth.hasPermission(PLAN_PERMISSIONS.add)" #order-actions="{ order }">
-            <ElButton link type="primary" :disabled="order.is_closed" @click="createPlan(order)">创建计划</ElButton>
+            <ElButton link type="primary" :disabled="order.is_closed || !order.items.length" @click="createPlan(order)">创建计划</ElButton>
           </template>
         </CustomerOrdersCard>
       </ElTabPane>
@@ -104,8 +104,12 @@ onBeforeUnmount(() => linksRequest?.abort())
         </ProductionPlansCard>
       </ElTabPane>
     </ElTabs>
-    <OrderPlanCreateDialog v-if="creating" :key="creating.id" :order="creating"
-      @close="creating = undefined" @saved="planCreated" />
+    <ElDialog :model-value="!!creating" title="创建生产计划" width="min(820px, 94vw)" align-center
+      :close-on-click-modal="!productionEditorBusy" :close-on-press-escape="!productionEditorBusy" :show-close="!productionEditorBusy"
+      @update:model-value="(visible: boolean) => { if (!visible) creating = undefined }">
+      <PlanEditor v-if="creating" :key="creating.id" :order="creating" fixed-kind
+        @busy="productionEditorBusy = $event" @saved="planCreated" />
+    </ElDialog>
     <ElDialog v-model="stockCreating" title="创建备料计划" width="min(640px, 94vw)" align-center destroy-on-close
       :show-close="!stockEditorBusy" :close-on-click-modal="!stockEditorBusy" :close-on-press-escape="!stockEditorBusy">
       <PlanEditor v-if="stockCreating" initial-kind="stock" fixed-kind @busy="stockEditorBusy = $event" @saved="stockCreated" />

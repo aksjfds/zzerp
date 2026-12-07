@@ -1,33 +1,39 @@
 import type LogicFlow from '@logicflow/core'
-import type { ProductionDepartment } from '@/features/production-departments'
+import type { ProductionOperation } from '@/features/production-departments'
 import { processFlowDisplayLabel } from '@/shared/process-flow/appearance'
+import { inspectionTypes } from '@/shared/process-flow/types'
+import { outsourceNodeLabel, outsourceProcessOf, outsourceProcesses } from '@/shared/outsourcing/processes'
 
-const departmentOrder = ['stamp', 'purchase', 'cnc', 'grinding', 'vibration', 'assembly', 'laser', 'outsource', 'finished', 'qc', 'warehouse']
+export type NodeChoiceKind = 'qc' | 'outsource' | 'warehouse'
 
-export function orderedProcessDepartments(departments: ProductionDepartment[]) {
-  const byCode = new Map(departments.map(department => [department.code, department]))
-  return departmentOrder.flatMap(code => {
-    const department = byCode.get(code)
-    if (!department) return []
-    return [department]
-  })
+export const nodeChoices: Record<NodeChoiceKind, { title: string; options: { value: string; label: string }[] }> = {
+  qc: { title: '选择检验类型', options: inspectionTypes.map(value => ({ value, label: value })) },
+  outsource: { title: '选择外发工序', options: outsourceProcesses.map(value => ({ value, label: outsourceNodeLabel(value) })) },
+  warehouse: { title: '选择入库类型', options: [{ value: 'warehouse', label: '物料入库' }, { value: 'finished', label: '成品入库' }] },
 }
 
-export function processDepartmentNodeConfig(department: ProductionDepartment): LogicFlow.NodeConfig {
+export function currentNodeChoice(code: unknown, label: string, inspection: unknown) {
+  if (code === 'warehouse' || code === 'finished') return { kind: 'warehouse' as const, value: code }
+  if (code === 'qc') return { kind: 'qc' as const, value: inspectionTypes.find(type => type === inspection) }
+  if (code === 'outsource') return { kind: 'outsource' as const, value: outsourceProcessOf(label) }
+}
+
+export function processDepartmentNodeConfig(department: ProductionOperation): LogicFlow.NodeConfig {
   return {
     type: 'department', x: 0, y: 0, text: processDepartmentLabel(department), properties: {
       departmentCode: department.code,
-      ...(department.code === 'warehouse' ? { qcWarehouse: true } : {}),
+      ...(department.code === 'warehouse' ? { requiresWarehouseReceipt: true } : {}),
     },
   }
 }
 
-export function processDepartmentLabel(department: ProductionDepartment) {
-  return processFlowDisplayLabel(department.name, undefined, department.code, department.code === 'warehouse')
+export function processDepartmentLabel(department: ProductionOperation) {
+  return processFlowDisplayLabel(department.name, undefined, department.code)
 }
 
-export function departmentShortcutKey(department: ProductionDepartment, index: number) {
+export function departmentShortcutKey(department: ProductionOperation, index: number) {
   if (department.code === 'qc') return 'q'
   if (department.code === 'warehouse') return 'a'
-  return index === 9 ? '0' : String(index + 1)
+  if (department.code === 'finished') return 'b'
+  return String((index + 1) % 10)
 }

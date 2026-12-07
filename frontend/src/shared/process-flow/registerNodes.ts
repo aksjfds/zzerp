@@ -11,6 +11,7 @@ import {
   PROCESS_FLOW_NODE_ACTIVE, PROCESS_FLOW_NODE_BORDER, processDepartmentColors, processFlowDisplayLabel,
   processFlowNodeAnchors, processFlowNodeSize, processNodeColors,
 } from './appearance'
+import { qcWarehouseAttachment } from './qcWarehouseNodes'
 import { obstacleAwarePoints } from './routePolyline'
 
 const nodeTextAttributes = {
@@ -59,7 +60,7 @@ class ProcessNodeView extends RectNode {
       ]),
       h('g', { className: 'process-node-label', pointerEvents: 'none' },
         h('text', { ...nodeTextAttributes, x: x + PROCESS_FLOW_ICON_WIDTH / 2, y, fontWeight: PROCESS_FLOW_LABEL_WEIGHT },
-          processFlowDisplayLabel(text.value, properties.partDisplayName, properties.departmentCode, properties.qcWarehouse)),
+          processFlowDisplayLabel(text.value, properties.partDisplayName, properties.departmentCode, qcWarehouseAttachment(properties)?.warehouse.department_code)),
       ),
     ])
   }
@@ -85,8 +86,8 @@ export function registerProcessNodes(lf: LogicFlow) {
     get colors() { return processDepartmentColors(this.properties.departmentCode) }
 
     setAttributes() {
-      const { partDisplayName, departmentCode, qcWarehouse } = this.properties
-      const label = processFlowDisplayLabel(this.text.value, partDisplayName, departmentCode, qcWarehouse)
+      const { partDisplayName, departmentCode } = this.properties
+      const label = processFlowDisplayLabel(this.text.value, partDisplayName, departmentCode, qcWarehouseAttachment(this.properties)?.warehouse.department_code)
       const { width, height } = processFlowNodeSize(label)
       this.width = width
       this.height = height

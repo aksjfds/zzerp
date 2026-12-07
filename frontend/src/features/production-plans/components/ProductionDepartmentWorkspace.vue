@@ -82,7 +82,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
       <slot v-if="standalone" />
       <section v-else class="department-execution" v-loading="loading">
         <ElTabs v-model="tab" class="workspace-tabs">
-          <ElTabPane v-if="canView('orders')" :label="separate ? '生产安排' : '部门工单与交接'" name="orders" lazy>
+          <ElTabPane v-if="canView('orders')" :label="separate ? '生产安排' : '工序任务与交接'" name="orders" lazy>
             <DepartmentWorkOrdersPanel ref="orders" :department-code="code"
               :requires-inspection="department.requires_inspection" :query-orders="queryOrders" :hide-handoffs="separate" :readonly-operations="splitMaterials" />
           </ElTabPane>

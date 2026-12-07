@@ -2,12 +2,14 @@
 
 from datetime import datetime, time
 
+from domain.production_scope import execution_scope, workshop_scope
 from domain.outsourcing import OUTSOURCE_PROCESS_NAMES
 from domain.time import BUSINESS_TIMEZONE, business_iso
 from sqlalchemy import func, or_, select, tuple_
 
 from modules.identity.read_api import usernames_by_ids
-from modules.organization.read_api import department_names
+from modules.organization.read_api import operation_names
+from modules.organization.staff_api import workshop_worker_ids
 from modules.planning.current_records import select_current
 from modules.planning.handoff_lifecycle import handoff_number
 from modules.planning.handoff_receipts import enrich_receipts
@@ -19,13 +21,14 @@ from modules.planning.persistence import (
     OutsourceDispatch,
     OutsourceReturn,
     ProductionPlan,
-    QcAssignment,
+    WorkshopAssignment,
     QcInspection,
     QcReceipt,
     QcRepairCase,
     QcReworkEvent,
     WarehousePick,
 )
+from modules.planning.plan_design import order_target_filter
 from modules.planning.quality_queries import order_labels
 from modules.planning.quality_timeline import batch_history, build_batches
 from modules.planning.worker_queries import return_worker_roots, ticket_results
@@ -83,14 +86,16 @@ def issue_rows(session, code, filters, *, offset=0, size=200):
                 'note': f"交出：{row['issue_note'] or '—'}；接收：{row['receipt_note'] or '—'}"}
 
 
-def qc_rows(session, filters, *, offset=0, size=200):
-    statement = select_current(QcAssignment, QcInspection, DepartmentHandoffTicket).outerjoin(
-        QcInspection, QcInspection.assignment_id == QcAssignment.id).join(QcReceipt, QcReceipt.id == QcAssignment.receipt_id).join(
+def qc_rows(session, filters, *, scope, offset=0, size=200):
+    shops = workshop_scope(scope)
+    statement = select_current(WorkshopAssignment, QcInspection, DepartmentHandoffTicket).select_from(WorkshopAssignment).outerjoin(
+        QcInspection, QcInspection.assignment_id == WorkshopAssignment.id).join(QcReceipt, QcReceipt.id == WorkshopAssignment.qc_receipt_id).join(
         DepartmentHandoffTicket, DepartmentHandoffTicket.id == QcReceipt.handoff_id).join(
-        DepartmentWorkOrder, DepartmentWorkOrder.id == QcAssignment.work_order_id).join(
+        DepartmentWorkOrder, DepartmentWorkOrder.id == WorkshopAssignment.work_order_id).join(
         ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
-    statement = dated(order_filter(statement, filters), QcAssignment.created_at, filters)
-    for records in batches(session, statement, QcAssignment.id, QcAssignment.created_at, offset=offset, size=size):
+    statement = dated(order_filter(statement, filters), WorkshopAssignment.created_at, filters).where(
+        order_target_filter(WorkshopAssignment.work_order_id, scope), WorkshopAssignment.workshop_code.in_(shops) if shops is not None else True)
+    for records in batches(session, statement, WorkshopAssignment.id, WorkshopAssignment.created_at, offset=offset, size=size):
         labels = order_labels(session, {row.work_order_id for row, _, _ in records})
         for assignment, inspection, document in records:
             quantities = {key: getattr(inspection, field) if inspection else 0 for key, field in (
@@ -104,7 +109,10 @@ def qc_rows(session, filters, *, offset=0, size=200):
                 'time': business_iso(assignment.created_at), 'inspected_at': business_iso(inspection.created_at) if inspection else None}
 
 
-def outsource_rows(session, filters, *, offset=0, size=200):
+def outsource_rows(session, filters, *, scope, offset=0, size=200):
+    targets = execution_scope(scope)
+    if targets is not None and 'outsource' not in targets:
+        return
     movement = DepartmentWorkOrderMovement
     statement = select_current(OutsourceDispatch, DepartmentWorkOrder, ProductionPlan).outerjoin(
         movement, movement.id == OutsourceDispatch.receipt_id).outerjoin(
@@ -131,7 +139,7 @@ def outsource_rows(session, filters, *, offset=0, size=200):
                 'actor': users[dispatch.actor_user_id], 'note': dispatch.note}
 
 
-def grinding_batches(session, issues, warehouse_roots):
+def grinding_batches(session, issues, warehouse_roots, allowed_workers=None):
     roots = list(session.scalars(select_current(QcInspection.id).where(
         QcInspection.source_ticket_id.in_({ticket for _, ticket in issues}))))
     roots.extend(session.scalars(select_current(QcInspection.id).where(
@@ -140,7 +148,7 @@ def grinding_batches(session, issues, warehouse_roots):
     history, reworks = batch_history(session, roots) if roots else ([], [])
     labels = order_labels(session, {issue.work_order_id for issue, _ in issues} | {r.work_order_id for _, _, r in history})
     users = usernames_by_ids(session, {r.actor_user_id for _, _, r in history} | {e.actor_user_id for _, e in reworks if e})
-    departments = department_names(session)
+    departments = operation_names(session)
     source_records = [(issue, ticket, issue.work_order_id, issue.created_at,
                        [root for root, depth, record in history if depth == 0 and record.source_ticket_id == ticket])
                       for issue, ticket in issues]
@@ -175,6 +183,8 @@ def grinding_batches(session, issues, warehouse_roots):
                 group['quantity'] = str(int(group['quantity']) + missing)
                 group['unsettled_quantity'] = str(int(group['unsettled_quantity']) + missing)
         for worker_id, row in totals.items():
+            if allowed_workers is not None and worker_id not in allowed_workers:
+                continue
             original = issue is not None and worker_id == issue.worker_id
             yield {key: row[key] for key in ('product', 'material', 'plan_no', 'version_value')} | {
                 'worker': names[worker_id], 'process': row['piecework_process'] or '—', 'ticket': row['ticket_no'],
@@ -186,21 +196,29 @@ def grinding_batches(session, issues, warehouse_roots):
                 'basis': '本人经手轮次，跨部门后续不计' if row['first_only'] else '本人经手结果', 'time': business_iso(created)}
 
 
-def grinding_rows(session, filters):
+def grinding_rows(session, filters, *, scope):
+    targets = execution_scope(scope)
+    if targets is not None and 'grinding' not in targets:
+        return
+    selected_workers = workshop_worker_ids(scope)
+    allowed_workers = set(session.scalars(selected_workers)) if selected_workers is not None else None
     workers = select_current(QcReworkEvent.worker_id).where(QcReworkEvent.action == 'return', QcReworkEvent.worker_id.is_not(None))
+    if allowed_workers is not None:
+        workers = workers.where(QcReworkEvent.worker_id.in_(allowed_workers))
     returns = return_worker_roots(workers)
     statement = select_current(DepartmentWorkOrderMovement, DepartmentHandoffTicket.id).join(
         DepartmentHandoffTicket, DepartmentHandoffTicket.issue_movement_id == DepartmentWorkOrderMovement.id).join(
         DepartmentWorkOrder, DepartmentWorkOrder.id == DepartmentWorkOrderMovement.work_order_id).join(
         ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(or_(
-        DepartmentWorkOrderMovement.document_type == 'piecework', DepartmentHandoffTicket.id.in_(select(returns.c.source_ticket_id))))
+        (DepartmentWorkOrderMovement.document_type == 'piecework') & (DepartmentWorkOrderMovement.worker_id.in_(allowed_workers) if allowed_workers is not None else True),
+        DepartmentHandoffTicket.id.in_(select(returns.c.source_ticket_id))))
     statement = dated(order_filter(statement, filters), DepartmentWorkOrderMovement.created_at, filters)
     for records in batches(session, statement, DepartmentWorkOrderMovement.id, DepartmentWorkOrderMovement.created_at):
-        yield from grinding_batches(session, records, [])
+        yield from grinding_batches(session, records, [], allowed_workers)
     statement = select_current(QcInspection, WarehousePick).join(WarehousePick, WarehousePick.id == QcInspection.source_pick_id).join(
         DepartmentWorkOrder, DepartmentWorkOrder.id == QcInspection.work_order_id).join(
         ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(
         QcInspection.id.in_(select(func.min(returns.c.id)).where(returns.c.source_pick_id.is_not(None)).group_by(returns.c.source_pick_id)))
     statement = dated(order_filter(statement, filters), WarehousePick.created_at, filters)
     for records in batches(session, statement, QcInspection.id, WarehousePick.created_at, read_time=lambda row: row[1].created_at):
-        yield from grinding_batches(session, [], records)
+        yield from grinding_batches(session, [], records, allowed_workers)

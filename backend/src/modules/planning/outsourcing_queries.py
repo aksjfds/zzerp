@@ -16,7 +16,7 @@ from modules.planning.persistence import (
     OutsourceDispatch,
     OutsourceReturn,
 )
-from modules.planning.plan_design import order_department_filter
+from modules.planning.plan_design import order_department_filter, order_target_filter
 from modules.planning.quality_queries import order_labels
 
 
@@ -32,7 +32,8 @@ def outsource_receipts(page, page_size, *, department_scope, receipt_id=None, ta
     with SessionLocal() as session:
         query = select_current(DepartmentWorkOrderMovement).join(DepartmentWorkOrder,
             DepartmentWorkOrder.id == DepartmentWorkOrderMovement.work_order_id).where(
-                DepartmentWorkOrderMovement.direction == 'receipt', order_department_filter('outsource'))
+                DepartmentWorkOrderMovement.direction == 'receipt', order_department_filter('outsource'),
+                order_target_filter(DepartmentWorkOrder.id, department_scope))
         if receipt_id is not None:
             query = query.where(DepartmentWorkOrderMovement.id == receipt_id)
         total = session.scalar(select_current(func.count()).select_from(query.subquery())) or 0

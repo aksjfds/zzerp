@@ -15,7 +15,7 @@ from modules.planning.persistence import (
     ProductionPlan,
     WarehouseLot,
 )
-from modules.planning.plan_design import order_department_filter
+from modules.planning.plan_design import order_scope_filter
 from modules.planning.warehouse_dispatch_queries import StockRouteMatcher
 from modules.planning.warehouse_queries import (
     filter_stock_keyword,
@@ -34,7 +34,7 @@ def stock_plan_choices(*, department_scope):
     with SessionLocal() as session:
         plans = session.scalars(select(ProductionPlan).join(DepartmentWorkOrder,
             DepartmentWorkOrder.production_plan_id == ProductionPlan.id).where(
-            ProductionPlan.status == 'confirmed', order_department_filter(department_scope)).distinct().order_by(ProductionPlan.id.desc()))
+            ProductionPlan.status == 'confirmed', order_scope_filter(department_scope)).distinct().order_by(ProductionPlan.id.desc()))
         return [{'id': plan.id, 'plan_no': plan.plan_no} for plan in plans]
 
 
@@ -45,7 +45,7 @@ def plan_stocks(plan_id, page, page_size, *, department_scope, keyword='', date_
         orders = list(session.scalars(select(DepartmentWorkOrder).join(ProductionPlan,
             ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(
             DepartmentWorkOrder.production_plan_id == plan_id, ProductionPlan.status == 'confirmed',
-            order_department_filter(department_scope))))
+            order_scope_filter(department_scope))))
         if not orders:
             raise DomainError('material_request_plan_scope', '该计划没有本部门已确认工单', status_code=403)
         candidate_lots = select(WarehouseLot.id).where(WarehouseLot.stock_location == 'transit',

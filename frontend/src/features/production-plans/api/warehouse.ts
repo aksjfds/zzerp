@@ -45,7 +45,7 @@ export async function dispatchWarehouse(stock: WarehouseStock, target: Warehouse
   })).data
 }
 
-export type WarehouseCheckpoint = { material_key: string; material_node_id: string; department_node_id: string; department_code: string; department_occurrence: number }
+export type WarehouseCheckpoint = { material_key: string; material_node_id: string; department_node_id: string; department_code: string; operation_name: string; department_occurrence: number }
 export type WarehouseCatalog = {
   data: { id?: number; key?: string; label: string }[]
   departments: { code: string; name: string }[]

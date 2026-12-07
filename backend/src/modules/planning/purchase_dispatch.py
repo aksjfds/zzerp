@@ -96,7 +96,7 @@ def create_purchase_dispatch(order_id, payload, *, department_scope, actor_user_
                     frozen_lot_id=lot_id, warehouse_order_id=payload.warehouse_order_id, quantity=quantity,
                     note=payload.note, request_id=payload.request_id if not index else uuid5(payload.request_id, f'purchase-dispatch:{lot_id}'))
                 create_warehouse_handoff_in_session(session, payload.target_work_order_id, command,
-                    actor_user_id=actor_user_id, purchase_dispatch=None if index else signature | {'ticket_count': len(lines)})
+                    actor_user_id=actor_user_id, purchase_issue=True, purchase_dispatch=None if index else signature | {'ticket_count': len(lines)})
             return {'ticket_count': len(lines)}
     except IntegrityError as exc:
         raise DomainError('purchase_dispatch_conflict', '外购出料提交冲突，请刷新后重试', status_code=409) from exc

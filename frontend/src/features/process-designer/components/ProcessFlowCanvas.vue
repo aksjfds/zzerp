@@ -2,40 +2,43 @@
 import { computed, ref, toRaw, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type LogicFlow from '@logicflow/core'
-import type { ProductionDepartment } from '@/features/production-departments'
+import type { ProductionOperation } from '@/features/production-departments'
 import type { BomItem, ProcessFlow } from '../domain/types'
-import { processDepartmentNodeConfig } from '../composables/processDepartmentNodes'
+import { nodeChoices, processDepartmentNodeConfig, type NodeChoiceKind } from '../composables/processDepartmentNodes'
 import { useLogicFlowInstance } from '../composables/useLogicFlowInstance'
 import { PROCESS_FLOW_GRID_SIZE } from '@/shared/process-flow/appearance'
-import { outsourceNodeLabel, outsourceProcesses, type OutsourceProcess } from '@/shared/outsourcing/processes'
+import { qcWarehouseAttachment } from '@/shared/process-flow/qcWarehouseNodes'
 
-const props = defineProps<{ modelValue: ProcessFlow; bomItems: Pick<BomItem, 'id' | 'part_name'>[]; departmentNodes?: ProductionDepartment[]; readonly?: boolean }>()
+const props = defineProps<{ modelValue: ProcessFlow; bomItems: Pick<BomItem, 'id' | 'part_name'>[]; departmentNodes?: ProductionOperation[]; readonly?: boolean; expandQcWarehouse?: boolean }>()
 const emit = defineEmits<{
   'update:modelValue': [flow: ProcessFlow]
 }>()
 const containerRef = ref<HTMLDivElement>()
-const choosingOutsource = ref<{ nodeId: string; process?: OutsourceProcess }>()
-const outsourceDialog = computed({
-  get: () => !!choosingOutsource.value,
-  set: (open: boolean) => { if (!open) choosingOutsource.value = undefined },
+const choiceOptions = ref<HTMLDivElement>()
+const choosing = ref<{ nodeId: string; kind: NodeChoiceKind; value?: string }>()
+const choiceConfig = computed(() => choosing.value && nodeChoices[choosing.value.kind])
+const choiceDialog = computed({
+  get: () => !!choosing.value,
+  set: (open: boolean) => { if (!open) choosing.value = undefined },
 })
 const partNames = computed(() => new Map(props.bomItems.flatMap(part =>
   part.id === undefined ? [] : [[part.id, part.part_name] as const],
 )))
 let emittedFlow: ProcessFlow | undefined
 const {
-  currentFlow, handleKeydown, instance, renderFlow, setReadonly, setOutsourceProcess,
+  currentFlow, handleKeydown, instance, renderFlow, setReadonly, setNodeChoice,
 } = useLogicFlowInstance(containerRef, {
   initialFlow: () => props.modelValue, readonly: () => Boolean(props.readonly),
+  mergeQcWarehouse: () => !props.expandQcWarehouse,
   partNames: () => partNames.value,
   departmentNodes: () => props.departmentNodes ?? [],
   onChange: flow => { emittedFlow = flow; emit('update:modelValue', flow) },
   onConnectionError: message => ElMessage.error(message),
-  onChooseOutsourceProcess: (nodeId, process) => { choosingOutsource.value = { nodeId, process } },
+  onChooseNode: (nodeId, kind, value) => { choosing.value = { nodeId, kind, value } },
 })
 watch(() => props.readonly, value => {
   setReadonly(Boolean(value))
-  if (value) choosingOutsource.value = undefined
+  if (value) choosing.value = undefined
 })
 watch(() => props.modelValue, (flow) => {
   const wasEmitted = toRaw(flow) === emittedFlow
@@ -59,7 +62,7 @@ function dragPart(part: BomItem) {
   const config = partConfig(part)
   if (config) instance.value?.dnd.startDrag(config)
 }
-function dragDepartment(department: ProductionDepartment) {
+function dragDepartment(department: ProductionOperation) {
   if (!props.readonly) instance.value?.dnd.startDrag(processDepartmentNodeConfig(department))
 }
 function add(config?: LogicFlow.NodeConfig) {
@@ -72,39 +75,93 @@ function add(config?: LogicFlow.NodeConfig) {
   lf.focusOn({ id: node.id })
 }
 function addPart(part: BomItem) { add(partConfig(part)) }
-function addDepartment(department: ProductionDepartment) { add(processDepartmentNodeConfig(department)) }
+function addDepartment(department: ProductionOperation) { add(processDepartmentNodeConfig(department)) }
 function focusElement(id?: string) {
-  if (id && instance.value?.getModelById(id)) {
-    instance.value.selectElementById(id)
-    instance.value.focusOn({ id })
-  }
+  const lf = instance.value
+  if (!id || !lf) return
+  const visibleId = lf.getModelById(id) ? id : lf.graphModel.nodes.find(node => {
+    const attachment = qcWarehouseAttachment(node.properties)
+    return attachment?.warehouse.id === id || attachment?.edge.id === id
+  })?.id
+  if (!visibleId) return
+  lf.selectElementById(visibleId)
+  lf.focusOn({ id: visibleId })
 }
-function confirmOutsourceProcess() {
-  const choice = choosingOutsource.value
-  if (!choice?.process) return
-  setOutsourceProcess(choice.nodeId, choice.process)
-  outsourceDialog.value = false
+function confirmNodeChoice() {
+  const choice = choosing.value
+  if (!choice?.value) return
+  setNodeChoice(choice.nodeId, choice.kind, choice.value)
+  choiceDialog.value = false
+}
+
+function handleChoiceKeydown(event: KeyboardEvent) {
+  const choice = choosing.value
+  if (!choice || choice.kind === 'warehouse' || event.defaultPrevented || event.isComposing
+    || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+
+  const index = /^[1-9]$/.test(event.key) ? Number(event.key) - 1 : -1
+  const option = nodeChoices[choice.kind].options[index]
+  if (option) {
+    event.preventDefault()
+    event.stopPropagation()
+    choice.value = option.value
+    const optionButton = choiceOptions.value?.children.item(index)
+    if (optionButton instanceof HTMLButtonElement) optionButton.focus({ preventScroll: true })
+    return
+  }
+
+  if (event.key !== 'Enter' || !choice.value) return
+  const focusedButton = event.target instanceof Element ? event.target.closest('button') : null
+  if (focusedButton && focusedButton.getAttribute('aria-pressed') !== 'true') return
+  event.preventDefault()
+  event.stopPropagation()
+  if (!event.repeat) confirmNodeChoice()
 }
 defineExpose({ dragPart, addPart, dragDepartment, addDepartment, focusElement, getGraphData: currentFlow, renderFlow })
 </script>
 
 <template>
   <div ref="containerRef" class="flow-canvas" :class="{ 'is-readonly': readonly }" @keydown.capture="handleKeydown" />
-  <ElDialog v-model="outsourceDialog" title="选择外发工序" width="min(420px, 94vw)" align-center append-to-body>
-    <ElSelect v-if="choosingOutsource" v-model="choosingOutsource.process" aria-label="外发工序"
-      placeholder="选择外发工序" class="outsource-selector">
-      <ElOption v-for="process in outsourceProcesses" :key="process" :value="process" :label="outsourceNodeLabel(process)" />
+  <ElDialog v-model="choiceDialog" :title="choiceConfig?.title" :width="choosing?.kind === 'warehouse' ? 'min(420px, 94vw)' : 'min(480px, 94vw)'"
+    align-center append-to-body @keydown.capture="handleChoiceKeydown">
+    <ElSelect v-if="choosing?.kind === 'warehouse' && choiceConfig" v-model="choosing.value" :aria-label="choiceConfig.title"
+      :placeholder="choiceConfig.title" class="warehouse-choice">
+      <ElOption v-for="option in choiceConfig.options" :key="option.value" :value="option.value" :label="option.label" />
     </ElSelect>
+    <template v-else-if="choosing && choiceConfig">
+      <div ref="choiceOptions" class="node-choice" role="group" :aria-label="choiceConfig.title">
+        <button v-for="(option, index) in choiceConfig.options" :key="option.value" type="button" class="node-choice__option"
+          :aria-pressed="choosing.value === option.value" :aria-keyshortcuts="String(index + 1)" @click="choosing.value = option.value">
+          <kbd aria-hidden="true">{{ index + 1 }}</kbd>
+          <span>{{ option.label }}</span>
+        </button>
+      </div>
+      <p class="node-choice__hint">数字键选择 · Enter 确认</p>
+    </template>
     <template #footer>
-      <ElButton @click="outsourceDialog = false">取消</ElButton>
-      <ElButton type="primary" :disabled="!choosingOutsource?.process" @click="confirmOutsourceProcess">确认</ElButton>
+      <ElButton @click="choiceDialog = false">取消</ElButton>
+      <ElButton type="primary" :disabled="!choosing?.value" @click="confirmNodeChoice">确认</ElButton>
     </template>
   </ElDialog>
 </template>
 
 <style scoped>
 .flow-canvas { position: relative; min-width: 0; height: clamp(540px, calc(100vh - 240px), 800px); background: #fff; touch-action: none; }
-.outsource-selector { width: 100%; }
+.warehouse-choice { width: 100%; }
+.node-choice { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.node-choice__option {
+  display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px;
+  border: 1px solid var(--erp-border); border-radius: var(--erp-radius); background: var(--el-bg-color);
+  color: var(--erp-text); text-align: left; font: inherit; font-weight: 600; cursor: pointer;
+}
+.node-choice__option:is(:hover, :focus-visible) { background: var(--erp-primary-soft); }
+.node-choice__option[aria-pressed="true"] { border-color: var(--erp-focus); background: var(--erp-primary-soft); color: var(--erp-primary); }
+.node-choice__option kbd {
+  display: grid; place-items: center; width: 24px; height: 24px; flex: none;
+  border-radius: 6px; background: var(--el-fill-color-light); font: inherit; font-size: 12px;
+}
+.node-choice__option[aria-pressed="true"] kbd { background: var(--erp-primary); color: var(--el-color-white); }
+.node-choice__hint { margin: 12px 0 0; color: var(--erp-text-secondary); font-size: 12px; }
 .flow-canvas :deep(.lf-grid > svg) {
   background-color: #fff;
   background-image:

@@ -6,7 +6,7 @@ import { getApiErrorDetail } from '@/api/request'
 import { queryPlanProductDesign } from '../api/plans'
 import type { PlanProductDesign } from '../domain/types'
 
-const props = defineProps<{ planId: number; productId: number }>()
+const props = defineProps<{ planId: number; planItemId: number }>()
 const design = ref<PlanProductDesign>()
 const loading = ref(false)
 const error = ref('')
@@ -17,7 +17,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const result = await queryPlanProductDesign(props.planId, props.productId)
+    const result = await queryPlanProductDesign(props.planId, props.planItemId)
     if (active && current === revision) design.value = result
   } catch (cause) {
     if (active && current === revision) error.value = getApiErrorDetail(cause)?.message || '计划产品设计加载失败'

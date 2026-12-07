@@ -3,11 +3,9 @@ import { DEPARTMENT_REPORT_PERMISSIONS, DEPARTMENT_WORKSPACE_PERMISSIONS } from 
 
 const views = {
   stamp: () => import('@/features/department-stamp').then(module => module.DepartmentView),
-  cnc: () => import('@/features/department-cnc').then(module => module.DepartmentView),
-  grinding: () => import('@/features/department-grinding').then(module => module.DepartmentView),
+  machining: () => import('@/features/department-machining').then(module => module.DepartmentView),
+  surface: () => import('@/features/department-surface').then(module => module.DepartmentView),
   outsource: () => import('@/features/department-outsource').then(module => module.DepartmentView),
-  vibration: () => import('@/features/department-vibration').then(module => module.DepartmentView),
-  laser: () => import('@/features/department-laser').then(module => module.DepartmentView),
   assembly: () => import('@/features/department-assembly').then(module => module.DepartmentView),
   qc: () => import('@/features/department-qc').then(module => module.DepartmentView),
   warehouse: () => import('@/features/department-warehouse').then(module => module.DepartmentView),

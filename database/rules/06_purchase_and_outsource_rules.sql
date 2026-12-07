@@ -1,8 +1,8 @@
 CREATE FUNCTION validate_purchase_order() RETURNS TRIGGER AS $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM department_work_order wo JOIN plan_product_route route
-        ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-            = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+        ON (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+            = (wo.production_plan_id, wo.plan_item_id, wo.material_node_id, wo.department_node_id)
         WHERE wo.id = NEW.work_order_id AND route.department_code = 'purchase') THEN
         RAISE EXCEPTION '采购记录必须关联外购节点工单' USING ERRCODE = '23514';
     END IF;
@@ -35,8 +35,8 @@ FOR EACH ROW EXECUTE FUNCTION validate_purchase_receipt();
 CREATE FUNCTION validate_purchase_movement() RETURNS TRIGGER AS $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM department_work_order wo JOIN plan_product_route route
-        ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-            = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+        ON (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+            = (wo.production_plan_id, wo.plan_item_id, wo.material_node_id, wo.department_node_id)
         WHERE wo.id = NEW.work_order_id AND route.department_code = 'purchase') THEN
         RETURN NEW;
     END IF;
@@ -79,8 +79,8 @@ BEGIN
     SELECT movement.quantity INTO received FROM department_work_order_movement movement
         JOIN department_work_order wo ON wo.id = movement.work_order_id
         JOIN plan_product_route route ON
-            (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-            = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+            (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+            = (wo.production_plan_id, wo.plan_item_id, wo.material_node_id, wo.department_node_id)
         WHERE movement.id = NEW.receipt_id AND movement.revoked_at IS NULL AND movement.direction = 'receipt' AND route.department_code = 'outsource'
         FOR UPDATE OF movement;
     IF received IS NULL OR NEW.quantity + COALESCE((SELECT sum(quantity) FROM outsource_dispatch

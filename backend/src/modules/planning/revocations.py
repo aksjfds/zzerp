@@ -6,18 +6,18 @@ from sqlalchemy import select
 
 from database import SessionLocal
 from modules.errors import DomainError
-from modules.organization.read_api import operating_department
+from domain.production_operations import operating_department
 from modules.planning.current_records import OPERATION_MODELS, select_current
 from modules.planning.handoff_lifecycle import revoke_handoff_operation
+from modules.planning.handoff_reservations import pending_assignment_quantities, pending_movements
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrderMovement,
-    GrindingAssignment,
+    WorkshopAssignment,
     OutsourceDispatch,
     OutsourceReturn,
     PurchaseOrder,
     PurchaseReceipt,
-    QcAssignment,
     QcInspection,
     QcReceipt,
     QcRepairCase,
@@ -25,16 +25,15 @@ from modules.planning.persistence import (
     WarehouseAllocation,
     WarehouseLot,
 )
-from modules.planning.plan_design import route_key, route_references
 from modules.planning.queries import load_plan
 from modules.planning.warehouse_stock import (
     has_stock_commitments,
     stock_commitment_lots,
 )
-from modules.planning.work_order_access import load_scoped_order
+from modules.planning.work_order_access import load_scoped_order, require_execution_target, require_workshop
 
 DIRECT_REVOCATION_DEPENDENCIES = {
-    'qc_receipt': (QcAssignment.receipt_id, '已有QC派工，请先撤回派工与质检'),
+    'qc_receipt': (WorkshopAssignment.qc_receipt_id, '已有QC派工，请先撤回派工与质检'),
     'qc_assignment': (QcInspection.assignment_id, '派工已质检，请先撤回质检'),
     'assignment': (DepartmentWorkOrderMovement.assignment_id, '派工已有出料，请先撤回派工的后续出料'),
     'purchase': (PurchaseReceipt.purchase_order_id, '采购已登记到料，请先撤回采购到料'),
@@ -43,19 +42,13 @@ DIRECT_REVOCATION_DEPENDENCIES = {
 
 
 def operation_source(session, kind, row):
-    if kind in {'qc_receipt', 'qc_assignment'}:
-        return row.work_order_id, 'qc'
+    if kind in {'qc_receipt', 'qc_assignment', 'assignment'}:
+        return row.work_order_id, None
     if kind in {'frozen_receipt', 'cleanup_receipt'}:
         if (row.cleanup_handoff_id if kind == 'cleanup_receipt' else row.frozen_issue_id) is None:
             raise DomainError('operation_missing', '冻结转仓到料不存在', status_code=404)
         return row.warehouse_order_id, 'warehouse'
-    if kind == 'assignment':
-        return row.work_order_id, 'grinding'
     if kind in {'movement', 'inspection'}:
-        if kind == 'movement':
-            order = load_scoped_order(session, row.work_order_id, None)
-            if route_references(session, route_keys={route_key(order)})[route_key(order)].department_code in {'purchase', 'finished'}:
-                return row.work_order_id, 'warehouse'
         return row.work_order_id, None
     if kind == 'purchase':
         return row.work_order_id, 'warehouse'
@@ -126,12 +119,14 @@ def movement_revocation_blockers(session, rows, *, lock_lots=False):
         for row in receipts.values():
             by_order.setdefault(row.work_order_id, []).append(row.id)
         for model, conditions, message in (
-            (GrindingAssignment, (), '此工单已有派工，请先撤回派工及其后续出料'),
+            (WorkshopAssignment, (), '此工单已有派工，请先撤回派工及其后续出料'),
             (movement, (movement.direction == 'issue',), '此工单已有出料，请先撤回工单的后续出料'),
         ):
             order_ids = session.scalars(select_current(model.work_order_id)
                 .where(model.work_order_id.in_(by_order), *conditions).distinct())
             block((operation_id for order_id in order_ids for operation_id in by_order[order_id]), message)
+        block((operation_id for document in pending_movements(session, set(by_order))
+               for operation_id in by_order[document.work_order_id]), '工单存在待确认出料票，请先取消或处理交接')
         block(session.scalars(select_current(OutsourceDispatch.receipt_id).where(OutsourceDispatch.receipt_id.in_(receipts)).distinct()),
               '此笔到料已外发，请先撤回外发')
         remaining = {receipt_id for receipt_id in receipts if result[receipt_id] is None}
@@ -157,6 +152,9 @@ def ledger_revocation_blockers(session, records):
             continue
         dependent = set(session.scalars(select_current(source_id).where(source_id.in_(ids)).distinct()))
         blockers.update({(kind, row_id): message if row_id in dependent else None for row_id in ids})
+    pending = pending_assignment_quantities(session, [row for row in records['assignment'].values() if row.revoked_at is None])
+    for assignment_id in pending:
+        blockers['assignment', assignment_id] = '派工存在待确认出料票，请先取消或处理交接'
     return blockers
 
 
@@ -165,6 +163,8 @@ def check_dependencies(session, kind, row, order, *, lock_lots=True):
         blocker = movement_revocation_blockers(session, (row,), lock_lots=lock_lots)[row.id]
         reject_dependency(blocker is not None, blocker)
         return
+    if kind == 'assignment':
+        reject_dependency(bool(pending_assignment_quantities(session, [row])), '派工存在待确认出料票，请先取消或处理交接')
     if kind in DIRECT_REVOCATION_DEPENDENCIES:
         source_id, message = DIRECT_REVOCATION_DEPENDENCIES[kind]
         found = session.scalar(select_current(source_id).where(source_id == row.id).limit(1)) is not None
@@ -218,8 +218,6 @@ def check_dependencies(session, kind, row, order, *, lock_lots=True):
 def revocation_blocker(session, kind, row, order, *, department_scope, plan_status, blockers):
     if department_scope is None:
         return '业务账号只读，不能撤回'
-    if kind == 'assignment' and department_scope != 'grinding':
-        return '派工仅磨房可撤回'
     if kind == 'inspection' and department_scope != 'qc':
         return '质检记录仅QC可撤回'
     if kind == 'movement' and row.quality_status == 'scrap' and department_scope != 'qc':
@@ -245,6 +243,25 @@ def revocation_blocker(session, kind, row, order, *, department_scope, plan_stat
     return None
 
 
+def require_revocation_scope(session, kind, row, scope):
+    if kind in {'assignment', 'qc_assignment'}:
+        require_workshop(scope, row.workshop_code)
+    elif kind in {'movement', 'inspection'} and row.assignment_id is not None:
+        require_workshop(scope, session.get(WorkshopAssignment, row.assignment_id).workshop_code)
+    if kind == 'rework':
+        repair = session.get(QcRepairCase, row.ticket_id)
+        require_execution_target(scope, session.get(QcInspection, repair.inspection_id).repair_department_code)
+    elif kind in {'outsource', 'outsource_return'}:
+        require_execution_target(scope, 'outsource')
+    elif kind in {'purchase', 'purchase_receipt'}:
+        require_execution_target(scope, 'purchase')
+    elif kind == 'warehouse':
+        operation = session.scalar(select(DepartmentHandoffTicket.department_code).where(DepartmentHandoffTicket.warehouse_pick_id == row.id))
+        require_execution_target(scope, operation)
+    elif kind in {'cleanup_receipt', 'frozen_receipt'}:
+        require_execution_target(scope, 'warehouse')
+
+
 def revoke_operation(kind, operation_id, payload, *, department_scope, actor_user_id, permissions):
     if department_scope is None:
         raise DomainError('revoke_operator_required', '仅所属部门可撤回本部门操作，业务账号只读', status_code=403)
@@ -256,13 +273,14 @@ def revoke_operation(kind, operation_id, payload, *, department_scope, actor_use
     model = OPERATION_MODELS[kind]
     with SessionLocal.begin() as session:
         row = session.get(model, operation_id)
-        if row is None:
+        if row is None or (kind in {'assignment', 'qc_assignment'} and (row.qc_receipt_id is not None) != (kind == 'qc_assignment')):
             raise DomainError('operation_missing', '操作记录不存在', status_code=404)
         p.require_grant(permissions, p.REVOKE_PERMISSIONS[row.direction if kind == 'movement' else kind])
         order_id, required_department = operation_source(session, kind, row)
         order = load_scoped_order(session, order_id, None if required_department else department_scope)
         if required_department is not None and department_scope != required_department:
             raise DomainError('revoke_department_denied', '只能撤回本部门操作', status_code=403)
+        require_revocation_scope(session, kind, row, department_scope)
         plan = load_plan(session, order.production_plan_id, for_update=True)
         row = session.scalar(select(model).where(model.id == operation_id).with_for_update()
             .execution_options(populate_existing=True))
@@ -292,6 +310,7 @@ def manual_stock_blocker(session, row, department_scope):
 
 
 def revoke_manual_stock(operation_id, payload, department_scope, actor_user_id):
+    require_execution_target(department_scope, 'warehouse')
     if department_scope != 'warehouse':
         raise DomainError('warehouse_manual_denied', '仅仓库可撤回无来源入库', status_code=403)
     with SessionLocal.begin() as session:

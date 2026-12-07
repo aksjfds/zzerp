@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from modules.errors import DomainError
-from modules.organization.read_api import department_names, is_warehouse
+from modules.organization.read_api import operation_names, is_warehouse
 from modules.planning.current_records import require_effective, select_current
 from modules.planning.handoff_lifecycle import (
     find_handoff,
@@ -31,9 +31,11 @@ from modules.planning.plan_design import (
 )
 from modules.planning.queries import load_plan
 from modules.planning.stock_metadata import stock_metadata
+from modules.planning.work_order_access import require_execution_target
 
 
 def require_warehouse(department_scope):
+    require_execution_target(department_scope, 'warehouse')
     if not is_warehouse(department_scope):
         raise DomainError('frozen_transfer_warehouse_only', '仅仓库可以查看和接收冻结转仓单', status_code=403)
 
@@ -52,7 +54,7 @@ def pending_transfers(page, page_size, *, department_scope):
         rows = session.execute(statement.order_by(issue.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
         keys = {item_key(order) for _, order, _ in rows}
         contexts, items = handoff_contexts(session, keys), plan_items(session, keys)
-        names = department_names(session)
+        names = operation_names(session)
         numbers = dict(session.execute(select_current(DepartmentHandoffTicket.issue_movement_id, DepartmentHandoffTicket.id)
             .where(DepartmentHandoffTicket.issue_movement_id.in_({movement.id for movement, _, _ in rows}))).all())
         return [{

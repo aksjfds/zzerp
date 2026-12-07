@@ -198,7 +198,7 @@ def update_product_process_flow(
             validate_expected_revision(product.revision, expected_revision)
             locked_versions = version_usage(session, product_id)
             require_editable_design(locked_versions, ensure_version_exists(product, product_version))
-            process_flow = validate_nodes(session, product.id, product_version, process_flow)
+            process_flow = validate_nodes(session, product.id, product_version, process_flow, editing=True)
             validated = validated_flow(process_flow)
             repository.set_process_flow(
                 product,
@@ -232,7 +232,7 @@ def save_product_process_flow_draft(
             validate_expected_revision(product.revision, expected_revision)
             locked_versions = version_usage(session, product_id)
             require_editable_design(locked_versions, ensure_version_exists(product, product_version))
-            process_flow = validate_nodes(session, product.id, product_version, process_flow)
+            process_flow = validate_nodes(session, product.id, product_version, process_flow, editing=True)
             validated = validated_flow(process_flow)
             repository.set_process_flow_draft(product, product_version, validated)
             repository.flush()

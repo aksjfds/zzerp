@@ -100,7 +100,7 @@ CREATE TABLE product_department_route (
     product_id BIGINT NOT NULL REFERENCES product(id) ON DELETE CASCADE,
     material_node_id TEXT NOT NULL,
     department_node_id TEXT NOT NULL,
-    department_code TEXT NOT NULL REFERENCES production_department(code),
+    department_code TEXT NOT NULL REFERENCES production_operation(code),
     PRIMARY KEY (product_id, material_node_id, department_node_id)
 );
 

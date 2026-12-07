@@ -16,7 +16,7 @@ export type { InspectionBatch } from './api/quality'
 export { default as OutsourcingPanel } from './components/OutsourcingPanel.vue'
 export { default as WorkerPieceworkPanel } from './components/WorkerPieceworkPanel.vue'
 export { default as ProductionProgressView } from './views/ProductionProgressView.vue'
-export { departmentWorkOrderQuery, queryDepartmentLedger } from './api/plans'
+export { departmentWorkOrderQuery, queryDepartmentLedger, queryAssignmentOptions } from './api/plans'
 
 export { default as DepartmentReportsView } from './views/DepartmentReportsView.vue'
 

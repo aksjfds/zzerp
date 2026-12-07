@@ -1,6 +1,7 @@
-"""QC receipt, quantity allocation and independent inspector catalogue."""
+"""QC receipt and allocation to authorized inspection staff."""
 
 from database import SessionLocal
+from domain.production_scope import workshop_scope
 from domain.time import business_iso
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -18,12 +19,12 @@ from modules.planning.persistence import (
     DepartmentWorkOrder,
     DepartmentWorkOrderMovement,
     ProductionPlan,
-    QcAssignment,
+    WorkshopAssignment,
     QcInspection,
     QcReceipt,
-    QcWorker,
 )
-from modules.planning.plan_design import material_labels
+from modules.planning.plan_design import material_labels, order_target_filter
+from modules.planning.workshop_assignments import new_assignment, select_assignment_workshop
 from modules.planning.queries import load_plan
 from modules.planning.work_order_access import load_scoped_order
 
@@ -31,28 +32,6 @@ from modules.planning.work_order_access import load_scoped_order
 def require_qc(scope, *, writing=True):
     if scope != 'qc' and (writing or scope is not None):
         raise DomainError('qc_scope', '仅QC部门可操作，业务账号只读', status_code=403)
-
-
-def workers(*, department_scope):
-    require_qc(department_scope, writing=False)
-    with SessionLocal() as session:
-        return [{'id': row.id, 'name': row.name, 'enabled': row.enabled}
-                for row in session.scalars(select(QcWorker).order_by(QcWorker.id))]
-
-
-def save_worker(record_id, payload, *, department_scope):
-    require_qc(department_scope)
-    try:
-        with SessionLocal.begin() as session:
-            row = session.get(QcWorker, record_id, with_for_update=True) if record_id else QcWorker()
-            if row is None:
-                raise DomainError('qc_worker_missing', '工人不存在', status_code=404)
-            row.name, row.enabled = payload.name.strip(), payload.enabled
-            session.add(row)
-            session.flush()
-            return {'id': row.id, 'name': row.name, 'enabled': row.enabled}
-    except IntegrityError as error:
-        raise DomainError('qc_worker_conflict', '工人名称已存在或无效', status_code=409) from error
 
 
 def source_values(document):
@@ -63,11 +42,11 @@ def source_values(document):
     return 'handoff', document.id
 
 
-def lock_qc_order(session, order_id):
-    order = load_scoped_order(session, order_id, 'qc')
+def lock_qc_order(session, order_id, department_scope):
+    order = load_scoped_order(session, order_id, department_scope)
     if load_plan(session, order.production_plan_id, for_update=True).status not in {'confirmed', 'completed'}:
         raise DomainError('qc_plan_closed', '仅已确认或已完成计划允许QC到料及派工收尾', status_code=409)
-    return load_scoped_order(session, order_id, 'qc')
+    return load_scoped_order(session, order_id, department_scope)
 
 
 def receive_material(handoff_id, payload, *, department_scope, actor_user_id):
@@ -77,7 +56,7 @@ def receive_material(handoff_id, payload, *, department_scope, actor_user_id):
             document = find_handoff(session, 'id', handoff_id, lock=False)
             if document.target_department_code != 'qc' or document.target_work_order_id is None:
                 raise DomainError('qc_receipt_source', '交接单不是发给QC的来料', status_code=403)
-            order = lock_qc_order(session, document.target_work_order_id)
+            order = lock_qc_order(session, document.target_work_order_id, department_scope)
             document = find_handoff(session, 'id', handoff_id)
             if document.target_department_code != 'qc' or document.target_work_order_id != order.id:
                 raise DomainError('qc_receipt_source_changed', '交接目标已变化，请刷新', status_code=409)
@@ -108,23 +87,20 @@ def assign_material(receipt_id, payload, *, department_scope, actor_user_id):
             receipt = session.get(QcReceipt, receipt_id)
             if receipt is None:
                 raise DomainError('qc_receipt_missing', 'QC到料不存在', status_code=404)
-            lock_qc_order(session, receipt.work_order_id)
+            lock_qc_order(session, receipt.work_order_id, department_scope)
+            select_assignment_workshop(session, receipt.work_order_id, payload.workshop_code, department_scope)
             session.refresh(receipt)
             require_effective(receipt)
-            old = session.scalar(select(QcAssignment).where(QcAssignment.request_id == payload.request_id))
+            old = session.scalar(select(WorkshopAssignment).where(WorkshopAssignment.request_id == payload.request_id))
             if old is not None:
                 require_effective(old)
-                if (old.receipt_id, old.worker_id, old.quantity, old.note, old.actor_user_id) != (receipt_id, payload.worker_id, payload.quantity, payload.note, actor_user_id):
+                if (old.qc_receipt_id, old.workshop_code, old.worker_id, old.process_id, old.quantity, old.note, old.actor_user_id) != (receipt_id, payload.workshop_code, payload.worker_id, payload.process_id, payload.quantity, payload.note, actor_user_id):
                     raise DomainError('qc_assignment_retry', '提交标识已用于其他派工', status_code=409)
                 return {'id': old.id}
-            allocated = session.scalar(select_current(func.coalesce(func.sum(QcAssignment.quantity), 0)).where(QcAssignment.receipt_id == receipt_id))
+            allocated = session.scalar(select_current(func.coalesce(func.sum(WorkshopAssignment.quantity), 0)).where(WorkshopAssignment.qc_receipt_id == receipt_id))
             if payload.quantity > receipt.quantity - allocated:
                 raise DomainError('qc_assignment_quantity', '派工数量超过此笔到料的未派数量')
-            worker = session.get(QcWorker, payload.worker_id, with_for_update=True)
-            if worker is None or not worker.enabled:
-                raise DomainError('qc_worker_disabled', '请选择启用的QC工人')
-            row = QcAssignment(receipt_id=receipt_id, work_order_id=receipt.work_order_id, worker_id=worker.id,
-                worker_name=worker.name, quantity=payload.quantity, note=payload.note, request_id=payload.request_id, actor_user_id=actor_user_id)
+            row = new_assignment(session, receipt.work_order_id, payload, actor_user_id, receipt_id=receipt_id)
             session.add(row)
             session.flush()
             return {'id': row.id}
@@ -136,16 +112,16 @@ def receipt_rows(page, page_size, *, department_scope):
     require_qc(department_scope, writing=False)
     with SessionLocal() as session:
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
-        query = select_current(QcReceipt, DepartmentHandoffTicket, ProductionPlan).join(
+        query = select_current(QcReceipt, DepartmentHandoffTicket, ProductionPlan).select_from(QcReceipt).join(
             DepartmentHandoffTicket, DepartmentHandoffTicket.id == QcReceipt.handoff_id).join(
             DepartmentWorkOrder, DepartmentWorkOrder.id == QcReceipt.work_order_id).join(
-            ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id)
+            ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(order_target_filter(QcReceipt.work_order_id, department_scope))
         total = session.scalar(select_current(func.count()).select_from(query.subquery())) or 0
         rows = session.execute(query.order_by(QcReceipt.id.desc()).offset((page-1)*page_size).limit(page_size)).all()
-        return serialize_receipts(session, rows), total
+        return serialize_receipts(session, rows, department_scope), total
 
 
-def serialize_receipts(session, rows):
+def serialize_receipts(session, rows, department_scope=None):
     if not rows:
         return []
     labels = material_labels(session, {r.work_order_id for r, _, _ in rows})
@@ -153,17 +129,23 @@ def serialize_receipts(session, rows):
     movement = DepartmentWorkOrderMovement
     issues = {issue.id: issue for issue in session.execute(select(movement.id, movement.document_type, movement.worker_name)
         .where(movement.id.in_(issue_ids)))} if issue_ids else {}
-    assignments = list(session.scalars(select_current(QcAssignment).where(QcAssignment.receipt_id.in_({r.id for r, _, _ in rows})).order_by(QcAssignment.id)))
+    assignments = list(session.scalars(select_current(WorkshopAssignment).where(WorkshopAssignment.qc_receipt_id.in_({r.id for r, _, _ in rows})).order_by(WorkshopAssignment.id)))
     inspected = set(session.scalars(select_current(QcInspection.assignment_id).where(QcInspection.assignment_id.in_({a.id for a in assignments}))))
+    allowed = workshop_scope(department_scope)
+    allocations = {}
+    for assignment in assignments:
+        allocations.setdefault(assignment.qc_receipt_id, []).append(assignment)
     result = []
     for receipt, document, plan in rows:
         source_kind, source_id = source_values(document)
         issue = issues[document.issue_movement_id] if document.issue_movement_id is not None else None
-        children = [{'id': a.id, 'worker_name': a.worker_name, 'quantity': a.quantity, 'inspected': a.id in inspected,
-                     'created_at': business_iso(a.created_at), 'note': a.note} for a in assignments if a.receipt_id == receipt.id]
+        allocated = allocations.get(receipt.id, ())
+        children = [{'id': a.id, 'worker_name': a.worker_name, 'process_name': a.process_name, 'workshop_code': a.workshop_code,
+                     'quantity': a.quantity, 'inspected': a.id in inspected, 'created_at': business_iso(a.created_at), 'note': a.note}
+                    for a in allocated if allowed is None or a.workshop_code in allowed]
         result.append(labels[receipt.work_order_id] | {'id': receipt.id, 'work_order_id': receipt.work_order_id,
             'handoff_no': handoff_number(document.id), 'plan_no': plan.plan_no, 'plan_status': plan.status,
             'document_type': issue.document_type if issue else 'normal', 'worker_name': issue.worker_name if issue else '',
-            'quantity': receipt.quantity, 'available_quantity': receipt.quantity-sum(a['quantity'] for a in children),
+            'quantity': receipt.quantity, 'available_quantity': receipt.quantity - sum(a.quantity for a in allocated),
             'source_kind': source_kind, 'source_id': source_id, 'assignments': children, 'created_at': business_iso(receipt.created_at)})
     return result

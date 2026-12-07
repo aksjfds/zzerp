@@ -21,10 +21,9 @@ const links = computed(() => {
     return [
       ...(auth.hasPermission(DEPARTMENT_WORKSPACE_PERMISSIONS) ? [{ path: `/departments/${encodeURIComponent(department)}/work-orders`, label: '我的工作台', icon: 'progress' as const }] : []),
       ...(auth.hasPermission(DEPARTMENT_REPORT_PERMISSIONS) ? [{ path: `/departments/${encodeURIComponent(department)}/reports`, label: '报表', icon: 'plans' as const }] : []),
-      ...(auth.hasPermission('grinding:statistics') ? [{ path: '/departments/grinding/work-orders?view=workers', label: '工人计件', icon: 'products' as const }] : []),
-      ...(auth.hasPermission(['grinding:workers:manage', 'grinding:processes:manage']) ? [{ path: '/departments/grinding/work-orders?view=catalog', label: '工艺与工人', icon: 'products' as const }] : []),
+      ...(auth.hasPermission('grinding:statistics') ? [{ path: '/departments/surface/work-orders?view=workers', label: '工人计件', icon: 'products' as const }] : []),
+      ...(auth.hasPermission(['grinding:workers:manage', 'grinding:processes:manage']) ? [{ path: `/departments/${encodeURIComponent(department)}/work-orders?view=catalog`, label: '工艺与工人', icon: 'products' as const }] : []),
       ...(auth.hasPermission('qc:workers:statistics') ? [{ path: '/departments/qc/work-orders?view=workers', label: '工人工作情况', icon: 'progress' as const }] : []),
-      ...(auth.hasPermission('qc:workers:manage') ? [{ path: '/departments/qc/work-orders?view=catalog', label: '工人管理', icon: 'products' as const }] : []),
     ]
   }
   return [

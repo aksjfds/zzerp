@@ -5,7 +5,7 @@ from domain.warehouse import finished_source_units
 from sqlalchemy import select
 
 from modules.errors import DomainError
-from modules.organization.read_api import allows_receipts, department_names
+from modules.organization.read_api import allows_receipts, operation_names
 from modules.planning.assignment_totals import load_assignment, remaining_quantity
 from modules.planning.issue_limits import (
     available_components,
@@ -25,7 +25,7 @@ from modules.planning.plan_design import (
     route_references,
 )
 from modules.planning.quality_stock import quality_stock_by_source
-from modules.planning.work_order_access import load_material_order
+from modules.planning.work_order_access import load_material_order, require_workshop
 
 
 def ticket_number(ticket_id):
@@ -57,13 +57,13 @@ def get_handoff_options(order_id, *, department_scope, assignment_id=None, outpu
             raise DomainError('component_transfer_unfrozen', '计划产品冻结后才允许配件转入半成品仓', status_code=409)
         candidates = list(session.scalars(select(DepartmentWorkOrder).where(
             DepartmentWorkOrder.production_plan_id == order.production_plan_id,
-            DepartmentWorkOrder.product_id == order.product_id)))
+            DepartmentWorkOrder.plan_item_id == order.plan_item_id)))
         by_key = {(o.material_node_id, o.department_node_id): o for o in candidates}
         destination_keys = () if frozen else warehouse_destinations if completed else destinations
         if set(destination_keys) - by_key.keys():
             raise DomainError("handoff_target_unarranged", "路线下一步尚未安排工单，请业务部检查计划", status_code=409)
         refs = route_references(session, item_keys={item_key(order)})
-        names = department_names(session)
+        names = context['department_labels']
         department = refs[(*item_key(order), *key)].department_code
         targets = []
         for target_key in sorted(destination_keys):
@@ -75,20 +75,22 @@ def get_handoff_options(order_id, *, department_scope, assignment_id=None, outpu
             occurrence_label = f' · 第{occurrence}次' if occurrence > 1 else ''
             targets.append({"is_warehouse": ref.department_code in {"warehouse", "finished"},
                             "requires_processing_status": department == "qc" and ref.department_code == "warehouse",
-                            "is_finished": finished, "source_units_per_item": factor, "id": target.id, "label": f"{names[ref.department_code]}{occurrence_label} · {'成品' if finished else ref.part_name}",
-                            "department_name": names[ref.department_code],
+                            "is_finished": finished, "source_units_per_item": factor, "id": target.id, "label": f"{names[target.department_node_id]}{occurrence_label} · {'成品' if finished else ref.part_name}",
+                            "department_name": names[target.department_node_id],
                             "can_piecework": department == 'grinding' and ref.department_code == 'qc'})
         department = refs[(*item_key(order), *key)].department_code
         available = (available_components(session, order, context).get(output_material_node_id, 0) if output_material_node_id is not None
                      else available_issue_quantity(session, order, context, department))
         if assignment_id is not None:
             assignment = load_assignment(session, assignment_id, order)
+            require_workshop(department_scope, assignment.workshop_code)
             remaining = remaining_quantity(session, assignment)
             available = min(remaining, available + remaining)
         if output_material_node_id is None and not frozen and not completed:
             quota = plan_output_remaining(session, order, department)
             available = quota if available is None else min(available, quota)
         sources = quality_stock_by_source(session, order.id) if department == 'qc' else {}
-        return {"freeze_to_warehouse": frozen, "warehouse_quality_sources": [{"code": code, "name": names[code], "available_quantity": str(quantity)}
+        source_names = operation_names(session, set(sources))
+        return {"freeze_to_warehouse": frozen, "warehouse_quality_sources": [{"code": code, "name": source_names[code], "available_quantity": str(quantity)}
                     for code, quantity in sorted(sources.items())], "available_scrap_quantity": str(qc_issue_quantity(session, order.id, 'scrap')) if department == 'qc' else None, "targets": targets, "can_receive": allows_receipts(department),
                 "available_issue_quantity": str(available) if available is not None else None}

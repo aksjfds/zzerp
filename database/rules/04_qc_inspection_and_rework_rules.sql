@@ -12,10 +12,9 @@ BEGIN
         END IF;
     ELSE
         SELECT quantity, work_order_id INTO available, expected_order FROM qc_receipt
-            WHERE id = NEW.receipt_id AND revoked_at IS NULL FOR UPDATE;
-        available := available - (SELECT COALESCE(sum(quantity), 0) FROM qc_assignment WHERE receipt_id = NEW.receipt_id AND revoked_at IS NULL);
-        IF available IS NULL OR NEW.work_order_id <> expected_order OR NEW.quantity > available
-            OR NOT EXISTS (SELECT 1 FROM qc_worker WHERE id = NEW.worker_id AND enabled AND name = NEW.worker_name) THEN
+            WHERE id = NEW.qc_receipt_id AND revoked_at IS NULL FOR UPDATE;
+        available := available - (SELECT COALESCE(sum(quantity), 0) FROM workshop_assignment WHERE qc_receipt_id = NEW.qc_receipt_id AND revoked_at IS NULL);
+        IF available IS NULL OR NEW.work_order_id <> expected_order OR NEW.quantity > available THEN
             RAISE EXCEPTION 'QC派工超出未派数量或工人无效' USING ERRCODE = '23514';
         END IF;
     END IF;
@@ -25,7 +24,7 @@ $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER trg_qc_receipt_validate BEFORE INSERT ON qc_receipt FOR EACH ROW EXECUTE FUNCTION validate_qc_receipt_assignment();
 
-CREATE TRIGGER trg_qc_assignment_validate BEFORE INSERT ON qc_assignment FOR EACH ROW EXECUTE FUNCTION validate_qc_receipt_assignment();
+CREATE TRIGGER trg_qc_assignment_validate BEFORE INSERT ON workshop_assignment FOR EACH ROW WHEN (NEW.qc_receipt_id IS NOT NULL) EXECUTE FUNCTION validate_qc_receipt_assignment();
 
 CREATE FUNCTION validate_qc_inspection() RETURNS TRIGGER AS $$
 DECLARE expected_quantity BIGINT;
@@ -33,8 +32,8 @@ BEGIN
     PERFORM plan.id FROM production_plan plan JOIN department_work_order wo ON wo.production_plan_id = plan.id
         WHERE wo.id = NEW.work_order_id FOR UPDATE OF plan;
     IF NOT EXISTS (SELECT 1 FROM department_work_order wo JOIN plan_product_route route
-        ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-        = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+        ON (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+        = (wo.production_plan_id, wo.plan_item_id, wo.material_node_id, wo.department_node_id)
         WHERE wo.id = NEW.work_order_id AND route.department_code = 'qc') THEN
         RAISE EXCEPTION '质检记录必须归属QC工单' USING ERRCODE = '23514';
     END IF;
@@ -43,8 +42,8 @@ BEGIN
     ) THEN
         RAISE EXCEPTION '此来料已登记到料' USING ERRCODE = '23514';
     END IF;
-    SELECT assignment.quantity INTO expected_quantity FROM qc_assignment assignment
-        JOIN qc_receipt receipt ON receipt.id = assignment.receipt_id
+    SELECT assignment.quantity INTO expected_quantity FROM workshop_assignment assignment
+        JOIN qc_receipt receipt ON receipt.id = assignment.qc_receipt_id
         JOIN department_handoff_ticket document ON document.id = receipt.handoff_id
         WHERE assignment.id = NEW.assignment_id AND assignment.revoked_at IS NULL AND receipt.revoked_at IS NULL
             AND assignment.work_order_id = NEW.work_order_id AND document.status = 'received'
@@ -97,7 +96,7 @@ BEGIN
                     AND dispatch.revoked_at IS NULL AND arrival.revoked_at IS NULL;
             SELECT plan.status = 'completed' OR item.freeze_note IS NOT NULL INTO cleanup FROM production_plan plan
                 JOIN department_work_order wo ON wo.production_plan_id = plan.id
-                JOIN production_plan_item item ON item.production_plan_id = wo.production_plan_id AND item.product_id = wo.product_id
+                JOIN production_plan_item item ON item.production_plan_id = wo.production_plan_id AND item.plan_item_id = wo.plan_item_id
                 JOIN qc_inspection inspection ON inspection.work_order_id = wo.id
                 JOIN qc_repair_case ticket ON ticket.inspection_id = inspection.id WHERE ticket.id = NEW.ticket_id;
             IF sent <> returned OR (NOT cleanup AND sent <> NEW.quantity) THEN
@@ -116,8 +115,8 @@ CREATE FUNCTION validate_qc_movement() RETURNS TRIGGER AS $$
 DECLARE available NUMERIC; issued NUMERIC;
 BEGIN
     IF EXISTS (SELECT 1 FROM department_work_order wo JOIN plan_product_route route
-        ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-        = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+        ON (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+        = (wo.production_plan_id, wo.plan_item_id, wo.material_node_id, wo.department_node_id)
         WHERE wo.id = NEW.work_order_id AND route.department_code = 'qc') THEN
         PERFORM plan.id FROM production_plan plan JOIN department_work_order wo ON wo.production_plan_id = plan.id
             WHERE wo.id = NEW.work_order_id FOR UPDATE OF plan;

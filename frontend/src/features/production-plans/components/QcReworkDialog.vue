@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { ElMessage, type DialogInstance } from 'element-plus'
 import { getApiErrorDetail } from '@/api/request'
-import { queryGrindingRecords, type GrindingRecord } from '@/features/grinding'
+import { queryWorkshopRecords, type WorkshopRecord } from '@/features/workshop-catalog'
 import { materialIdentity } from '@/shared/format/materialIdentity'
 import { useAuthStore } from '@/stores/auth'
 import type { HandoffTicket } from '../api/plans'
@@ -14,31 +14,21 @@ const modalDialog = ref<DialogInstance>()
 const props = defineProps<{ ticket: HandoffTicket }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const auth = useAuthStore()
-const workerId = ref<number>(), workerChoices = ref<GrindingRecord[]>([]), workerLoading = ref(false)
-const chooseWorker = computed(() => returning && auth.user?.department_code === 'grinding')
+const workerId = ref<number>(), workerChoices = ref<WorkshopRecord[]>([]), workerLoading = ref(false)
+const chooseWorker = computed(() => returning && props.ticket.target_operation_code === 'grinding' && auth.user?.department_code === 'surface')
 let workerSequence = 0
-
-async function findOriginalWorker(name: string, current: number) {
-  let seen = 0
-  for (let page = 1; active && current === workerSequence; page += 1) {
-    const result = await queryGrindingRecords('workers', page, name, true)
-    const match = result.data.find(worker => worker.enabled && worker.name === name)
-    seen += result.data.length
-    if (match || !result.data.length || seen >= result.total) return match
-  }
-}
 
 async function loadWorkers(keyword = '') {
   const current = ++workerSequence
   workerLoading.value = true
-  const originalName = keyword ? '' : props.ticket.worker_name.trim()
+  const originalId = keyword ? undefined : props.ticket.original_worker_id
   try {
-    const result = await queryGrindingRecords('workers', 1, keyword, true)
+    const result = await queryWorkshopRecords('workers', 1, keyword, true, undefined, { targetCode: 'grinding' })
     if (!active || current !== workerSequence) return
     workerChoices.value = result.data
-    if (!originalName || workerId.value !== undefined) return
-    const original = result.data.find(worker => worker.enabled && worker.name === originalName)
-      ?? (result.total > result.data.length ? await findOriginalWorker(originalName, current) : undefined)
+    if (!originalId || workerId.value !== undefined) return
+    const original = result.data.find(worker => worker.id === originalId)
+      ?? (await queryWorkshopRecords('workers', 1, '', true, undefined, { targetCode: 'grinding', recordId: originalId })).data[0]
     if (!original || !active || current !== workerSequence || workerId.value !== undefined) return
     if (result.data.every(worker => worker.id !== original.id)) workerChoices.value = [original, ...result.data]
     workerId.value = original.id
@@ -113,7 +103,7 @@ async function save() {
       <template v-if="returning">
         <ElFormItem v-if="chooseWorker" label="返修工人" required>
           <ElSelect v-model="workerId" filterable remote :remote-method="loadWorkers" :loading="workerLoading" placeholder="选择实际返修工人">
-            <ElOption v-for="item in workerChoices" :key="item.id" :label="item.name" :value="item.id" />
+            <ElOption v-for="item in workerChoices" :key="item.id" :label="`${item.name} · ${item.workshop_name}`" :value="item.id" />
           </ElSelect>
         </ElFormItem>
         <div class="rework-counts">

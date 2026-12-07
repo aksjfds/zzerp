@@ -16,7 +16,7 @@ export const DEPARTMENT_WORK_ORDER_VIEW = 'department:work-order:view'
 export const HANDOFF_READ_PERMISSIONS = ['handoff:view', 'handoff:history']
 export const DEPARTMENT_WORKSPACE_PERMISSIONS = [
   DEPARTMENT_WORK_ORDER_VIEW, ...HANDOFF_READ_PERMISSIONS, 'material:view', 'todo:view', 'material-request:view',
-  'stock:view', 'ledger:view', 'purchase:view', 'qc:history', 'qc:workers:statistics', 'qc:workers:manage',
+  'stock:view', 'ledger:view', 'purchase:view', 'qc:history', 'qc:workers:statistics',
   'grinding:statistics', 'grinding:workers:manage', 'grinding:processes:manage',
 ]
 export const PROGRESS_VIEW_PERMISSIONS = ['plan:progress', 'handoff:history', 'qc:history', 'stock:view', 'ledger:view', 'outsource:view']

@@ -1,13 +1,13 @@
 import { nextTick, onBeforeUnmount, onMounted, shallowRef, watch, type Ref } from 'vue'
 import LogicFlow from '@logicflow/core'
 import { Control, Menu } from '@logicflow/extension'
-import type { ProductionDepartment } from '@/features/production-departments'
+import type { ProductionOperation } from '@/features/production-departments'
 import { registerProcessNodes } from '@/shared/process-flow/registerNodes'
 import { fromLogicFlowData, toLogicFlowData } from '@/shared/process-flow/adapter'
 import { processRouteNumbers } from '@/shared/process-flow/routeNumbers'
-import { collapseQcWarehouseNodes } from '@/shared/process-flow/qcWarehouseNodes'
 import { PROCESS_FLOW_GRID_SIZE } from '@/shared/process-flow/appearance'
-import { outsourceNodeLabel, outsourceProcessOf, type OutsourceProcess } from '@/shared/outsourcing/processes'
+import { projectQcWarehouseNodes, qcWarehouseAttachment } from '@/shared/process-flow/qcWarehouseNodes'
+import { inspectionType } from '@/shared/process-flow/types'
 import { updateProcessCanvasScale } from '@/shared/process-flow/nodeTextScale'
 import { PROCESS_FLOW_MIN_CANVAS_SCALE, refreshProcessEdgeEndpoints } from '@/shared/process-flow/canvasDisplay'
 import type { ProcessFlow } from '../domain/types'
@@ -15,15 +15,17 @@ import { createCanvasPointerInteractions } from './canvasPointerInteractions'
 import { planAutoConnections } from './processAutoConnect'
 import { replanConnectedEdges, snapNodeToGrid, snapSelectionToGrid } from './processCanvasGrid'
 import { createProcessCanvasKeyboard } from './processCanvasKeyboard'
+import { currentNodeChoice, nodeChoices, type NodeChoiceKind } from './processDepartmentNodes'
 
 type Callbacks = {
   initialFlow: () => ProcessFlow
   partNames: () => ReadonlyMap<number, string>
-  departmentNodes: () => readonly ProductionDepartment[]
+  departmentNodes: () => readonly ProductionOperation[]
   readonly?: () => boolean
+  mergeQcWarehouse: () => boolean
   onChange: (flow: ProcessFlow) => void
   onConnectionError: (message: string) => void
-  onChooseOutsourceProcess: (nodeId: string, process?: OutsourceProcess) => void
+  onChooseNode: (nodeId: string, kind: NodeChoiceKind, value?: string) => void
 }
 
 type SelectedElements = ReturnType<LogicFlow['getSelectElements']>
@@ -181,22 +183,25 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
     return fromLogicFlowData(instance.value.getGraphRawData(), callbacks.partNames())
   }
 
-  function chooseOutsourceProcess(nodeId: string, onlyIfUnset: boolean) {
+  function chooseNode(nodeId: string, onlyIfUnset: boolean) {
     if (callbacks.readonly?.()) return
     const node = instance.value?.getNodeModelById(nodeId)
-    if (node?.properties.departmentCode !== 'outsource') return
-    const process = outsourceProcessOf(node.text.value)
-    if (!onlyIfUnset || !process) callbacks.onChooseOutsourceProcess(nodeId, process)
+    if (!node) return
+    const choice = currentNodeChoice(node.properties.departmentCode, node.text.value, node.properties.inspectionType)
+    if (choice && (!onlyIfUnset || !choice.value)) callbacks.onChooseNode(nodeId, choice.kind, choice.value)
   }
 
-  function setOutsourceProcess(nodeId: string, process: OutsourceProcess) {
+  function setNodeChoice(nodeId: string, kind: NodeChoiceKind, value: string) {
     const lf = instance.value
     const node = lf?.getNodeModelById(nodeId)
-    if (!lf || callbacks.readonly?.() || node?.properties.departmentCode !== 'outsource') return
-    const label = outsourceNodeLabel(process)
-    if (node.text.value === label) return
+    if (!lf || !node || callbacks.readonly?.()) return
+    const current = currentNodeChoice(node.properties.departmentCode, node.text.value, node.properties.inspectionType)
+    const choice = nodeChoices[kind].options.find(option => option.value === value)
+    if (!choice || current?.kind !== kind || current.value === value) return
     editGraph(() => {
-      lf.updateText(nodeId, label)
+      if (kind === 'qc') lf.setProperties(nodeId, { inspectionType: inspectionType(value) })
+      if (kind === 'warehouse') lf.setProperties(nodeId, { departmentCode: value, requiresWarehouseReceipt: value === 'warehouse' })
+      lf.updateText(nodeId, kind === 'warehouse' && value === 'warehouse' ? '入库' : choice.label)
       node.setAttributes()
       refreshProcessEdgeEndpoints(lf, new Set([nodeId]))
       replanConnectedEdges(lf, [nodeId])
@@ -207,7 +212,9 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
     const flow = currentFlow()
     const lf = instance.value
     if (lf && updateRouteNumbers) {
-      const routeNumbers = processRouteNumbers(collapseQcWarehouseNodes(flow).flow)
+      const projection = projectQcWarehouseNodes(flow, callbacks.mergeQcWarehouse())
+      updateGraphProjection(lf, flow, projection)
+      const routeNumbers = processRouteNumbers(projection.flow)
       updateDisplayProperties(() => {
         for (const node of lf.graphModel.nodes) {
           const routeNumber = routeNumbers.get(node.id) ?? null
@@ -217,6 +224,36 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
     }
     callbacks.onChange(flow)
   }
+
+  function updateGraphProjection(lf: LogicFlow, flow: ProcessFlow, projection: ReturnType<typeof projectQcWarehouseNodes>) {
+    const { attachments, visibleNodeIds } = projection
+    const currentNodes = lf.graphModel.nodes
+    if (currentNodes.length === projection.flow.nodes.length && currentNodes.every(node =>
+      qcWarehouseAttachment(node.properties)?.warehouse.id === attachments.get(node.id)?.warehouse.id)) return
+
+    const selected = lf.getSelectElements(true)
+    const combinedEdgeIds = new Map([...attachments].map(([id, attachment]) => [attachment.edge.id, id]))
+    const selectedIds = new Set([
+      ...selected.nodes.map(node => visibleNodeIds.get(node.id) ?? node.id),
+      ...selected.edges.map(edge => combinedEdgeIds.get(edge.id) ?? edge.id),
+    ])
+    updateDisplayProperties(() => {
+      lf.clearSelectElements()
+      lf.graphModel.graphDataToModel(toLogicFlowData(flow, callbacks.partNames(), projection))
+      refreshProcessEdgeEndpoints(lf)
+      for (const id of selectedIds) {
+        if (lf.getModelById(id)) lf.selectElementById(id, true, false)
+      }
+    })
+  }
+
+  watch(callbacks.mergeQcWarehouse, merge => {
+    const lf = instance.value
+    if (!lf) return
+    const flow = currentFlow()
+    updateGraphProjection(lf, flow, projectQcWarehouseNodes(flow, merge))
+    refreshNodeReadability(lf)
+  })
 
   function queueGraphChange(updateRouteNumbers: boolean) {
     routeNumbersDirty ||= updateRouteNumbers
@@ -238,7 +275,7 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
     keyboard.reset()
     const lf = instance.value
     if (lf) {
-      lf.renderRawData(toLogicFlowData(flow, callbacks.partNames()))
+      lf.renderRawData(toLogicFlowData(flow, callbacks.partNames(), projectQcWarehouseNodes(flow, callbacks.mergeQcWarehouse())))
       refreshProcessEdgeEndpoints(lf)
       refreshNodeReadability(lf)
     }
@@ -271,15 +308,15 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
     pointerInteractions.bind(panElement)
     lf.on('node:click', ({ data }) => {
       if (!callbacks.readonly?.()) lf.container.focus({ preventScroll: true })
-      chooseOutsourceProcess(data.id, true)
+      chooseNode(data.id, true)
     })
-    lf.on('node:dbclick', ({ data }) => chooseOutsourceProcess(data.id, false))
+    lf.on('node:dbclick', ({ data }) => chooseNode(data.id, false))
     lf.on('edge:add', () => {
       if (!editingGraph) queueGraphChange(true)
     })
     lf.on('node:add,node:dnd-add', ({ data }) => {
       snapNodeToGrid(lf, data.id)
-      queueMicrotask(() => { if (instance.value === lf) chooseOutsourceProcess(data.id, true) })
+      queueMicrotask(() => { if (instance.value === lf) chooseNode(data.id, true) })
     })
     lf.on('node:drop', ({ data }) => {
       snapSelectionToGrid(lf, data.id)
@@ -336,6 +373,6 @@ export function useLogicFlowInstance(container: Ref<HTMLDivElement | undefined>,
     instance,
     renderFlow,
     setReadonly,
-    setOutsourceProcess,
+    setNodeChoice,
   }
 }

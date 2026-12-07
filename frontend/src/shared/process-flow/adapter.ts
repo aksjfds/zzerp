@@ -1,9 +1,10 @@
 import type LogicFlow from '@logicflow/core'
 import { nextProcessNodePosition, processFlowDisplayLabel, processFlowNodeAnchors, processFlowNodeSize } from './appearance'
-import { collapseQcWarehouseNodes, expandQcWarehouseNodes, type QcWarehouseLink } from './qcWarehouseNodes'
+import { expandQcWarehouseNodes, projectQcWarehouseNodes, qcWarehouseAttachment, type QcWarehouseAttachment } from './qcWarehouseNodes'
 import { processRouteNumbers } from './routeNumbers'
 import { rebasePolylineEndpoints } from './routePolyline'
 import {
+  inspectionType,
   PROCESS_FLOW_SCHEMA_VERSION,
   type FlowEdge,
   type FlowNode,
@@ -14,9 +15,9 @@ import {
 export function toLogicFlowData(
   executionFlow: ProcessFlow,
   partNames: ReadonlyMap<number, string>,
+  { flow, attachments } = projectQcWarehouseNodes(executionFlow),
 ): LogicFlow.GraphConfigData {
-  const { flow, links } = collapseQcWarehouseNodes(executionFlow)
-  const nodesById = nodeGeometryById(flow.nodes, partNames, links)
+  const nodesById = nodeGeometryById(flow.nodes, partNames, attachments)
   const movedNodes = positionAttachedNodes(flow, nodesById)
   const routeNumbers = processRouteNumbers(flow)
   return {
@@ -35,8 +36,8 @@ export function toLogicFlowData(
         ...(node.type === 'part'
           ? { bomItemId: node.bom_item_id, partDisplayName: partNames.get(node.bom_item_id) ?? null }
           : { departmentCode: node.department_code,
-              qcWarehouse: links.get(node.id),
-              ...(node.operation_owner_id ? { operationOwnerId: node.operation_owner_id, operationNodeId: node.id } : {}),
+              inspectionType: node.inspection_type,
+              ...(attachments.has(node.id) ? { qcWarehouse: attachments.get(node.id) } : {}),
               ...(node.department_code === 'warehouse' && (node.requires_warehouse_receipt || node.operation_owner_id)
                 ? { requiresWarehouseReceipt: true } : {}) }),
       },
@@ -64,26 +65,22 @@ export function toLogicFlowData(
 }
 
 export function fromLogicFlowData(data: LogicFlow.GraphData, partNames: ReadonlyMap<number, string>): ProcessFlow {
-  const composites = new Map<string, true | QcWarehouseLink>()
+  const attachments = new Map<string, QcWarehouseAttachment>()
   for (const node of data.nodes) {
-    const properties = node.properties
-    const link = properties?.qcWarehouse
-    if (node.type !== 'department' || properties?.departmentCode !== 'warehouse' || !link) continue
-    if (typeof link === 'object' && link.qcId === node.id
-      && typeof link.warehouseId === 'string' && typeof link.edgeId === 'string') {
-      composites.set(node.id, { qcId: node.id, warehouseId: link.warehouseId, edgeId: link.edgeId })
-    } else {
-      composites.set(node.id, true)
-    }
+    const attachment = qcWarehouseAttachment(node.properties)
+    if (attachment) attachments.set(node.id, attachment)
   }
   const nodes = data.nodes.map(toBusinessNode)
-  const nodesById = nodeGeometryById(nodes, partNames, composites)
+  const nodesById = nodeGeometryById(nodes, partNames, attachments)
   const edges = data.edges.map(edge => toBusinessEdge(edge, nodesById))
-  return expandQcWarehouseNodes({
+  const flow = expandQcWarehouseNodes({
     schema_version: PROCESS_FLOW_SCHEMA_VERSION,
     nodes,
     edges,
-  }, composites)
+  }, attachments)
+  if (!attachments.size) return flow
+  const executionGeometry = nodeGeometryById(flow.nodes, partNames)
+  return { ...flow, edges: flow.edges.map(edge => normalizeEdgeAnchor(edge, executionGeometry)) }
 }
 
 function toBusinessNode(node: LogicFlow.NodeData): FlowNode {
@@ -97,8 +94,7 @@ function toBusinessNode(node: LogicFlow.NodeData): FlowNode {
   }
   if (node.type === 'department' && typeof properties.departmentCode === 'string' && properties.departmentCode) {
     return { ...base, type: 'department', department_code: properties.departmentCode,
-      ...(properties.operationNodeId === node.id && typeof properties.operationOwnerId === 'string'
-        ? { operation_owner_id: properties.operationOwnerId } : {}),
+      inspection_type: inspectionType(properties.inspectionType),
       ...(properties.departmentCode === 'warehouse' && properties.requiresWarehouseReceipt === true
         ? { requires_warehouse_receipt: true } : {}) }
   }
@@ -133,31 +129,41 @@ function textPosition(text: LogicFlow.TextConfig | string | undefined): FlowPoin
 type NodeGeometry = Parameters<typeof processFlowNodeAnchors>[0]
 type NodeAnchor = { id: string; point: FlowPoint }
 
-function nodeGeometryById(nodes: FlowNode[], partNames: ReadonlyMap<number, string>, composites: ReadonlyMap<string, unknown>) {
+function nodeGeometryById(nodes: FlowNode[], partNames: ReadonlyMap<number, string>, attachments?: ReadonlyMap<string, QcWarehouseAttachment>) {
   return new Map(nodes.map(node => {
     const label = processFlowDisplayLabel(node.label,
       node.type === 'part' ? partNames.get(node.bom_item_id) : undefined,
-      node.type === 'department' ? node.department_code : undefined, composites.has(node.id))
+      node.type === 'department' ? node.department_code : undefined,
+      attachments?.get(node.id)?.warehouse.department_code)
     const { id, x, y } = node
     return [id, { id, x, y, ...processFlowNodeSize(label) }]
   }))
 }
 
 function positionAttachedNodes(flow: ProcessFlow, geometry: Map<string, NodeGeometry>) {
+  const positions = [...geometry.values()]
   const waiting = new Set(flow.nodes.flatMap(node => {
     if (node.type !== 'department' || !node.operation_owner_id) return []
     const owner = geometry.get(node.operation_owner_id)
     return owner?.x === node.x && owner.y === node.y ? [node.id] : []
   }))
+  for (const { warehouse } of projectQcWarehouseNodes(flow).attachments.values()) {
+    const target = geometry.get(warehouse.id)!
+    if (positions.some(other => other.id !== target.id
+      && Math.abs(other.x - target.x) < (other.width + target.width) / 2
+      && Math.abs(other.y - target.y) < (other.height + target.height) / 2)) {
+      waiting.add(target.id)
+    }
+  }
   const moved = new Set<string>()
   if (!waiting.size) return moved
 
-  // Older attached steps share the owner's coordinates. Lay them out from their actual predecessors.
+  // Previously hidden steps can overlap other nodes when shown separately.
   const next = new Map<string, string>()
   for (const edge of flow.edges) {
     if (waiting.has(edge.target_node_id)) next.set(edge.source_node_id, edge.target_node_id)
   }
-  const placed = [...geometry.values()].filter(node => !waiting.has(node.id))
+  const placed = positions.filter(node => !waiting.has(node.id))
   for (const source of placed) {
     const targetId = next.get(source.id)
     if (!targetId || !waiting.delete(targetId)) continue

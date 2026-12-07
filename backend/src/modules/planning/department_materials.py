@@ -4,8 +4,10 @@ from query_filters import search_term
 from sqlalchemy import func, select
 
 from database import SessionLocal
+from domain.production_operations import selected_operations
 from modules.errors import DomainError
-from modules.organization.read_api import department_names
+from modules.organization.read_api import operation_names
+from modules.planning.handoff_access import handoff_side_filter
 from modules.planning.current_records import select_current
 from modules.planning.handoff_reservations import (
     pending_movements,
@@ -17,6 +19,7 @@ from modules.planning.material_search import matching_material_orders
 from modules.planning.material_tickets import repair_tickets, serialize_ticket
 from modules.planning.outsourcing_queries import dispatch_details, serialize_receipts
 from modules.planning.persistence import (
+    DepartmentHandoffTicket,
     DepartmentWorkOrder,
     DepartmentWorkOrderMovement,
     OutsourceDispatch,
@@ -29,7 +32,7 @@ from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
     material_labels,
-    order_department_filter,
+    order_scope_filter,
 )
 from modules.planning.work_orders import serialize_work_orders
 
@@ -40,12 +43,13 @@ def repair_holdings(session, department_scope, keyword="", plan_no="", *, search
         .select_from(tickets).join(ProductionPlan, ProductionPlan.id == tickets.c.plan_id)
         .join(DepartmentWorkOrder, DepartmentWorkOrder.id == tickets.c.material_order_id)
         .join(ProductionPlanItem, (ProductionPlanItem.production_plan_id == DepartmentWorkOrder.production_plan_id)
-              & (ProductionPlanItem.product_id == DepartmentWorkOrder.product_id)).where(
-        tickets.c.target_code == department_scope, tickets.c.action == 'rework_return',
+              & (ProductionPlanItem.plan_item_id == DepartmentWorkOrder.plan_item_id)).where(
+        tickets.c.target_code.in_(selected_operations(department_scope)),
+        tickets.c.handoff_id.in_(select(DepartmentHandoffTicket.id).where(handoff_side_filter(department_scope, incoming=True))), tickets.c.action == 'rework_return',
         tickets.c.material_order_id.in_(matching_material_orders(keyword, plan_no, search=search)) if keyword.strip() or plan_no.strip() or search else True)
         .order_by(tickets.c.id.desc())).all()
     labels = material_labels(session, {row.material_order_id for row in rows})
-    names = department_names(session)
+    names = operation_names(session)
     reserved_returns = pending_rework_returns(session, {row.id for row in rows})
     outstanding = {}
     if department_scope == 'outsource':
@@ -82,7 +86,7 @@ def list_department_materials(page, page_size, *, department_scope, include_outs
             movement.direction == 'receipt').correlate(DepartmentWorkOrder).exists()
         candidates = session.execute(select(DepartmentWorkOrder, ProductionPlan).join(ProductionPlan,
             ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(
-            order_department_filter(department_scope), ProductionPlan.confirmed_at.is_not(None),
+            order_scope_filter(department_scope), ProductionPlan.confirmed_at.is_not(None),
             ProductionPlan.status != 'draft', received,
             DepartmentWorkOrder.id.in_(matching_material_orders(keyword, plan_no, search=search_term(table_filters))) if keyword.strip() or plan_no.strip() or search_term(table_filters) else True).order_by(DepartmentWorkOrder.id.desc())).all()
         ids = {order.id for order, _ in candidates}
@@ -137,6 +141,7 @@ def list_department_materials(page, page_size, *, department_scope, include_outs
         offset = max(start - len(repairs), 0)
         selected = rows[offset:offset + page_size - len(selected_repairs)]
         serialized = serialize_work_orders(session, selected, include_components=department_scope in {'assembly', 'laser'},
+            department_scope=department_scope,
             contexts={item_key(order): contexts[item_key(order)] for order, _ in selected})
         transfers = {}
         if department_scope in {'assembly', 'laser'} and selected:

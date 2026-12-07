@@ -1,10 +1,12 @@
 """One scoped page of shared handoff documents, viewed by either department."""
 
 from database import SessionLocal
+from domain.production_operations import selected_operations
 from query_filters import search_term, time_ordering
 from sqlalchemy import func, literal, select, tuple_, union_all
 
 from modules.planning.current_records import select_current
+from modules.planning.handoff_access import handoff_side_filter
 from modules.planning.handoff_documents import serialize_pending_handoffs
 from modules.planning.handoff_receipts import enrich_receipts
 from modules.planning.material_search import filter_dates, matching_material_orders
@@ -15,6 +17,7 @@ from modules.planning.persistence import (
     ProductionPlan,
 )
 from modules.planning.sales_dispatch import (
+    matching_shipment_items,
     sales_shipment_index,
     serialize_sales_tickets,
 )
@@ -40,13 +43,13 @@ def list_handoff_feed(page, page_size, *, history, department_scope, department_
         pending = select(literal('outgoing').label('direction'), DepartmentHandoffTicket.id,
             DepartmentHandoffTicket.created_at).where(DepartmentHandoffTicket.status == 'pending')
         if scope:
-            pending = pending.where(DepartmentHandoffTicket.department_code == scope)
-        indexes.append(pending.where(DepartmentHandoffTicket.kind != 'sales'))
+            pending = pending.where(DepartmentHandoffTicket.department_code.in_(selected_operations(scope)))
+        indexes.append(pending.where(DepartmentHandoffTicket.kind != 'sales', handoff_side_filter(department_scope, incoming=False)))
     if scope in {None, 'warehouse'}:
         sales = select(literal('sales').label('direction'), DepartmentHandoffTicket.id, DepartmentHandoffTicket.created_at).where(
-            DepartmentHandoffTicket.kind == 'sales', DepartmentHandoffTicket.status == ('received' if history else 'pending'))
+            DepartmentHandoffTicket.kind == 'sales', DepartmentHandoffTicket.status == ('received' if history else 'pending'),
+            handoff_side_filter(department_scope, incoming=False))
         if plan_no.strip() or product.strip() or search_term(table_filters):
-            from modules.customer_orders.order_api import matching_shipment_items
             from modules.planning.persistence import HandoffStockAllocation
 
             matched = tuple_(DepartmentHandoffTicket.customer_order_id, HandoffStockAllocation.product_id).in_(

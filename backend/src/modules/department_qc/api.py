@@ -10,9 +10,7 @@ from modules.planning.api import (
     qc_source_origin,
     qc_worker_assignments,
     qc_worker_workload,
-    qc_workers,
     receive_qc_material,
-    save_qc_worker,
 )
 
 __all__ = [
@@ -27,9 +25,7 @@ __all__ = [
     'qc_source_origin',
     'qc_worker_assignments',
     'qc_worker_workload',
-    'qc_workers',
     'receive_qc_material',
-    'save_qc_worker',
 ]
 
 

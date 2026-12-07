@@ -21,7 +21,7 @@ const props = defineProps<{ departmentCode: string }>()
 const availableTypes = computed<{ value: DepartmentReportType; label: string; date: string }[]>(() => {
   if (props.departmentCode === 'outsource') return [{ value: 'outsource', label: '委外加工表', date: '外发日期' }]
   const values: { value: DepartmentReportType; label: string; date: string }[] = [{ value: 'issues', label: '出料报表', date: '出料日期' }]
-  if (props.departmentCode === 'grinding') values.push({ value: 'grinding_workers', label: '磨房工人质检表', date: '原始交接日期' })
+  if (props.departmentCode === 'surface') values.push({ value: 'grinding_workers', label: '磨房工人质检表', date: '原始交接日期' })
   if (props.departmentCode === 'qc') values.push({ value: 'qc_workers', label: 'QC工人工作表', date: '派工日期' })
   return values
 })

@@ -105,7 +105,7 @@ def change_product_version_state(product_id, version, payload, *, version_usage,
             flow, bom = product_design_values(record)
             if record.process_flow.draft_flow_json is not None:
                 raise DomainError('product_flow_draft_pending', '请先保存正式流程图，再发布版本', status_code=409)
-            drawing = validate_nodes(session, product_id, version, ProcessFlowPayload.model_validate(flow))
+            drawing = validate_nodes(session, product_id, version, ProcessFlowPayload.model_validate(flow), editing=True)
             validate_routes(validated_flow(drawing), bom)
             record.published_at = now
         elif record.status == 'published':

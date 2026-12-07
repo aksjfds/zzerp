@@ -6,7 +6,7 @@ BEGIN
     IF NEW.cleanup_handoff_id IS NOT NULL THEN
         IF NOT EXISTS (SELECT 1 FROM department_handoff_ticket document
             JOIN department_work_order wo ON wo.id = document.work_order_id
-            JOIN production_plan_item item ON item.production_plan_id = wo.production_plan_id AND item.product_id = wo.product_id
+            JOIN production_plan_item item ON item.production_plan_id = wo.production_plan_id AND item.plan_item_id = wo.plan_item_id
             WHERE document.id = NEW.cleanup_handoff_id AND document.kind IN ('repair', 'rework')
                 AND document.target_department_code = 'warehouse' AND (document.payload->>'completion_transfer')::BOOLEAN IS TRUE AND document.status = 'confirmed'
                 AND wo.id = NEW.warehouse_order_id AND wo.product_id = NEW.product_id AND item.version = NEW.version
@@ -19,8 +19,8 @@ BEGIN
     IF NEW.frozen_issue_id IS NOT NULL THEN
         IF NOT EXISTS (SELECT 1 FROM department_work_order_movement issue
             JOIN department_work_order wo ON wo.id = issue.work_order_id
-            JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-                = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+            JOIN plan_product_route route ON (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+                = (wo.production_plan_id, wo.plan_item_id, wo.material_node_id, wo.department_node_id)
             WHERE issue.id = NEW.frozen_issue_id AND issue.revoked_at IS NULL AND issue.freeze_to_warehouse
                 AND wo.id = NEW.warehouse_order_id AND wo.product_id = NEW.product_id AND NEW.stock_location = 'transit'
                 AND NEW.completed_material_node_id = COALESCE(issue.output_material_node_id, wo.material_node_id)
@@ -34,8 +34,8 @@ BEGIN
     IF NEW.scrap_issue_id IS NOT NULL THEN
         IF NOT EXISTS (SELECT 1 FROM department_work_order_movement issue
             JOIN department_work_order wo ON wo.id = issue.work_order_id
-            JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-                = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+            JOIN plan_product_route route ON (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+                = (wo.production_plan_id, wo.plan_item_id, wo.material_node_id, wo.department_node_id)
             WHERE issue.id = NEW.scrap_issue_id AND issue.revoked_at IS NULL AND issue.direction = 'issue'
                 AND issue.quality_status = 'scrap' AND route.department_code = 'qc'
                 AND wo.id = NEW.warehouse_order_id AND wo.product_id = NEW.product_id
@@ -58,8 +58,8 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM department_work_order_movement movement
         JOIN department_work_order wo ON wo.id = movement.work_order_id
-        JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-            = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+        JOIN plan_product_route route ON (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+            = (wo.production_plan_id, wo.plan_item_id, wo.material_node_id, wo.department_node_id)
         LEFT JOIN department_handoff_ticket ticket ON ticket.id = movement.ticket_id
         LEFT JOIN department_work_order_movement issue ON issue.id = ticket.issue_movement_id AND issue.revoked_at IS NULL
         WHERE movement.id = NEW.receipt_movement_id AND movement.revoked_at IS NULL AND movement.direction = 'receipt'
@@ -70,12 +70,12 @@ BEGIN
           AND NEW.source_department_code IS NOT DISTINCT FROM COALESCE(issue.source_department_code,
               (SELECT source_route.department_code FROM department_work_order source_work
                   JOIN plan_product_route source_route ON
-                    (source_route.production_plan_id, source_route.product_id, source_route.material_node_id, source_route.department_node_id)
-                    = (source_work.production_plan_id, source_work.product_id, source_work.material_node_id, source_work.department_node_id)
+                    (source_route.production_plan_id, source_route.plan_item_id, source_route.material_node_id, source_route.department_node_id)
+                    = (source_work.production_plan_id, source_work.plan_item_id, source_work.material_node_id, source_work.department_node_id)
                   WHERE source_work.id = issue.work_order_id), route.department_code)
           AND (route.department_code <> 'finished' OR EXISTS (SELECT 1 FROM production_plan_item item
               JOIN product_version version ON (version.product_id, version.version) = (item.product_id, item.version)
-              WHERE item.production_plan_id = wo.production_plan_id AND item.product_id = wo.product_id
+              WHERE item.production_plan_id = wo.production_plan_id AND item.plan_item_id = wo.plan_item_id
                   AND item.version = NEW.version AND version.value = NEW.version_value))
     ) THEN
         RAISE EXCEPTION '仓库批次必须来自对应物料的实际入库流水' USING ERRCODE = '23514';
@@ -103,9 +103,9 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM department_work_order target
         JOIN department_work_order source ON source.id = NEW.route_warehouse_order_id
         JOIN production_plan plan ON plan.id = target.production_plan_id
-        JOIN production_plan_item item ON item.production_plan_id = plan.id AND item.product_id = target.product_id
+        JOIN production_plan_item item ON item.production_plan_id = plan.id AND item.plan_item_id = target.plan_item_id
         WHERE target.id = NEW.target_order_id AND plan.status = 'confirmed' AND item.freeze_note IS NULL
-            AND source.production_plan_id = target.production_plan_id AND source.product_id = target.product_id
+            AND source.production_plan_id = target.production_plan_id AND source.plan_item_id = target.plan_item_id
             AND NEW.product_id = target.product_id) THEN
         RAISE EXCEPTION '仓库出料来源或目标计划不匹配' USING ERRCODE = '23514';
     END IF;
@@ -131,8 +131,8 @@ BEGIN
                 AND pick.product_id = lot.product_id AND pick.material_key = lot.material_key
                 AND (pick.frozen_lot_id IS NULL OR pick.frozen_lot_id = lot.id))
             OR EXISTS (SELECT 1 FROM department_work_order_movement issue JOIN department_work_order wo ON wo.id = issue.work_order_id
-                JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-                    = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+                JOIN plan_product_route route ON (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+                    = (wo.production_plan_id, wo.plan_item_id, wo.material_node_id, wo.department_node_id)
                 WHERE issue.id = NEW.issue_movement_id AND issue.direction = 'issue' AND issue.quality_status = 'good' AND issue.revoked_at IS NULL
                     AND wo.product_id = lot.product_id AND route.department_code = 'purchase' AND lot.frozen_issue_id IS NULL))) THEN
         RAISE EXCEPTION '出料与有效库存批次不匹配' USING ERRCODE = '23514';
@@ -161,8 +161,8 @@ BEGIN
     IF TG_TABLE_NAME = 'warehouse_pick' THEN pick_id_value := NEW.id;
     ELSIF TG_TABLE_NAME = 'department_work_order_movement' THEN
         IF NEW.direction <> 'issue' OR NOT EXISTS (SELECT 1 FROM department_work_order wo JOIN plan_product_route route
-            ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-                = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+            ON (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+                = (wo.production_plan_id, wo.plan_item_id, wo.material_node_id, wo.department_node_id)
             WHERE wo.id = NEW.work_order_id AND route.department_code = 'purchase') THEN RETURN NEW; END IF;
         issue_id_value := NEW.id;
     END IF;
@@ -224,8 +224,8 @@ BEGIN
     END IF;
     IF NEW.direction = 'issue' AND EXISTS (
         SELECT 1 FROM department_work_order wo JOIN plan_product_route route
-        ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-        = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+        ON (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+        = (wo.production_plan_id, wo.plan_item_id, wo.material_node_id, wo.department_node_id)
         WHERE wo.id = NEW.work_order_id AND route.department_code IN ('warehouse', 'finished')
     ) THEN RAISE EXCEPTION '仓库及成品入库不能直接登记部门出料' USING ERRCODE = '23514';
     END IF;
@@ -244,7 +244,7 @@ CREATE TRIGGER trg_validate_warehouse_movement BEFORE INSERT ON department_work_
 
 CREATE FUNCTION validate_handoff_stock_allocation() RETURNS TRIGGER AS $$
 DECLARE ticket department_handoff_ticket%ROWTYPE; lot warehouse_lot%ROWTYPE;
-    occupied NUMERIC; order_limit INT;
+    occupied NUMERIC;
 BEGIN
     SELECT * INTO ticket FROM department_handoff_ticket WHERE id = NEW.handoff_id FOR UPDATE;
     IF ticket.status IS DISTINCT FROM 'pending' OR ticket.kind NOT IN ('sales', 'warehouse')
@@ -267,25 +267,14 @@ BEGIN
         RAISE EXCEPTION '交接单必须使用有效库存' USING ERRCODE = '23514';
     END IF;
     IF ticket.kind = 'sales' THEN
-        SELECT order_quantity INTO order_limit FROM customer_order_item
-            WHERE order_id = ticket.customer_order_id AND product_id = lot.product_id AND version = lot.version;
-        IF order_limit IS NULL OR lot.stock_location <> 'finished' THEN
-            RAISE EXCEPTION '销售出库须使用订单同产品同版本成品' USING ERRCODE = '23514';
-        END IF;
-        SELECT COALESCE(SUM(a.quantity), 0) INTO occupied FROM handoff_stock_allocation a
-            JOIN department_handoff_ticket d ON d.id = a.handoff_id
-            WHERE d.customer_order_id = ticket.customer_order_id AND a.product_id = NEW.product_id
-                AND d.status IN ('pending', 'received');
-        IF occupied + NEW.quantity > order_limit THEN
-            RAISE EXCEPTION '销售待出与已出数量不能超过订单数' USING ERRCODE = '23514';
-        END IF;
+        RAISE EXCEPTION '销售出库暂未接入新版订单明细' USING ERRCODE = '23514';
     ELSIF lot.stock_location <> 'transit'
         OR lot.material_key IS DISTINCT FROM ticket.payload->'command'->>'material_key'
         OR ((ticket.payload->'command'->>'frozen_lot_id')::BIGINT IS NOT NULL
             AND lot.id <> (ticket.payload->'command'->>'frozen_lot_id')::BIGINT)
         OR NOT EXISTS (SELECT 1 FROM department_work_order source
-            JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-                = (source.production_plan_id, source.product_id, source.material_node_id, source.department_node_id)
+            JOIN plan_product_route route ON (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+                = (source.production_plan_id, source.plan_item_id, source.material_node_id, source.department_node_id)
             WHERE source.id = ticket.work_order_id AND source.product_id = lot.product_id
                 AND (route.department_code IN ('warehouse', 'purchase') OR route.department_code = lot.completed_department_code)) THEN
         RAISE EXCEPTION '交接单与半成品库存来源不匹配' USING ERRCODE = '23514';

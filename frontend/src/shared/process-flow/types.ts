@@ -1,6 +1,12 @@
 export const PROCESS_FLOW_SCHEMA_VERSION = 8 as const
 export type FlowNodeType = 'part' | 'department'
 export type FlowPoint = { x: number; y: number }
+export const inspectionTypes = ['IQC', 'IPQC', 'FQC', 'OQC', '线检'] as const
+export type InspectionType = typeof inspectionTypes[number]
+
+export function inspectionType(value: unknown): InspectionType | undefined {
+  return inspectionTypes.find(type => type === value)
+}
 type FlowNodeBase = FlowPoint & {
   id: string
   label: string
@@ -10,7 +16,7 @@ type FlowNodeBase = FlowPoint & {
 }
 export type FlowNode = FlowNodeBase & (
   | { type: 'part'; bom_item_id: number }
-  | { type: 'department'; department_code: string; operation_owner_id?: string; requires_warehouse_receipt?: true }
+  | { type: 'department'; department_code: string; inspection_type?: InspectionType; operation_owner_id?: string; requires_warehouse_receipt?: true }
 )
 export type FlowEdge = {
   id: string

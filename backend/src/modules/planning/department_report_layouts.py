@@ -34,6 +34,6 @@ LAYOUTS = {
     'outsource': ('委外加工表', '外发日期', '按外发日期筛选，累计回料及在外数量截至查询时；包含普通外发及返修退货。', OUTSOURCE),
 }
 DEPARTMENT_REPORTS = {
-    'stamp': ('issues',), 'cnc': ('issues',), 'vibration': ('issues',), 'laser': ('issues',), 'assembly': ('issues',),
-    'grinding': ('issues', 'grinding_workers'), 'qc': ('issues', 'qc_workers'), 'outsource': ('outsource',),
+    'stamp': ('issues',), 'machining': ('issues',), 'assembly': ('issues',),
+    'surface': ('issues', 'grinding_workers'), 'qc': ('issues', 'qc_workers'), 'outsource': ('outsource',),
 }

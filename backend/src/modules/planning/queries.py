@@ -1,13 +1,14 @@
 from datetime import date
 
 from database import SessionLocal
+from domain.production_operations import flow_operation_name
 from query_filters import search_term, time_ordering
+from schemas.engineering import ProcessFlowPayload
 from sqlalchemy import case, func, select
 
-from modules.customer_orders.order_api import order_dates_projection, shipment_source
-from modules.engineering.model_api import Product, ProductBom
+from modules.customer_orders.order_api import order_dates_projection
+from modules.engineering.model_api import Product, ProductBom, ProductVersion
 from modules.errors import DomainError
-from modules.organization.read_api import department_label
 from modules.planning.persistence import (
     PlanProductRoute,
     ProductionPlan,
@@ -52,28 +53,14 @@ def list_order_plan_links(customer_order_ids: list[int]) -> list[dict]:
     if not customer_order_ids or len(customer_order_ids) > 200 or any(value < 1 for value in customer_order_ids):
         raise DomainError('plan_order_ids_invalid', '请选择有效的客户订单')
     with SessionLocal() as session:
-        rows = session.execute(select(ProductionPlan.customer_order_id, ProductionPlanItem.product_id,
-            ProductionPlan.id, ProductionPlan.plan_no)
+        rows = session.execute(select(ProductionPlan.customer_order_id, ProductionPlanItem.customer_order_item_id, ProductionPlanItem.plan_item_id,
+            ProductionPlan.id, ProductionPlan.plan_no, ProductVersion.value)
             .join(ProductionPlanItem, ProductionPlanItem.production_plan_id == ProductionPlan.id)
+            .join(ProductVersion, (ProductVersion.product_id == ProductionPlanItem.product_id) & (ProductVersion.version == ProductionPlanItem.version))
             .where(ProductionPlan.kind == 'order', ProductionPlan.customer_order_id.in_(set(customer_order_ids)))
-            .order_by(ProductionPlan.id.desc(), ProductionPlanItem.product_id))
-        return [{'customer_order_id': order_id, 'product_id': product_id, 'plan_id': plan_id, 'plan_no': number}
-                for order_id, product_id, plan_id, number in rows]
-
-
-def list_order_plan_products(plan_id: int, keyword: str) -> list[dict]:
-    with SessionLocal() as session:
-        plan = load_plan(session, plan_id)
-        if plan.kind != 'order':
-            raise DomainError('plan_order_required', '只有关联客户订单的生产计划可以查询订单产品', status_code=409)
-        source = shipment_source(session, plan.customer_order_id)
-        term = keyword.casefold()
-        return [
-            {'id': product_id, 'customer_id': source['customer_id'], 'factory_code': item['factory_code'],
-             'product_name': item['product_name'], 'version': item['version'], 'version_value': item['version_value']}
-            for product_id, item in sorted(source['items'].items())
-            if term in f"{item['factory_code']} {item['product_name']}".casefold()
-        ]
+            .order_by(ProductionPlan.id.desc(), ProductionPlanItem.plan_item_id))
+        return [{'customer_order_id': order_id, 'customer_order_item_id': order_item_id, 'plan_item_id': plan_item_id, 'plan_id': plan_id, 'plan_no': number, 'version_value': version}
+                for order_id, order_item_id, plan_item_id, plan_id, number, version in rows]
 
 
 def plan_product_filter(term):
@@ -84,7 +71,7 @@ def plan_product_filter(term):
         | select(ProductBom.id).where(ProductBom.product_id == item.product_id, ProductBom.product_version == item.version,
             ProductBom.part_no.ilike(pattern, escape='!') | ProductBom.part_name.ilike(pattern, escape='!')).correlate(item).exists()
         | select(route.product_id).where(route.production_plan_id == item.production_plan_id,
-            route.product_id == item.product_id,
+            route.plan_item_id == item.plan_item_id,
             route.part_no.ilike(pattern, escape='!') | route.part_name.ilike(pattern, escape='!')).correlate(item).exists()).exists()
 
 
@@ -140,20 +127,22 @@ def get_plan(plan_id: int) -> dict:
         return serialize_plans(session, [load_plan(session, plan_id)])[0]
 
 
-def get_plan_product_design(plan_id: int, product_id: int, *, department_scope: str | None) -> dict:
+def get_plan_product_design(plan_id: int, plan_item_id: int, *, department_scope: str | None) -> dict:
     if department_scope is not None:
         raise DomainError("plan_design_access_denied", "生产账号仅可查看所属部门工单", status_code=403)
     with SessionLocal() as session:
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
-        key = (plan_id, product_id)
+        key = (plan_id, plan_item_id)
         item = plan_items(session, {key}, with_design=True).get(key)
         if item is None:
             raise DomainError("plan_product_not_found", "计划产品不存在", status_code=404)
         stored_flow, bom = execution_design(item)
-        used_bom_ids = {node['bom_item_id'] for node in stored_flow['nodes'] if node['type'] == 'part'}
-        flow = {key: value for key, value in stored_flow.items() if key != 'assembly_bom_labels'} | {'nodes': [
-            node | {'label': department_label(node['department_code'], node['label'])}
-            if node['type'] == 'department' else node for node in stored_flow['nodes']]}
+        drawing = ProcessFlowPayload.model_validate(stored_flow)
+        used_bom_ids = {node.bom_item_id for node in drawing.nodes if node.type == 'part'}
+        for node in drawing.nodes:
+            if node.type == 'department':
+                node.label = flow_operation_name(node)
+        flow = drawing.model_dump(exclude_none=True, exclude={'assembly_bom_labels'})
         return {
             "product_id": item.product_id, "version": item.version,
             "version_value": item.version_value,

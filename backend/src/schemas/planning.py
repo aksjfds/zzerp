@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from schemas.engineering import ProcessFlowPayload
+from schemas.organization import WorkshopLocation
 
 
 class PlanningModel(BaseModel):
@@ -44,22 +45,10 @@ class PreparationPartsEnvelope(PlanningModel):
     data: list[PreparationPartChoice]
 
 
-class PlanOrderProductChoice(PlanningModel):
-    id: int
-    customer_id: int
-    factory_code: str
-    product_name: str
-    version: int
-    version_value: str
-
-
-class PlanOrderProductsEnvelope(PlanningModel):
-    data: list[PlanOrderProductChoice]
-
-
 class ProductionPlanItemCreate(PlanningModel):
     preparation_parts: list[PreparationPartCreate] = Field(default_factory=list)
-    version: int | None = Field(default=None, gt=0)
+    version: int = Field(strict=True, gt=0)
+    customer_order_item_id: int | None = Field(default=None, strict=True, gt=0)
     product_id: int = Field(gt=0)
     plan_quantity: int = Field(strict=True, gt=0, le=2147483647)
 
@@ -85,12 +74,10 @@ class ProductionPlanCreate(PlanningModel):
                 raise ValueError('配件备料的计划数应等于所选配件件数合计')
         if (self.kind == 'order') != (self.customer_order_id is not None):
             raise ValueError('生产计划必须选择客户订单，备料计划不关联客户订单')
-        if self.kind == 'order' and any(item.version is not None for item in self.items):
-            raise ValueError('生产计划版本由关联订单确定，不能提交版本')
-        if self.kind == 'stock' and any(item.version is None for item in self.items):
-            raise ValueError('备料计划必须为每个产品选择已发布且未停用的版本')
-        if len({item.product_id for item in self.items}) != len(self.items):
-            raise ValueError("同一计划不能重复选择产品")
+        if any((item.customer_order_item_id is not None) != (self.kind == 'order') for item in self.items):
+            raise ValueError('生产计划逐行关联订单明细，备料计划不关联订单明细')
+        if len({(item.product_id, item.version) for item in self.items}) != len(self.items):
+            raise ValueError('同一计划不能重复选择同产品同版本')
         return self
 
 
@@ -100,6 +87,10 @@ class ProductionPlanUpdate(ProductionPlanCreate):
 
 
 class ProductionPlanItemResponse(PlanningModel):
+    plan_item_id: int
+    customer_order_item_id: int | None
+    order_appearance: str | None
+    order_product_name: str | None
     product_id: int
     plan_quantity: int
     order_quantity: int | None = Field(description="关联客户订单明细的订单数，只读")
@@ -153,9 +144,11 @@ class ProductionPlanListEnvelope(PlanningModel):
 
 class OrderPlanLink(PlanningModel):
     customer_order_id: int
-    product_id: int
+    customer_order_item_id: int
+    plan_item_id: int
     plan_id: int
     plan_no: str
+    version_value: str
 
 
 class OrderPlanLinksEnvelope(PlanningModel):
@@ -197,7 +190,17 @@ class WorkOrderScheduleEnvelope(PlanningModel):
     data: list[WorkOrderScheduleResponse]
 
 
-class GrindingAssignmentCreate(PlanningModel):
+class WorkshopAssignmentOptions(PlanningModel):
+    workshops: list[WorkshopLocation]
+    available_quantity: str
+
+
+class WorkshopAssignmentOptionsEnvelope(PlanningModel):
+    data: WorkshopAssignmentOptions
+
+
+class WorkshopAssignmentCreate(PlanningModel):
+    workshop_code: str = Field(min_length=1, max_length=50)
     worker_id: int = Field(gt=0)
     process_id: int = Field(gt=0)
     quantity: int = Field(strict=True, gt=0, le=9007199254740991)
@@ -205,7 +208,9 @@ class GrindingAssignmentCreate(PlanningModel):
     note: str = Field(default='', max_length=1000)
 
 
-class GrindingAssignmentResponse(PlanningModel):
+class WorkshopAssignmentResponse(PlanningModel):
+    workshop_code: str
+    workshop_name: str
     id: int
     worker_id: int
     process_id: int
@@ -218,21 +223,23 @@ class GrindingAssignmentResponse(PlanningModel):
     note: str
 
 
-class GrindingAssignmentEnvelope(PlanningModel):
-    data: GrindingAssignmentResponse
+class WorkshopAssignmentEnvelope(PlanningModel):
+    data: WorkshopAssignmentResponse
 
 
 class DepartmentWorkOrderResponse(PlanningModel):
+    execution_target_code: str
     is_frozen: bool
     version_value: str
     preparation_type: Literal['finished', 'parts'] | None = None
     downstream_work_order_ids: list[int] = Field(default_factory=list)
     lost_quantity: str
-    assignments: list[GrindingAssignmentResponse]
+    assignments: list[WorkshopAssignmentResponse]
     department_occurrence: int
     upstream_departments: list[str]
     downstream_departments: list[str]
     can_issue: bool
+    supports_workshop_assignment: bool
     requires_inspection: bool
     good_quantity: str
     scrap_quantity: str
@@ -246,6 +253,7 @@ class DepartmentWorkOrderResponse(PlanningModel):
     plan_no: str
     order_quantity: int | None
     customer_name: str
+    plan_item_id: int
     product_id: int
     factory_code: str
     product_name: str
@@ -283,6 +291,8 @@ class ProgressMaterial(ProgressMaterialLabel):
 
 
 class ProgressProduct(PlanningModel):
+    plan_item_id: int
+    version_value: str
     preparation_type: Literal['finished', 'parts'] | None = None
     completed_quantity: str
     order_quantity: int | None
@@ -376,6 +386,7 @@ class HandoffOptionsResponse(PlanningModel):
 
 
 class HandoffTicketResponse(PlanningModel):
+    original_worker_id: int | None = None
     frozen_product: bool = False
     version_value: str = ""
     source_record_id: int | None
@@ -402,6 +413,7 @@ class HandoffTicketResponse(PlanningModel):
     material_name: str
     source_department: str
     target_department: str
+    target_operation_code: str | None = None
     quantity: int
     received_quantity: str
     created_at: str

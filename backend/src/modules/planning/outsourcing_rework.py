@@ -21,6 +21,7 @@ from modules.planning.persistence import (
     DepartmentWorkOrderMovement,
     OutsourceDispatch,
     OutsourceReturn,
+    ProductionPlanItem,
     QcInspection,
     QcRepairCase,
     QcReworkEvent,
@@ -48,12 +49,15 @@ def original_vendors(session, inspection):
         ticket = session.get(QcRepairCase, event.ticket_id)
         root = session.get(QcInspection, ticket.inspection_id)
     order = session.get(DepartmentWorkOrder, root.work_order_id)
+    version = session.get(ProductionPlanItem, item_key(order)).version
     processed = select_current(OutsourceReturn.id).where(OutsourceReturn.dispatch_id == OutsourceDispatch.id,
         OutsourceReturn.created_at <= root.created_at).exists()
     rows = session.execute(select_current(OutsourceDispatch, DepartmentWorkOrderMovement, DepartmentWorkOrder)
         .join(DepartmentWorkOrderMovement, DepartmentWorkOrderMovement.id == OutsourceDispatch.receipt_id)
         .join(DepartmentWorkOrder, DepartmentWorkOrder.id == DepartmentWorkOrderMovement.work_order_id)
-        .where(DepartmentWorkOrder.product_id == order.product_id, processed)).all()
+        .join(ProductionPlanItem, (ProductionPlanItem.production_plan_id == DepartmentWorkOrder.production_plan_id)
+            & (ProductionPlanItem.plan_item_id == DepartmentWorkOrder.plan_item_id))
+        .where(DepartmentWorkOrder.product_id == order.product_id, ProductionPlanItem.version == version, processed)).all()
     contexts = handoff_contexts(session, {item_key(order)} | {item_key(source) for _, _, source in rows})
     key = material_stock_key(contexts[item_key(order)], order.material_node_id)
     choices = {(dispatch.process, dispatch.vendor) for dispatch, receipt, source in rows

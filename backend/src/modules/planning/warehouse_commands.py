@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from modules.errors import DomainError
-from modules.organization.read_api import department_names, is_warehouse
+from modules.organization.read_api import operation_names, is_warehouse
 from modules.planning.current_records import require_effective, select_current
 from modules.planning.handoffs import order_context
 from modules.planning.issue_limits import plan_output_remaining
@@ -25,6 +25,7 @@ from modules.planning.warehouse_stock import (
 )
 from modules.planning.work_order_access import (
     load_scoped_order,
+    require_execution_target,
     require_product_unfrozen,
 )
 
@@ -79,11 +80,12 @@ def manual_stock_choices(keyword, product_id, *, department_scope, version=None)
 
     if not is_warehouse(department_scope):
         raise DomainError('warehouse_manual_denied', '仅仓库可录入库存', status_code=403)
+    require_execution_target(department_scope, 'warehouse')
     with SessionLocal() as session:
         if version is not None and product_id is None:
             raise DomainError('warehouse_product_required', '请先选择产品')
         result = warehouse_catalog(session, keyword, product_id, version=version)
-        common = {'departments': [{'code': code, 'name': name} for code, name in department_names(session).items()]}
+        common = {'departments': [{'code': code, 'name': name} for code, name in operation_names(session).items()]}
         return common | ({'data': result['materials'], 'checkpoints': result['checkpoints'], 'versions': result['versions'],
             'finished_material_key': result['finished_material_key'], 'version': result['version'],
             'version_value': result['version_value']} if product_id is not None else {'data': result})
@@ -94,6 +96,7 @@ def record_manual_stock(payload, *, department_scope, actor_user_id):
 
     if not is_warehouse(department_scope):
         raise DomainError('warehouse_manual_denied', '仅仓库可录入库存', status_code=403)
+    require_execution_target(department_scope, 'warehouse')
     if not payload.note.strip():
         raise DomainError('warehouse_manual_note', '无来源入库必须填写备注', path='note')
     try:

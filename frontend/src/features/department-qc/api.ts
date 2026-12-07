@@ -2,7 +2,7 @@ import type { TableQuery } from '@/shared/table/useTableTimeSort'
 import { service } from '@/api/request'
 import type { DepartmentWorkOrder } from '@/features/production-plans'
 
-export type QcAssignment = { id: number; worker_name: string; quantity: number; inspected: boolean; created_at: string }
+export type QcAssignment = { id: number; worker_name: string; process_name: string; workshop_code: string; quantity: number; inspected: boolean; created_at: string }
 export type QcReceipt = {
   id: number
   work_order_id: number

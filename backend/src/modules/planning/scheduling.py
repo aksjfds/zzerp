@@ -15,7 +15,7 @@ from modules.planning.queries import load_plan
 from modules.planning.work_order_access import load_scoped_order
 
 
-def update_product_schedule(plan_id: int, product_id: int, payload: ProductScheduleUpdate, *, department_scope: str | None) -> list[dict]:
+def update_product_schedule(plan_id: int, plan_item_id: int, payload: ProductScheduleUpdate, *, department_scope: str | None) -> list[dict]:
     if department_scope is not None:
         raise DomainError('schedule_access_denied', '生产账号不能修改排产', status_code=403)
     with SessionLocal.begin() as session:
@@ -23,7 +23,7 @@ def update_product_schedule(plan_id: int, product_id: int, payload: ProductSched
         if plan.status != 'confirmed':
             raise DomainError('schedule_plan_not_confirmed', '仅已确认的计划可以调整排产', status_code=409)
         orders = list(session.scalars(select(DepartmentWorkOrder).where(
-            DepartmentWorkOrder.production_plan_id == plan_id, DepartmentWorkOrder.product_id == product_id,
+            DepartmentWorkOrder.production_plan_id == plan_id, DepartmentWorkOrder.plan_item_id == plan_item_id,
             ~order_department_filter('warehouse'))))
         changes = {item.id: item for item in payload.items}
         if not orders or len(changes) != len(payload.items) or changes.keys() != {order.id for order in orders}:
@@ -88,7 +88,7 @@ def schedule_targets(session, order, scheduled_date):
 def following_orders(session, order):
     orders = list(session.scalars(select(DepartmentWorkOrder).where(
         DepartmentWorkOrder.production_plan_id == order.production_plan_id,
-        DepartmentWorkOrder.product_id == order.product_id,
+        DepartmentWorkOrder.plan_item_id == order.plan_item_id,
         DepartmentWorkOrder.material_node_id == order.material_node_id,
         ~order_department_filter("warehouse"))))
     ranks = plan_department_orders(session, {item_key(order)})[item_key(order)]

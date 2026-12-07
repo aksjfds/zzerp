@@ -8,12 +8,12 @@ import QcMaterialsPanel from './QcMaterialsPanel.vue'
 import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import QcWorkerWorkloadPanel from './QcWorkerWorkloadPanel.vue'
-import QcWorkersPanel from './QcWorkersPanel.vue'
+import { WorkshopCatalogPanel } from '@/features/workshop-catalog'
 
 const stock = ref<InstanceType<typeof DepartmentStockPanel>>()
 function navigateTodo(name: string) { if (canView(name)) tab.value = name }
 const route = useRoute()
-const catalog = computed(() => route.query.view === 'catalog' && auth.hasPermission('qc:workers:manage'))
+const catalog = computed(() => route.query.view === 'catalog' && auth.hasPermission(['grinding:workers:manage', 'grinding:processes:manage']))
 const workers = computed(() => route.query.view === 'workers' && auth.hasPermission('qc:workers:statistics'))
 const queryOrders = departmentWorkOrderQuery('qc')
 const auth = useAuthStore()
@@ -47,8 +47,8 @@ watch(tab, name => {
 </script>
 
 <template>
-  <ProductionDepartmentWorkspace code="qc" :query-orders="queryOrders" standalone :page-title="catalog ? '工人管理' : workers ? '工人工作情况' : undefined">
-    <QcWorkersPanel v-if="catalog" />
+  <ProductionDepartmentWorkspace code="qc" :query-orders="queryOrders" standalone :page-title="catalog ? '工艺与工人' : workers ? '工人工作情况' : undefined">
+    <WorkshopCatalogPanel v-if="catalog" />
     <QcWorkerWorkloadPanel v-else-if="workers" />
     <template v-else>
     <ElTabs v-model="tab" class="qc-tabs">

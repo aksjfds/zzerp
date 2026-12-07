@@ -18,7 +18,7 @@ from modules.planning.persistence import (
     QcInspection,
     QcReceipt,
 )
-from modules.planning.plan_design import order_department_filter
+from modules.planning.plan_design import order_department_filter, order_target_filter
 from modules.planning.qc_workflow import serialize_receipts
 from modules.planning.work_orders import serialize_work_orders
 
@@ -49,7 +49,7 @@ def list_qc_materials(page, page_size, *, department_scope, quality_status=None,
         received, received.c.work_order_id == order.id).outerjoin(
         issued, issued.c.work_order_id == order.id
     ).where(ProductionPlan.confirmed_at.is_not(None), ProductionPlan.status != 'draft',
-            order_department_filter('qc'), or_(good > 0, scrap > 0, pending))
+            order_department_filter('qc'), order_target_filter(order.id, department_scope), or_(good > 0, scrap > 0, pending))
     if keyword.strip() or plan_no.strip() or search_term(table_filters):
         statement = statement.where(order.id.in_(matching_material_orders(keyword, plan_no, search=search_term(table_filters))))
     if quality_status is not None:
@@ -64,12 +64,12 @@ def list_qc_materials(page, page_size, *, department_scope, quality_status=None,
                                             include_components=False, include_assignments=False)
         receipts_by_order = {}
         if quality_status != 'scrap':
-            receipts = session.execute(select_current(QcReceipt, DepartmentHandoffTicket, ProductionPlan).join(
+            receipts = session.execute(select_current(QcReceipt, DepartmentHandoffTicket, ProductionPlan).select_from(QcReceipt).join(
                 DepartmentHandoffTicket, DepartmentHandoffTicket.id == QcReceipt.handoff_id).join(
                 DepartmentWorkOrder, DepartmentWorkOrder.id == QcReceipt.work_order_id).join(
                 ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(
                 QcReceipt.work_order_id.in_(order_ids)).order_by(QcReceipt.id)).all()
-            for receipt in serialize_receipts(session, receipts):
+            for receipt in serialize_receipts(session, receipts, department_scope):
                 receipts_by_order.setdefault(receipt['work_order_id'], []).append(receipt)
         return [{
             'order': work_order,
@@ -86,7 +86,7 @@ def issue_qc_scrap_batch(payload, *, department_scope, actor_user_id):
     ids = {item.order_id for item in payload.items}
     with SessionLocal.begin() as session:
         scoped = dict(session.execute(select(order.id, order.production_plan_id).where(
-            order.id.in_(ids), order_department_filter('qc'))).all())
+            order.id.in_(ids), order_department_filter('qc'), order_target_filter(order.id, department_scope))).all())
         if scoped.keys() != ids:
             raise DomainError('qc_batch_scope', '所选工单不存在或不属于 QC 部门', status_code=403)
         session.scalars(select(ProductionPlan).where(ProductionPlan.id.in_(set(scoped.values())))

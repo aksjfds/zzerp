@@ -32,15 +32,15 @@ def ensure_revision(plan: ProductionPlan, expected_revision: int) -> None:
 
 
 def create_plan_items(session, plan, items, references):
-    for item in items:
+    for item, reference in zip(items, references, strict=True):
         session.add(ProductionPlanItem(production_plan_id=plan.id, customer_order_id=plan.customer_order_id,
-            product_id=item.product_id, plan_quantity=item.plan_quantity, **references[item.product_id]))
+            product_id=item.product_id, plan_quantity=item.plan_quantity, **reference))
     session.flush()
 
 
 
 
-def change_product_freeze(plan_id: int, product_id: int, payload: ProductFreezeUpdate) -> dict:
+def change_product_freeze(plan_id: int, plan_item_id: int, payload: ProductFreezeUpdate) -> dict:
     with SessionLocal.begin() as session:
         plan = load_plan(session, plan_id, for_update=True)
         ensure_revision(plan, payload.expected_revision)
@@ -48,7 +48,7 @@ def change_product_freeze(plan_id: int, product_id: int, payload: ProductFreezeU
             raise DomainError('stock_plan_freeze_forbidden', '备料计划不支持冻结或解冻产品', status_code=409)
         if plan.status != 'confirmed':
             raise DomainError('product_freeze_plan_status', '仅已确认计划可以冻结或解冻产品', status_code=409)
-        item = session.get(ProductionPlanItem, (plan.id, product_id))
+        item = session.get(ProductionPlanItem, (plan.id, plan_item_id))
         if item is None:
             raise DomainError('plan_product_not_found', '该产品不在此计划内', status_code=404)
         if item.freeze_note != payload.freeze_note:
@@ -76,7 +76,7 @@ def create_plan(payload: ProductionPlanCreate) -> dict:
         with SessionLocal.begin() as session:
             references = prepare_plan_references(session, payload)
             values = payload.model_dump(exclude={"items"})
-            values['customer_id'] = next(iter(references.values()))['customer_id'] if payload.kind == 'order' else None
+            values['customer_id'] = references[0]['customer_id'] if payload.kind == 'order' else None
             values['plan_no'] = values['plan_no'].strip()
             if not values['plan_no']:
                 values['id'] = session.scalar(ProductionPlan.__table__.c.id.default.next_value())

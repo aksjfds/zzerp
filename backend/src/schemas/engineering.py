@@ -30,6 +30,7 @@ class PartNodePayload(FlowNodeBase):
 class DepartmentNodePayload(FlowNodeBase):
     type: Literal["department"]
     department_code: str = Field(min_length=1, max_length=50)
+    inspection_type: Literal['IQC', 'IPQC', 'FQC', 'OQC', '线检'] | None = None
     operation_owner_id: str | None = Field(default=None, min_length=1, max_length=100)
     requires_warehouse_receipt: Literal[True] | None = None
 

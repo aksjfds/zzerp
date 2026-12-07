@@ -15,7 +15,7 @@ export type PlanListFilters = TableQuery & {
   order_from?: string; order_to?: string; delivery_from?: string; delivery_to?: string
 }
 
-export type OrderPlanLink = { customer_order_id: number; product_id: number; plan_id: number; plan_no: string }
+export type OrderPlanLink = { customer_order_id: number; customer_order_item_id: number; plan_item_id: number; plan_id: number; plan_no: string; version_value: string }
 export async function queryOrderPlanLinks(orderIds: number[], signal: AbortSignal) {
   const params = new URLSearchParams()
   orderIds.forEach(id => params.append('customer_order_ids', String(id)))
@@ -59,8 +59,8 @@ export async function deletePlan(plan: ProductionPlan) {
   })
 }
 
-export async function changeProductFreeze(plan: ProductionPlan, productId: number, note: string | null) {
-  const response = await service.put<{ data: ProductionPlan }>(`/production-plans/${plan.id}/products/${productId}/freeze`, {
+export async function changeProductFreeze(plan: ProductionPlan, planItemId: number, note: string | null) {
+  const response = await service.put<{ data: ProductionPlan }>(`/production-plans/${plan.id}/items/${planItemId}/freeze`, {
     expected_revision: plan.revision, freeze_note: note,
   })
   return response.data.data
@@ -73,13 +73,6 @@ export type PlanProduct = {
   customer_id: number
   product_name: string
   factory_code: string
-}
-
-export async function queryOrderPlanProducts(planId: number, keyword: string) {
-  const { data } = await service.get<{ data: PlanProduct[] }>(`/production-plans/${planId}/order-products`, {
-    params: { keyword: keyword || undefined },
-  })
-  return data.data
 }
 
 export async function queryPlanProducts(customerId: number | undefined, keyword = '') {
@@ -116,30 +109,38 @@ export async function saveWorkOrderSchedule(order: DepartmentWorkOrder, schedule
 }
 
 export type ProductScheduleItem = { id: number; scheduled_date: string | null; expected_revision: number }
-export async function saveProductSchedule(planId: number, productId: number, items: ProductScheduleItem[]) {
+export async function saveProductSchedule(planId: number, planItemId: number, items: ProductScheduleItem[]) {
   return (await service.put<{ data: WorkOrderSchedule[] }>(
-    `/production-plans/${planId}/products/${productId}/schedule`, { items },
+    `/production-plans/${planId}/items/${planItemId}/schedule`, { items },
   )).data.data
 }
 
-export type GrindingAssignment = {
+export async function queryAssignmentOptions(orderId: number) {
+  return (await service.get<{ data: { workshops: { code: string; name: string }[]; available_quantity: string } }>(`/production-plans/department-work-orders/${orderId}/assignment-options`)).data.data
+}
+
+export type WorkshopAssignment = {
   id: number; worker_id: number; process_id: number; worker_name: string; process_name: string
+  workshop_code: string; workshop_name: string
   quantity: string; issued_quantity: string; remaining_quantity: string; created_at: string; note: string
 }
-export async function createGrindingAssignment(orderId: number, payload: { worker_id: number; process_id: number; quantity: number; request_id: string; note: string }) {
-  return (await service.post<{ data: GrindingAssignment }>(`/production-plans/department-work-orders/${orderId}/assignments`, payload)).data.data
+export async function createWorkshopAssignment(orderId: number, payload: { workshop_code: string; worker_id: number; process_id: number; quantity: number; request_id: string; note: string }) {
+  return (await service.post<{ data: WorkshopAssignment }>(`/production-plans/department-work-orders/${orderId}/assignments`, payload)).data.data
 }
 export type DepartmentWorkOrder = WorkOrderSchedule & {
+  plan_item_id: number
+  execution_target_code: string
   is_frozen: boolean
   version_value: string
   preparation_type: 'finished' | 'parts' | null
   downstream_work_order_ids: number[]
   lost_quantity: string
-  assignments: GrindingAssignment[]
+  assignments: WorkshopAssignment[]
   department_occurrence: number
   upstream_departments: string[]
   downstream_departments: string[]
   can_issue: boolean
+  supports_workshop_assignment: boolean
   requires_inspection: boolean
   good_quantity: string
   scrap_quantity: string
@@ -190,6 +191,8 @@ export function departmentWorkOrderQuery(code: string) {
 }
 
 export type ProgressProduct = {
+  plan_item_id: number
+  version_value: string
   preparation_type: 'finished' | 'parts' | null
   completed_quantity: string
   order_quantity: number | null
@@ -210,7 +213,7 @@ export type ProgressProduct = {
   }[]
 }
 
-export async function queryProductionProgress(params: TableQuery & { page: number; plan_no?: string; product_keyword?: string; plan_id?: number; product_id?: number; summary?: boolean }, signal?: AbortSignal) {
+export async function queryProductionProgress(params: TableQuery & { page: number; plan_no?: string; product_keyword?: string; plan_id?: number; plan_item_id?: number; summary?: boolean }, signal?: AbortSignal) {
   return (await service.get<{ data: ProgressPlan[]; total: number }>(
     '/production-plans/progress', { params: { ...params, page_size: 20 }, signal },
   )).data
@@ -302,6 +305,7 @@ export type HandoffOptions = {
   targets: { is_warehouse: boolean; requires_processing_status: boolean; is_finished: boolean; source_units_per_item: number; id: number; label: string; department_name: string; can_piecework: boolean }[]
 }
 export type HandoffTicket = {
+  original_worker_id?: number | null
   frozen_product?: boolean
   source_record_id: number | null; revision: number; department_code: string
   status: 'pending' | 'confirmed' | 'received' | 'cancelled' | 'revoked'
@@ -321,7 +325,7 @@ export type HandoffTicket = {
   can_receive: boolean
   id: number; ticket_no: string; plan_no: string; material_no: string; material_name: string
   factory_code: string; product_name: string
-  source_department: string; target_department: string; quantity: number; received_quantity: string
+  source_department: string; target_department: string; target_operation_code?: string | null; quantity: number; received_quantity: string
   created_at: string; note: string; target_work_order_id: number | null; plan_status: ProductionPlan['status']
 }
 export async function queryHandoffOptions(orderId: number, assignmentId?: number, outputMaterialNodeId?: string) {
@@ -332,9 +336,9 @@ export async function queryHandoffTickets(params: { page: number; unreceived: bo
 }
 
 
-export async function queryPlanProductDesign(planId: number, productId: number) {
+export async function queryPlanProductDesign(planId: number, planItemId: number) {
   const response = await service.get<{ data: PlanProductDesign }>(
-    `/production-plans/${planId}/products/${productId}/design`,
+    `/production-plans/${planId}/items/${planItemId}/design`,
   )
   return response.data.data
 }

@@ -5,7 +5,7 @@ CREATE TABLE warehouse_lot (
     version_value TEXT NOT NULL,
     completed_material_node_id TEXT,
     completed_department_node_id TEXT,
-    completed_department_code TEXT REFERENCES production_department(code),
+    completed_department_code TEXT REFERENCES production_operation(code),
     revoked_at TIMESTAMPTZ,
     revoked_by BIGINT REFERENCES users(id),
     revoke_reason TEXT,
@@ -14,7 +14,7 @@ CREATE TABLE warehouse_lot (
     note TEXT NOT NULL DEFAULT '',
     product_label TEXT NOT NULL DEFAULT '',
     material_label TEXT NOT NULL DEFAULT '',
-    source_department_code TEXT REFERENCES production_department(code),
+    source_department_code TEXT REFERENCES production_operation(code),
     processing_status TEXT,
     stock_location TEXT NOT NULL DEFAULT 'transit',
     scrap_issue_id BIGINT REFERENCES department_work_order_movement(id),
@@ -95,11 +95,10 @@ CREATE TABLE handoff_stock_allocation (
     handoff_id BIGINT NOT NULL REFERENCES department_handoff_ticket(id) ON DELETE CASCADE,
     lot_id BIGINT NOT NULL,
     product_id BIGINT NOT NULL,
-    customer_order_id BIGINT,
+    customer_order_id BIGINT REFERENCES customer_order(id),
     quantity BIGINT NOT NULL CONSTRAINT ck_handoff_allocation_quantity CHECK (quantity > 0 AND quantity <= 9007199254740991),
     PRIMARY KEY (handoff_id, lot_id),
-    CONSTRAINT fk_handoff_allocation_lot FOREIGN KEY (lot_id, product_id) REFERENCES warehouse_lot(id, product_id),
-    CONSTRAINT fk_handoff_allocation_item FOREIGN KEY (customer_order_id, product_id) REFERENCES customer_order_item(order_id, product_id)
+    CONSTRAINT fk_handoff_allocation_lot FOREIGN KEY (lot_id, product_id) REFERENCES warehouse_lot(id, product_id)
 );
 
 CREATE INDEX idx_handoff_allocation_lot ON handoff_stock_allocation(lot_id);

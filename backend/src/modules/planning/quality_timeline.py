@@ -1,5 +1,6 @@
 """Read-only batch lineage and causally ordered inspection/rework events."""
 
+from domain.production_scope import workshop_scope
 from domain.time import BUSINESS_TIMEZONE
 from sqlalchemy import func, literal, or_, tuple_
 from sqlalchemy.orm import aliased
@@ -8,23 +9,29 @@ from modules.planning.current_records import select_current
 from modules.planning.handoff_lifecycle import handoff_number
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
-    QcAssignment,
+    WorkshopAssignment,
     QcInspection,
     QcRepairCase,
     QcReworkEvent,
 )
 
 
-def batch_page(session, page, page_size):
+from modules.planning.plan_design import order_target_filter
+
+
+def batch_page(session, page, page_size, *, scope):
+    shops = workshop_scope(scope)
+    allowed = (order_target_filter(QcInspection.work_order_id, scope),
+        QcInspection.assignment_id.in_(select_current(WorkshopAssignment.id).where(WorkshopAssignment.workshop_code.in_(shops))) if shops is not None else True)
     roots = select_current(QcInspection.source_ticket_id, QcInspection.source_pick_id,
-        func.min(QcInspection.id).label('first_id')).where(QcInspection.source_return_id.is_(None)).group_by(
+        func.min(QcInspection.id).label('first_id')).where(QcInspection.source_return_id.is_(None), *allowed).group_by(
         QcInspection.source_ticket_id, QcInspection.source_pick_id).subquery()
     total = session.scalar(select_current(func.count()).select_from(roots)) or 0
     selected = session.execute(select_current(roots).order_by(roots.c.first_id.desc()).offset((page-1)*page_size).limit(page_size)).all()
     if not selected:
         return [], total
     keys = {(row.source_ticket_id or 0, row.source_pick_id or 0) for row in selected}
-    ids = list(session.scalars(select_current(QcInspection.id).where(QcInspection.source_return_id.is_(None),
+    ids = list(session.scalars(select_current(QcInspection.id).where(QcInspection.source_return_id.is_(None), *allowed,
         tuple_(func.coalesce(QcInspection.source_ticket_id, 0), func.coalesce(QcInspection.source_pick_id, 0)).in_(keys)).order_by(QcInspection.id.desc())))
     return ids, total
 
@@ -60,7 +67,7 @@ def batch_history(session, root_ids):
     by_pick = {d.warehouse_pick_id: handoff_number(d.id) for d in documents}
     by_return = {d.rework_event_id: handoff_number(d.id) for d in documents}
     by_case = {d.repair_case_id: handoff_number(d.id) for d in documents}
-    qc_workers = dict(session.execute(select_current(QcAssignment.id, QcAssignment.worker_name).where(QcAssignment.id.in_({record.assignment_id for _, _, record in records}))).all())
+    qc_workers = dict(session.execute(select_current(WorkshopAssignment.id, WorkshopAssignment.worker_name).where(WorkshopAssignment.id.in_({record.assignment_id for _, _, record in records}))).all())
     for _, _, record in records:
         record.qc_worker_name = qc_workers[record.assignment_id]
         record.handoff_source_ref = handoff_number(record.source_ticket_id) if record.source_ticket_id is not None else (

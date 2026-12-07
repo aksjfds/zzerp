@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -29,6 +29,9 @@ class UserResponse(UserModel):
     is_system: bool
     role: str
     department_code: str | None
+    operation_codes: list[str]
+    workshop_codes: list[str] | None
+    execution_target_codes: list[str] | None
     account_department: str | None
     position: Literal['administrator', 'supervisor', 'clerk']
     permissions: list[str]
@@ -69,6 +72,8 @@ class AccountStateUpdate(UserModel):
 
 class AccountPermissionsUpdate(UserModel):
     permissions: list[str] | None = Field(max_length=150)
+    workshop_codes: list[Annotated[str, Field(min_length=1, max_length=50)]] | None = Field(default=None, max_length=150)
+    execution_target_codes: list[Annotated[str, Field(min_length=1, max_length=50)]] | None = Field(default=None, max_length=150)
     revision: int = Field(ge=1)
 
 
@@ -90,6 +95,20 @@ class BasicPermissionGroup(UserModel):
     codes: list[str]
 
 
+class AccountWorkshop(UserModel):
+    code: str
+    name: str
+    department_code: str
+    group_code: str | None
+    kind: str
+
+
+class AccountExecutionTarget(UserModel):
+    code: str
+    name: str
+    department_code: str
+
+
 class AccountDepartment(UserModel):
     code: str
     name: str
@@ -97,6 +116,8 @@ class AccountDepartment(UserModel):
     basic_permission_groups: list[BasicPermissionGroup]
     supervisor: list[str]
     clerk: list[str]
+    workshops: list[AccountWorkshop]
+    execution_targets: list[AccountExecutionTarget]
 
 
 class AccountDirectory(UserModel):

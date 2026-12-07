@@ -15,16 +15,14 @@ from routers import (
     customer_orders,
     customers,
     department_assembly,
-    department_cnc,
-    department_grinding,
-    department_laser,
+    department_machining,
     department_outsource,
     department_qc,
     department_reports,
     department_stamp,
-    department_vibration,
+    department_surface,
     department_warehouse,
-    grinding,
+    workshop_catalog,
     production_departments,
     production_plans,
     products,
@@ -201,17 +199,15 @@ async def validate_request_origin(request: Request, call_next):
 
 app.include_router(auth.router)
 app.include_router(admin_accounts.router)
-app.include_router(grinding.router)
+app.include_router(workshop_catalog.router)
 app.include_router(products.router)
 app.include_router(customers.router)
 app.include_router(department_stamp.router)
-app.include_router(department_cnc.router)
-app.include_router(department_grinding.router)
-app.include_router(department_grinding.operations)
+app.include_router(department_machining.router)
+app.include_router(department_surface.router)
+app.include_router(department_surface.operations)
 app.include_router(department_outsource.router)
 app.include_router(department_outsource.operations)
-app.include_router(department_vibration.router)
-app.include_router(department_laser.router)
 app.include_router(department_assembly.router)
 app.include_router(department_reports.router)
 app.include_router(department_qc.router)

@@ -4,9 +4,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class OrderItemCreate(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    product_id: int = Field(gt=0)
-    version: int = Field(strict=True, gt=0)
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    product_name: str = Field(min_length=1, max_length=200)
+    customer_code: str = Field(default='', max_length=200)
+    factory_code: str = Field(default='', max_length=200)
+    appearance: str = Field(default='', max_length=200)
     order_quantity: int = Field(strict=True, gt=0, le=2147483647)
 
 
@@ -23,8 +25,6 @@ class CustomerOrderCreate(BaseModel):
     def valid_order(self):
         if self.delivery_date < self.order_date:
             raise ValueError('交货日期不能早于下单日期')
-        if len({item.product_id for item in self.items}) != len(self.items):
-            raise ValueError('产品不能重复')
         return self
 
 

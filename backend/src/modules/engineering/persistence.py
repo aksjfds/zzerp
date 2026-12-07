@@ -303,7 +303,7 @@ class ProductDepartmentRoute(Base):
     product_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("product.id", ondelete="CASCADE"), primary_key=True)
     material_node_id: Mapped[str] = mapped_column(Text, primary_key=True)
     department_node_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    department_code: Mapped[str] = mapped_column(Text, ForeignKey("production_department.code"), nullable=False)
+    department_code: Mapped[str] = mapped_column(Text, ForeignKey("production_operation.code"), nullable=False)
 
 
 class ProductRouteComponent(Base):

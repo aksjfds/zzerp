@@ -2,12 +2,12 @@
 
 from itertools import islice
 
+from domain.production_operations import DEPARTMENT_NAMES
 from domain.time import business_now
 from query_filters import search_term
 
 from database import SessionLocal
 from modules.errors import DomainError
-from modules.organization.read_api import department_names
 from modules.planning.department_report_layouts import DEPARTMENT_REPORTS, LAYOUTS
 from modules.planning.department_report_queries import (
     grinding_rows,
@@ -27,9 +27,9 @@ def authorize(code, filters, scope):
 
 def report_rows(session, code, filters, *, offset=0, size=200):
     generators = {'issues': lambda: issue_rows(session, code, filters, offset=offset, size=size),
-                  'grinding_workers': lambda: grinding_rows(session, filters),
-                  'qc_workers': lambda: qc_rows(session, filters, offset=offset, size=size),
-                  'outsource': lambda: outsource_rows(session, filters, offset=offset, size=size)}
+                  'grinding_workers': lambda: grinding_rows(session, filters, scope=code),
+                  'qc_workers': lambda: qc_rows(session, filters, scope=code, offset=offset, size=size),
+                  'outsource': lambda: outsource_rows(session, filters, scope=code, offset=offset, size=size)}
     field_terms = [(key, value.casefold()) for key, value in (
         ('product', filters.product), ('worker', filters.worker), ('process', filters.process), ('vendor', filters.vendor)
     ) if value]
@@ -71,10 +71,11 @@ def sorted_report_rows(session, code, filters):
 
 def preview_department_report(code, filters, *, department_scope):
     authorize(code, filters, department_scope)
+    code = department_scope or code
     title, date_label, note, fields = LAYOUTS[filters.report_type]
     with SessionLocal() as session:
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
-        name = department_names(session, {code})[code]
+        name = DEPARTMENT_NAMES[code]
         start = (filters.page - 1) * filters.page_size
         end = start + filters.page_size
         if filters.include_total:
@@ -102,10 +103,11 @@ def preview_department_report(code, filters, *, department_scope):
 
 def export_department_report(code, filters, *, department_scope):
     authorize(code, filters, department_scope)
+    code = department_scope or code
     title, date_label, _note, fields = LAYOUTS[filters.report_type]
     with SessionLocal() as session:
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
-        name = department_names(session, {code})[code]
+        name = DEPARTMENT_NAMES[code]
         columns = tuple(ReportColumn(field.label, 18 if field.numeric else 25) for field in fields)
         rows = (tuple(int(row[field.key]) if field.numeric and row[field.key] is not None else row[field.key]
                       for field in fields) for row in sorted_report_rows(session, code, filters))

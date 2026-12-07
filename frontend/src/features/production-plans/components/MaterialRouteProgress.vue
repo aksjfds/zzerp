@@ -9,7 +9,7 @@ const emit = defineEmits<{ dateChanged: [id: number, date: string | null] }>()
 const nodes = computed(() => props.material.work_orders.map((order, index, orders) => ({
   order,
   progress: workOrderProgress(order),
-  label: orders.filter(item => item.department_code === order.department_code).length > 1
+  label: orders.filter(item => item.department_name === order.department_name).length > 1
     ? `${order.department_name} · ${order.department_occurrence}` : order.department_name,
   directNext: !!orders[index + 1] && order.downstream_work_order_ids.includes(orders[index + 1]!.id),
   branchCount: order.downstream_work_order_ids.length,

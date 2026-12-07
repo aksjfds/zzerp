@@ -2,7 +2,7 @@ from collections.abc import Callable
 from datetime import date
 from typing import Annotated
 
-from authorization import require_any_permission
+from authorization import require_any_permission, production_scope
 from domain.permissions import (
     DEPARTMENT_WORK_ORDER_VIEW,
     PLAN_VIEW,
@@ -26,7 +26,7 @@ def work_order_router(code: str, list_orders: Callable) -> APIRouter:
         date_from: date | None = None, date_to: date | None = None,
         *, table_filters: Annotated[TableFilters, Depends()], user: WorkOrderReader,
     ):
-        data, total = list_orders(page, page_size, department_scope=user['department_code'],
+        data, total = list_orders(page, page_size, department_scope=production_scope(user),
                                   plan_no=plan_no, product_keyword=product_keyword, date_from=date_from, date_to=date_to, table_filters=table_filters)
         return {'data': data, 'total': total}
 

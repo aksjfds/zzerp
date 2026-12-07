@@ -26,7 +26,8 @@ def orders(table_filters: Annotated[TableFilters, Depends()], user: Reader, page
            order_id: int | None = Query(default=None, gt=0), is_closed: bool | None = None):
     rows, total = list_orders(page, page_size, keyword, product_keyword=product_keyword,
                               order_date_from=order_date_from, order_date_to=order_date_to,
-                              delivery_date_from=delivery_date_from, delivery_date_to=delivery_date_to, order_id=order_id, is_closed=is_closed, table_filters=table_filters)
+                              delivery_date_from=delivery_date_from, delivery_date_to=delivery_date_to, order_id=order_id,
+                              is_closed=is_closed, table_filters=table_filters)
     return {'data': rows, 'total': total}
 
 

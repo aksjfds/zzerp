@@ -17,7 +17,7 @@ import type { PlanAction, PlanStatus, ProductionPlan } from '../domain/types'
 import PlanEditor from './PlanEditor.vue'
 import { useRouter } from 'vue-router'
 
-const props = withDefaults(defineProps<{ refreshVersion: number; focus?: { planId: number; productId: number }; kind?: 'order' | 'stock' }>(), { kind: 'order' })
+const props = withDefaults(defineProps<{ refreshVersion: number; focus?: { planId: number; planItemId: number }; kind?: 'order' | 'stock' }>(), { kind: 'order' })
 const title = computed(() => props.kind === 'stock' ? '备料计划' : '生产计划')
 const emit = defineEmits<{ changed: []; showOrder: [orderId: number] }>()
 const auth = useAuthStore()
@@ -26,7 +26,7 @@ const busy = ref(false), editorBusy = ref(false)
 const editing = ref<ProductionPlan>()
 const router = useRouter()
 let active = true
-const focused = ref<{ planId: number; productId: number }>()
+const focused = ref<{ planId: number; planItemId: number }>()
 const card = ref<{ $el: HTMLElement }>()
 const plans = ref<ProductionPlan[]>([])
 const page = ref(1), total = ref(0), loading = ref(false), error = ref('')
@@ -44,7 +44,7 @@ type PlanRow = {
 const rows = computed<PlanRow[]>(() => plans.value.map(plan => ({
   key: `plan:${plan.id}`, plan,
   children: plan.items.flatMap((product): PlanRow[] => {
-    const key = `product:${plan.id}:${product.product_id}`
+    const key = `product:${plan.id}:${product.plan_item_id}`
     if (plan.kind !== 'stock' || !product.preparation_parts.length) return [{ key, plan, product }]
     return product.preparation_parts.map(component => ({
       key: `${key}:part:${component.part_node_id}`, plan, product, component,
@@ -123,7 +123,7 @@ async function act(plan: ProductionPlan, action: PlanAction | 'delete') {
 async function openSchedule(plan: ProductionPlan, product: ProductionPlan['items'][number]) {
   if (busy.value || loading.value || plan.status !== 'confirmed' || product.freeze_note || !auth.hasPermission(PLAN_PERMISSIONS.schedule)) return
   await router.push({ name: 'department-work-orders', query: {
-    planId: String(plan.id), productId: String(product.product_id), schedule: crypto.randomUUID(),
+    planId: String(plan.id), planItemId: String(product.plan_item_id), schedule: crypto.randomUUID(),
   } })
 }
 
@@ -132,15 +132,15 @@ async function toggleFreeze(plan: ProductionPlan, product: ProductionPlan['items
   busy.value = true
   try {
     let note: string | null = null
-    if (product.freeze_note) await ElMessageBox.confirm(`解冻“${product.product_name}”并恢复按流程出料？`, '解冻产品')
+    if (product.freeze_note) await ElMessageBox.confirm(`解冻“${product.product_name} · ${product.version_value}”并恢复按流程出料？`, '解冻产品')
     else {
-      const result = await ElMessageBox.prompt(`填写“${product.product_name}”的冻结备注`, '冻结产品', {
+      const result = await ElMessageBox.prompt(`填写“${product.product_name} · ${product.version_value}”的冻结备注`, '冻结产品', {
         inputType: 'textarea', inputValidator: value => !!value?.trim() && value.trim().length <= 1000 || '请输入1–1000字的冻结备注',
         confirmButtonText: '冻结',
       })
       note = result.value.trim()
     }
-    await changeProductFreeze(plan, product.product_id, note)
+    await changeProductFreeze(plan, product.plan_item_id, note)
     if (!active) return
     ElMessage.success(note ? '产品已冻结' : '产品已解冻')
     emit('changed')
@@ -187,7 +187,7 @@ function rowQuantity(row: PlanRow) {
     <template #filters><ElFormItem><ElSelect v-model="filters.isCompleted" placeholder="完成状态" clearable><ElOption label="未完成" :value="false" /><ElOption label="已完成" :value="true" /></ElSelect></ElFormItem></template>
     <ResizableTable :width-key="`planning.plans.${kind}`" @sort-change="onTimeSort" :data="localRows" row-key="key" v-loading="loading" :empty-text="`暂无${title}`" highlight-current-row
       :expand-row-keys="focused ? [`plan:${focused.planId}`] : undefined"
-      :current-row-key="focused ? `product:${focused.planId}:${focused.productId}` : undefined">
+      :current-row-key="focused ? `product:${focused.planId}:${focused.planItemId}` : undefined">
       <ElTableColumn label="计划号" width="180">
         <template #default="{ row }">
           <span v-if="!row.product" class="plan-number">
@@ -205,6 +205,9 @@ function rowQuantity(row: PlanRow) {
           {{ rowIdentity(materialRow)[field.key] }}
           <ElTag v-if="field.key === 'name' && materialRow.product?.freeze_note" size="small" type="warning" class="product-freeze">已冻结</ElTag>
         </template>
+      </ElTableColumn>
+      <ElTableColumn v-if="kind === 'order'" label="订单品名/外观" min-width="190" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.product ? [row.product.order_product_name, row.product.order_appearance].filter(Boolean).join(' · ') : '' }}</template>
       </ElTableColumn>
       <ElTableColumn label="完成数/计划数" width="154"><template #default="{ row }">{{ rowQuantity(row) }}</template></ElTableColumn>
       <ElTableColumn sortable prop="plan.order_date" v-if="kind === 'order'" label="下单日期" width="120"><template #default="{ row }">{{ row.product ? '' : row.plan.order_date }}</template></ElTableColumn>

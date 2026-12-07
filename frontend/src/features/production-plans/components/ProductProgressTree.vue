@@ -30,10 +30,10 @@ function loadRoutes() {
   request?.controller.abort()
   const controller = new AbortController()
   routeLoading.value = true; routeError.value = ''
-  const done = queryProductionProgress({ page: 1, plan_id: props.planId, product_id: product.product_id }, controller.signal)
+  const done = queryProductionProgress({ page: 1, plan_id: props.planId, plan_item_id: product.plan_item_id }, controller.signal)
     .then(({ data }) => {
       if (!active || controller.signal.aborted) return false
-      const current = data[0]?.products.find(item => item.product_id === product.product_id)
+      const current = data[0]?.products.find(item => item.plan_item_id === product.plan_item_id)
       if (!current) throw new Error('生产路线已变更，请刷新生产进度')
       details.value = current.materials
       loadedProduct = product
@@ -87,7 +87,7 @@ async function saveSchedule() {
   if (!editing.value || saving.value || !canSchedule.value) return
   saving.value = true
   try {
-    const updates = await saveProductSchedule(props.planId, props.product.product_id, originals.map(order => ({ ...order, scheduled_date: draftDates.value[order.id] ?? null })))
+    const updates = await saveProductSchedule(props.planId, props.product.plan_item_id, originals.map(order => ({ ...order, scheduled_date: draftDates.value[order.id] ?? null })))
     if (active) {
       const byId = new Map(updates.map(item => [item.id, item]))
       for (const order of orders.value) {
@@ -102,7 +102,7 @@ async function saveSchedule() {
 }
 const percentage = computed(() => quantityPercentage(props.product.completed_quantity, props.product.plan_quantity))
 const completedLabel = computed(() => props.product.preparation_type === 'parts' ? '配件完成' : '成品入库')
-const regionId = computed(() => `product-route-${props.planId}-${props.product.product_id}`)
+const regionId = computed(() => `product-route-${props.planId}-${props.product.plan_item_id}`)
 const statuses = { draft: '草稿', confirmed: '已确认', cancelled: '已取消', completed: '已完成' }
 const status = computed(() => props.product.plan_status ? statuses[props.product.plan_status] : '—')
 </script>
@@ -111,7 +111,7 @@ const status = computed(() => props.product.plan_status ? statuses[props.product
   <article class="product-tree progress-tree-surface card-motion" :class="{ 'is-expanded': expanded }">
     <header class="product-heading">
       <ElProgress class="progress-tree-fill" :percentage="percentage" :stroke-width="80" :show-text="false" color="var(--erp-success-soft)" aria-hidden="true" />
-      <h3><button type="button" class="product-toggle" :aria-expanded="expanded" :aria-controls="regionId" :aria-label="`${product.factory_code} ${product.product_name}，${completedLabel}${product.completed_quantity}件，目标${product.plan_quantity}件，进度${percentage}%`" @click="$emit('toggle')"><AppIcon name="arrow" class="toggle-icon" /><span class="product-identity"><strong>{{ product.factory_code }} · {{ product.product_name }}</strong><span><template v-if="!product.preparation_type">订单数 {{ product.order_quantity }}<span class="meta-divider">/</span></template>{{ product.preparation_type === 'parts' ? '计划数（配件合计）' : '计划数' }} {{ product.plan_quantity }}<span class="meta-divider">·</span>{{ product.search_materials.length }} 项物料<span class="meta-divider">·</span><span class="completed-quantity">{{ completedLabel }} {{ product.completed_quantity }} / {{ product.plan_quantity }}</span></span></span></button></h3>
+      <h3><button type="button" class="product-toggle" :aria-expanded="expanded" :aria-controls="regionId" :aria-label="`${product.factory_code} ${product.product_name}，${completedLabel}${product.completed_quantity}件，目标${product.plan_quantity}件，进度${percentage}%`" @click="$emit('toggle')"><AppIcon name="arrow" class="toggle-icon" /><span class="product-identity"><strong>{{ product.factory_code }} · {{ product.product_name }} · {{ product.version_value }}</strong><span><template v-if="!product.preparation_type">订单数 {{ product.order_quantity }}<span class="meta-divider">/</span></template>{{ product.preparation_type === 'parts' ? '计划数（配件合计）' : '计划数' }} {{ product.plan_quantity }}<span class="meta-divider">·</span>{{ product.search_materials.length }} 项物料<span class="meta-divider">·</span><span class="completed-quantity">{{ completedLabel }} {{ product.completed_quantity }} / {{ product.plan_quantity }}</span></span></span></button></h3>
       <ElButton v-if="canSchedule" type="primary" :plain="!editing" :loading="saving || routeLoading" @click="editing ? saveSchedule() : startScheduling()">{{ editing ? '保存' : '排产' }}</ElButton>
       <ElTag class="plan-status" type="info" effect="plain">{{ status }}</ElTag>
     </header>

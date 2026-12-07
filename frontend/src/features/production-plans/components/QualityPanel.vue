@@ -127,7 +127,7 @@ onBeforeUnmount(() => { active = false; revision += 1 })
                   <strong v-if="entry.kind === 'repair'">{{ event.kind === 'receive' ? '接收返修' : '回交 QC' }}</strong>
                   <span>{{ formatBusinessDateTime(event.created_at) }}</span>
                   <span :title="event.actor_username">{{ event.inspection?.qc_worker_name || event.worker_name || event.actor_username }}</span>
-                  <span v-if="entry.kind === 'repair'">{{ event.department }}</span>
+                  <span>{{ event.department }}</span>
                   <ElButton v-if="event.inspection && auth.hasPermission('document:print')" link type="primary" aria-label="打印质检单" :disabled="loading" @click="printRecord = event.inspection">打印</ElButton>
                   <ElButton v-else-if="event.ticket_no" link type="primary" @click="traceNumber = event.ticket_no">{{ event.ticket_no }}</ElButton>
                 </div>

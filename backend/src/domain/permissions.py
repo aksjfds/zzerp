@@ -1,5 +1,6 @@
 from domain.errors import DomainViolation
 from domain.outsourcing import OUTSOURCE_PROCESS_NAMES
+from domain.production_operations import DEPARTMENT_NAMES as PRODUCTION_DEPARTMENT_NAMES
 
 PRODUCT_VIEW = "engineering:product:view"
 PRODUCT_ADD = "engineering:product:add"
@@ -49,7 +50,6 @@ QC_SCRAP_BATCH = 'qc:scrap-batch'
 QC_SCRAP_CONFIRM = 'qc:scrap-confirm'
 QC_HISTORY = 'qc:history'
 QC_WORKER_STATS = 'qc:workers:statistics'
-QC_WORKER_MANAGE = 'qc:workers:manage'
 
 GRIND_ASSIGN = 'grinding:assign'
 GRIND_ISSUE = 'grinding:assignment-issue'
@@ -110,9 +110,7 @@ REPORT_PERMISSIONS = {
 }
 
 DEPARTMENT_NAMES = {
-    'engineering': '工程部', 'business': '业务部', 'pmc': 'PMC', 'stamp': '冲压部', 'cnc': 'CNC部',
-    'grinding': '磨房', 'outsource': '委外部', 'vibration': '震机部', 'laser': '激光部',
-    'assembly': '装配部', 'qc': 'QC部', 'warehouse': '仓库部',
+    'engineering': '工程部', 'business': '业务部', 'pmc': 'PMC', **PRODUCTION_DEPARTMENT_NAMES,
 }
 MANAGEMENT_ROLES = {'engineering': 'engineer', 'business': 'business', 'pmc': 'planner'}
 

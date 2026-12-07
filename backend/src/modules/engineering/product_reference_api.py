@@ -8,6 +8,7 @@ from domain.handoff_routes import department_occurrences, resolve_handoff_routes
 from domain.outsourcing import validate_outsource_processes
 from domain.process_flow import validate_process_flow
 from domain.product import ProductReference
+from domain.production_operations import flow_operation_name
 from domain.route_order import department_route_order
 from pydantic import ValidationError
 from schemas.engineering import ProcessFlowPayload
@@ -159,6 +160,7 @@ __all__ = [
     "get_product_design_readinesses",
     "get_product_reference",
     "get_product_references",
+    "get_version_design_readinesses",
     "lock_product_rows",
     "matching_product_ids",
     "product_design_values",
@@ -244,7 +246,7 @@ def warehouse_catalog(session, keyword='', product_id=None, *, version=None):
         flow = ProcessFlowPayload.model_validate(flow_row.flow_json)
         nodes = {node.id: node for node in flow.nodes}
         occurrences = department_occurrences(resolve_handoff_routes(flow),
-            {node.id: node.department_code for node in flow.nodes if node.type == 'department'}, department_route_order(flow))
+            {node.id: (node.department_code, node.inspection_type) for node in flow.nodes if node.type == 'department'}, department_route_order(flow))
         parts = {node.id: {'part_no': bom[node.bom_item_id].part_no} for node in flow.nodes if node.type == 'part'}
         for route in material_routes(flow):
             route_context = {'parts': parts, 'requirements': {route.material_node_id: {
@@ -252,6 +254,7 @@ def warehouse_catalog(session, keyword='', product_id=None, *, version=None):
             checkpoints.append({'material_key': material_stock_key(route_context, route.material_node_id),
                 'material_node_id': route.material_node_id, 'department_node_id': route.department_node_id,
                 'department_code': nodes[route.department_node_id].department_code,
+                'operation_name': flow_operation_name(nodes[route.department_node_id]),
                 'department_occurrence': occurrences[(route.material_node_id, route.department_node_id)]})
             if route.material_node_id in parts:
                 continue

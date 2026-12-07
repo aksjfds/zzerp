@@ -25,8 +25,8 @@ function canView(name: string) {
 }
 const tab = ref(Object.keys(tabPermissions).find(name => canView(name)) ?? '')
 const route = useRoute()
-watch(() => [route.query.planId, route.query.productId, route.query.schedule], () => {
-  if (canView('orders') && route.query.planId && route.query.productId) tab.value = 'orders'
+watch(() => [route.query.planId, route.query.planItemId, route.query.schedule], () => {
+  if (canView('orders') && route.query.planId && route.query.planItemId) tab.value = 'orders'
 })
 </script>
 

@@ -29,11 +29,14 @@ const permissionDialog = ref(false)
 const selected = ref<ManagedAccount>()
 const draft = reactive({ username: '', name: '', department: '', position: 'clerk' as AccountPosition, password: '' })
 const grants = ref<string[]>([])
+const workshopGrants = ref<string[]>([])
+const targetGrants = ref<string[]>([])
 const useDefault = ref(false)
 const advancedPermissions = ref(false)
 const positions = { administrator: '系统管理员', supervisor: '主管', clerk: '文员' }
 const departmentNames = computed(() => new Map(directory.value.departments.map(item => [item.code, item.name])))
 const selectedDepartment = computed(() => directory.value.departments.find(item => item.code === selected.value?.account_department))
+const selectedWorkshops = computed(() => selectedDepartment.value?.workshops ?? [])
 const departmentAccounts = computed(() => directory.value.accounts.filter(account => account.account_department === activeTab.value))
 const accountRows = computed(() => isAdministratorTab.value
   ? directory.value.accounts.filter(account => account.is_system)
@@ -167,6 +170,8 @@ async function changeState(account: ManagedAccount) {
 function editPermissions(account: ManagedAccount) {
   selected.value = account
   grants.value = [...account.permissions]
+  workshopGrants.value = [...(account.workshop_codes ?? [])]
+  targetGrants.value = [...(account.execution_target_codes ?? [])]
   useDefault.value = account.uses_default_permissions
   advancedPermissions.value = false
   actionError.value = ''
@@ -194,7 +199,9 @@ async function savePermissions() {
   const account = selected.value
   if (!account) return
   await save(async () => {
-    replaceAccount(await setAccountPermissions(account, useDefault.value ? null : grants.value))
+    const workshops = account.department_code && account.position === 'clerk' ? workshopGrants.value : undefined
+    replaceAccount(await setAccountPermissions(account, useDefault.value ? null : grants.value, workshops,
+      workshops === undefined ? undefined : targetGrants.value))
     permissionDialog.value = false
     ElMessage.success('权限已保存')
   })
@@ -294,7 +301,7 @@ onMounted(refresh)
       </div>
     </ElForm>
   </ElDialog>
-  <ElDialog v-model="permissionDialog" title="分配操作权限" width="min(700px, 94vw)" align-center destroy-on-close :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving">
+  <ElDialog v-model="permissionDialog" title="分配权限" width="min(700px, 94vw)" align-center destroy-on-close :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving">
     <div v-if="selected" class="permission-heading">
       <strong>{{ selected.name }} · {{ departmentName(selected) }} · {{ positions[selected.position] }}</strong>
       <div class="permission-heading-actions">
@@ -303,6 +310,20 @@ onMounted(refresh)
           @click="advancedPermissions = !advancedPermissions">{{ advancedPermissions ? '基础' : '高级' }}</ElButton>
       </div>
     </div>
+    <fieldset v-if="selectedDepartment?.execution_targets.length" class="workshop-permissions">
+      <legend>节点范围</legend>
+      <span v-if="selected?.position === 'supervisor'">本部门所有节点</span>
+      <ElCheckboxGroup v-else v-model="targetGrants" class="permission-options" :disabled="saving">
+        <ElCheckbox v-for="target in selectedDepartment.execution_targets" :key="target.code" :value="target.code">{{ target.name }}</ElCheckbox>
+      </ElCheckboxGroup>
+    </fieldset>
+    <fieldset v-if="selectedWorkshops.length" class="workshop-permissions">
+      <legend>车间范围</legend>
+      <span v-if="selected?.position === 'supervisor'">本部门所有车间</span>
+      <ElCheckboxGroup v-else v-model="workshopGrants" class="permission-options" :disabled="saving">
+        <ElCheckbox v-for="shop in selectedWorkshops" :key="shop.code" :value="shop.code">{{ shop.name }}</ElCheckbox>
+      </ElCheckboxGroup>
+    </fieldset>
     <div v-if="!advancedPermissions" class="basic-permission-groups" aria-label="按类别分配权限">
       <div v-for="group in basicPermissionGroups" :key="group.label" class="basic-permission">
         <ElCheckbox :model-value="group.selectedCount === group.codes.length" :disabled="saving"
@@ -359,6 +380,8 @@ onMounted(refresh)
 .permission-groups { display: grid; gap: 12px; margin-top: 16px; max-height: min(52vh, 500px); overflow: auto; padding: 4px; }
 .permission-groups fieldset { border: 1px solid var(--erp-border); border-radius: 8px; padding: 4px 14px 10px; min-width: 0; }
 .permission-groups legend { padding-inline: 5px; font-size: 14px; font-weight: 600; line-height: 1.5; }
+.workshop-permissions { border: 1px solid var(--erp-border); border-radius: 8px; margin: 14px 0 0; padding: 4px 14px 10px; min-width: 0; }
+.workshop-permissions legend { padding-inline: 5px; font-size: 14px; font-weight: 600; }
 .permission-options :deep(.el-checkbox) { height: auto; min-height: 30px; white-space: normal; margin: 0; }
 .form-error { color: var(--el-color-danger); }
 @media (max-width: 540px) { .permission-options, .basic-permission-groups { grid-template-columns: 1fr; } }

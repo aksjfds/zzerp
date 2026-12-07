@@ -49,8 +49,8 @@ BEGIN
     END IF;
     SELECT plan.id, plan.status, wo.plan_quantity, route.department_code INTO plan_id, plan_state, planned, department
         FROM department_work_order wo JOIN production_plan plan ON plan.id = wo.production_plan_id
-        JOIN plan_product_route route ON (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-            = (wo.production_plan_id, wo.product_id, wo.material_node_id, wo.department_node_id)
+        JOIN plan_product_route route ON (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+            = (wo.production_plan_id, wo.plan_item_id, wo.material_node_id, wo.department_node_id)
         WHERE wo.id = source_order FOR UPDATE OF plan;
     IF plan_state = 'completed' AND NOT cleanup AND COALESCE(target_department, '') NOT IN ('warehouse', 'finished') THEN
         RAISE EXCEPTION '计划完成后物料只能转入仓库' USING ERRCODE = '23514';
@@ -89,12 +89,12 @@ CREATE TRIGGER trg_plan_handoff_limit BEFORE INSERT OR UPDATE OF status, quantit
 
 CREATE FUNCTION protect_recorded_department_work_order() RETURNS TRIGGER AS $$
 BEGIN
-    IF ROW(NEW.production_plan_id, NEW.product_id, NEW.material_node_id, NEW.department_node_id)
-        IS DISTINCT FROM ROW(OLD.production_plan_id, OLD.product_id, OLD.material_node_id, OLD.department_node_id)
+    IF ROW(NEW.production_plan_id, NEW.plan_item_id, NEW.material_node_id, NEW.department_node_id)
+        IS DISTINCT FROM ROW(OLD.production_plan_id, OLD.plan_item_id, OLD.material_node_id, OLD.department_node_id)
         AND (EXISTS (SELECT 1 FROM department_work_order_movement WHERE work_order_id = OLD.id)
              OR EXISTS (SELECT 1 FROM qc_inspection WHERE work_order_id = OLD.id)
              OR EXISTS (SELECT 1 FROM purchase_order WHERE work_order_id = OLD.id)
-             OR EXISTS (SELECT 1 FROM grinding_assignment WHERE work_order_id = OLD.id)) THEN
+             OR EXISTS (SELECT 1 FROM workshop_assignment WHERE work_order_id = OLD.id)) THEN
         RAISE EXCEPTION '已有流水或质检记录，不能修改工单来源' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;

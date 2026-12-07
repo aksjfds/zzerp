@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Annotated, Literal
 
-from authorization import CsrfUser, CurrentUser, require_any_permission
+from authorization import CsrfUser, CurrentUser, require_any_permission, production_scope
 from domain import permissions as p
 from domain.permissions import (
     DEPARTMENT_WORK_ORDER_VIEW,
@@ -12,6 +12,8 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from modules.planning.api import (
     act_material_request,
     act_on_handoff,
+    assignment_options,
+    create_assignment,
     change_plan_status,
     change_product_freeze,
     create_material_request,
@@ -35,7 +37,6 @@ from modules.planning.api import (
     list_material_requests,
     list_movements,
     list_order_plan_links,
-    list_order_plan_products,
     list_plans,
     list_production_progress,
     list_work_orders,
@@ -66,10 +67,12 @@ from schemas.planning import (
     DepartmentMovementEnvelope,
     DepartmentMovementListEnvelope,
     DepartmentWorkOrderListEnvelope,
+    WorkshopAssignmentCreate,
+    WorkshopAssignmentEnvelope,
+    WorkshopAssignmentOptionsEnvelope,
     HandoffOptionsResponse,
     HandoffTicketListEnvelope,
     OrderPlanLinksEnvelope,
-    PlanOrderProductsEnvelope,
     PlanProductDesignEnvelope,
     PreparationPartsEnvelope,
     ProductFreezeUpdate,
@@ -114,20 +117,32 @@ SalesStockWriter = Annotated[dict, Depends(require_any_permission('sales:add', c
 router = APIRouter(prefix="/production-plans", tags=["production-plans"])
 
 
+@router.get('/department-work-orders/{order_id}/assignment-options', response_model=WorkshopAssignmentOptionsEnvelope)
+def department_assignment_options(order_id: int, *, user: CurrentUser):
+    p.require_grant(user['permissions'], p.GRIND_ASSIGN, p.QC_ASSIGN)
+    return {'data': assignment_options(order_id, department_scope=production_scope(user))}
+
+
+@router.post('/department-work-orders/{order_id}/assignments', response_model=WorkshopAssignmentEnvelope)
+def department_assignment_create(order_id: int, payload: WorkshopAssignmentCreate, *, user: CsrfUser):
+    p.require_grant(user['permissions'], p.GRIND_ASSIGN)
+    return {'data': create_assignment(order_id, payload, department_scope=production_scope(user), actor_user_id=user['id'])}
+
+
 OrderReader = Annotated[dict, Depends(require_any_permission('order:view'))]
 
 
 @router.get('/workbench/todos')
 def workbench_todos(page: int = Query(default=1, gt=0), *, table_filters: Annotated[TableFilters, Depends()], user: CurrentUser):
     p.require_grant(user['permissions'], p.TODO_VIEW)
-    rows, total = department_todos(page, 50, department_scope=user['department_code'], table_filters=table_filters)
+    rows, total = department_todos(page, 50, department_scope=production_scope(user), table_filters=table_filters)
     return {'data': rows, 'total': total}
 
 
 @router.get('/workbench/stock-plans')
 def workbench_stock_plans(user: CurrentUser):
     p.require_grant(user['permissions'], p.STOCK_VIEW)
-    return {'data': stock_plan_choices(department_scope=user['department_code'])}
+    return {'data': stock_plan_choices(department_scope=production_scope(user))}
 
 
 @router.get('/workbench/stocks')
@@ -135,27 +150,27 @@ def workbench_stocks(plan_id: int = Query(gt=0), page: int = Query(default=1, gt
                      keyword: str = Query(default='', max_length=100), date_from: date | None = None,
                      date_to: date | None = None, *, table_filters: Annotated[TableFilters, Depends()], user: CurrentUser):
     p.require_grant(user['permissions'], p.STOCK_VIEW)
-    rows, total = plan_stocks(plan_id, page, None if snapshot else 50, department_scope=user['department_code'], keyword=keyword, date_from=date_from, date_to=date_to, table_filters=table_filters)
+    rows, total = plan_stocks(plan_id, page, None if snapshot else 50, department_scope=production_scope(user), keyword=keyword, date_from=date_from, date_to=date_to, table_filters=table_filters)
     return {'data': rows, 'total': total}
 
 
 @router.get('/workbench/material-requests')
 def material_requests(page: int = Query(default=1, gt=0), *, table_filters: Annotated[TableFilters, Depends()], user: CurrentUser):
     p.require_grant(user['permissions'], p.REQUEST_VIEW)
-    rows, total = list_material_requests(page, 50, department_scope=user['department_code'], table_filters=table_filters)
+    rows, total = list_material_requests(page, 50, department_scope=production_scope(user), table_filters=table_filters)
     return {'data': rows, 'total': total}
 
 
 @router.post('/workbench/material-requests')
 def material_request_create(payload: MaterialRequestCreate, *, user: CsrfUser):
     p.require_grant(user['permissions'], p.REQUEST_CREATE)
-    return create_material_request(payload, department_scope=user['department_code'], actor_user_id=user['id'])
+    return create_material_request(payload, department_scope=production_scope(user), actor_user_id=user['id'])
 
 
 @router.post('/workbench/material-requests/{request_id}/actions')
 def material_request_act(request_id: int, payload: MaterialRequestAction, *, user: CsrfUser):
     p.require_grant(user['permissions'], {'cancel': p.REQUEST_CANCEL, 'reject': p.REQUEST_REJECT, 'ticket': p.REQUEST_TICKET}[payload.action])
-    return act_material_request(request_id, payload, department_scope=user['department_code'], actor_user_id=user['id'])
+    return act_material_request(request_id, payload, department_scope=production_scope(user), actor_user_id=user['id'])
 
 
 @router.get('/sales/stocks', response_model=WarehouseStocksEnvelope | SalesFinishedStocksEnvelope)
@@ -184,20 +199,20 @@ def shipment_documents(order_id: int, product_id: int, table_filters: Annotated[
 @router.post('/handoffs/{document_id}/cleanup-receipt')
 def completed_stock_receipt(document_id: int, payload: FrozenTransferReceipt, user: CsrfUser):
     p.require_grant(user['permissions'], p.WAREHOUSE_TRANSFER_RECEIVE)
-    return receive_cleanup(document_id, payload, department_scope=user['department_code'], actor_user_id=user['id'])
+    return receive_cleanup(document_id, payload, department_scope=production_scope(user), actor_user_id=user['id'])
 
 
 @router.get('/handoffs/issued')
 def issued_handoffs(table_filters: Annotated[TableFilters, Depends()], user: CurrentUser, page: int = Query(default=1, gt=0), department_code: str | None = None):
     p.require_grant(user['permissions'], p.DOCUMENT_PRINT)
-    return issued_documents(page, department_scope=user['department_code'], department_code=department_code,
+    return issued_documents(page, department_scope=production_scope(user), department_code=department_code,
         sales_only=user['account_department'] == 'business', table_filters=table_filters)
 
 
 @router.get('/handoffs/trace')
 def document_trace(user: CurrentUser, number: str = Query(pattern=r'^JT-[0-9]{1,20}$')):
     p.require_grant(user['permissions'], p.HANDOFF_VIEW, p.HISTORY_VIEW, p.DOCUMENT_PRINT, p.LEDGER_VIEW, p.QC_HISTORY, p.TODO_VIEW, 'order:view', 'sales:view')
-    return {'data': trace_document(number, department_scope=user['department_code'],
+    return {'data': trace_document(number, department_scope=production_scope(user),
         sales_only=user['department_code'] is None and not any(grant in user['permissions'] for grant in (p.HISTORY_VIEW, p.LEDGER_VIEW, p.QC_HISTORY)))}
 
 
@@ -219,41 +234,41 @@ def sales_dispatch(order_id: int, payload: SalesDispatchCreate, *, user: SalesSt
 
 @router.post('/department-work-orders/{order_id}/handoffs')
 def handoff_create(order_id: int, payload: DepartmentMovementCreate, *, user: CsrfUser):
-    return {'data': create_movement_handoff(order_id, payload, department_scope=user['department_code'],
+    return {'data': create_movement_handoff(order_id, payload, department_scope=production_scope(user),
         actor_user_id=user['id'], permissions=user['permissions'])}
 
 
 @router.post('/handoffs/{document_id}/confirm')
 def handoff_confirm(document_id: int, payload: HandoffAction, *, user: CsrfUser):
     p.require_grant(user['permissions'], p.HANDOFF_CONFIRM, p.TRANSFER_CONFIRM, p.QC_SCRAP_CONFIRM, p.REPAIR_CONFIRM, p.WAREHOUSE_SALE_CONFIRM)
-    return {'data': act_on_handoff(document_id, payload, confirm=True, department_scope=user['department_code'], actor_user_id=user['id'], permissions=user['permissions'])}
+    return {'data': act_on_handoff(document_id, payload, confirm=True, department_scope=production_scope(user), actor_user_id=user['id'], permissions=user['permissions'])}
 
 
 @router.post('/handoffs/{document_id}/cancel')
 def handoff_cancel(document_id: int, payload: HandoffAction, *, user: CsrfUser):
     p.require_grant(user['permissions'], p.HANDOFF_CANCEL, p.WAREHOUSE_SALE_CANCEL)
-    return {'data': act_on_handoff(document_id, payload, confirm=False, department_scope=user['department_code'], actor_user_id=user['id'], permissions=user['permissions'])}
+    return {'data': act_on_handoff(document_id, payload, confirm=False, department_scope=production_scope(user), actor_user_id=user['id'], permissions=user['permissions'])}
 
 
 @router.get('/department-materials')
 def department_held_materials(page: int = Query(default=1, gt=0),
     page_size: int = Query(default=50, gt=0, le=200), keyword: str = Query(default='', max_length=100), plan_no: str = Query(default='', max_length=200), *, table_filters: Annotated[TableFilters, Depends()], user: CurrentUser):
     p.require_grant(user['permissions'], p.MATERIAL_VIEW)
-    data, total = list_department_materials(page, page_size, department_scope=user['department_code'],
+    data, total = list_department_materials(page, page_size, department_scope=production_scope(user),
         include_outsourcing=p.OUTSOURCE_VIEW in user['permissions'], keyword=keyword, plan_no=plan_no, table_filters=table_filters)
     return {'data': data, 'total': total}
 
 
-@router.put('/{plan_id}/products/{product_id}/freeze', response_model=ProductionPlanEnvelope)
-def freeze_product(plan_id: int, product_id: int, payload: ProductFreezeUpdate, *, user: CsrfUser):
+@router.put('/{plan_id}/items/{plan_item_id}/freeze', response_model=ProductionPlanEnvelope)
+def freeze_product(plan_id: int, plan_item_id: int, payload: ProductFreezeUpdate, *, user: CsrfUser):
     p.require_grant(user['permissions'], p.PLAN_UNFREEZE if payload.freeze_note is None else p.PLAN_FREEZE)
-    return {'data': change_product_freeze(plan_id, product_id, payload)}
+    return {'data': change_product_freeze(plan_id, plan_item_id, payload)}
 
 
 @router.post('/operations/{kind}/{operation_id}/revoke', response_model=OutsourceCommandEnvelope)
 def operation_revoke(kind: OperationKind, operation_id: int, payload: RevokeOperation, *, user: CsrfUser):
     p.require_grant(user['permissions'], *p.REVOKE_PERMISSIONS.values())
-    return revoke_operation(kind, operation_id, payload, department_scope=user['department_code'], actor_user_id=user['id'], permissions=user['permissions'])
+    return revoke_operation(kind, operation_id, payload, department_scope=production_scope(user), actor_user_id=user['id'], permissions=user['permissions'])
 
 
 @router.get("", response_model=ProductionPlanListEnvelope)
@@ -289,11 +304,6 @@ def preparation_parts(product_id: int = Query(gt=0), version: int = Query(gt=0),
     return {'data': preparation_options(product_id, version)}
 
 
-@router.get('/{plan_id}/order-products', response_model=PlanOrderProductsEnvelope)
-def order_plan_products(plan_id: int, *, _: OrderPlanEditor, keyword: str = Query(default='', max_length=200)):
-    return {'data': list_order_plan_products(plan_id, keyword.strip())}
-
-
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=ProductionPlanEnvelope)
 def plan_create(
     payload: ProductionPlanCreate,
@@ -319,27 +329,27 @@ def department_work_order_list(
     if work_order_id is not None and user['department_code'] is not None:
         grants += (p.HANDOFF_RECEIVE, p.WAREHOUSE_FINISHED_RECEIVE)
     p.require_grant(user['permissions'], *grants)
-    data, total = list_work_orders(page, page_size, department_scope=user["department_code"], department_code=department_code,
+    data, total = list_work_orders(page, page_size, department_scope=production_scope(user), department_code=department_code,
                                   plan_id=plan_id, work_order_id=work_order_id, plan_no=plan_no, product_keyword=product_keyword, date_from=date_from, date_to=date_to, table_filters=table_filters)
     return {"data": data, "total": total}
 
 
-@router.put('/{plan_id}/products/{product_id}/schedule', response_model=WorkOrderScheduleEnvelope)
-def product_schedule(plan_id: int, product_id: int, payload: ProductScheduleUpdate, *, user: CsrfUser):
+@router.put('/{plan_id}/items/{plan_item_id}/schedule', response_model=WorkOrderScheduleEnvelope)
+def product_schedule(plan_id: int, plan_item_id: int, payload: ProductScheduleUpdate, *, user: CsrfUser):
     p.require_grant(user['permissions'], p.PLAN_SCHEDULE)
-    return {'data': update_product_schedule(plan_id, product_id, payload, department_scope=user['department_code'])}
+    return {'data': update_product_schedule(plan_id, plan_item_id, payload, department_scope=production_scope(user))}
 
 
 @router.put("/department-work-orders/{order_id}/schedule", response_model=WorkOrderScheduleEnvelope)
 def work_order_schedule(order_id: int, payload: WorkOrderScheduleUpdate, *, user: CsrfUser):
     p.require_grant(user['permissions'], p.PLAN_SCHEDULE)
-    return {"data": update_work_order_schedule(order_id, payload, department_scope=user["department_code"])}
+    return {"data": update_work_order_schedule(order_id, payload, department_scope=production_scope(user))}
 
 
 @router.get("/department-work-orders/{order_id}/schedule-context", response_model=WorkOrderScheduleEnvelope)
 def work_order_schedule_context(order_id: int, *, user: CurrentUser):
     p.require_grant(user['permissions'], p.PLAN_SCHEDULE)
-    return {"data": get_schedule_context(order_id, department_scope=user["department_code"])}
+    return {"data": get_schedule_context(order_id, department_scope=production_scope(user))}
 
 
 @router.get("/progress", response_model=ProductionProgressEnvelope)
@@ -348,14 +358,14 @@ def production_progress(
     plan_no: str | None = Query(default=None, max_length=200),
     product_keyword: str | None = Query(default=None, max_length=200),
     plan_id: int | None = Query(default=None, gt=0),
-    product_id: int | None = Query(default=None, gt=0),
+    plan_item_id: int | None = Query(default=None, gt=0),
     summary: bool = False,
     *, table_filters: Annotated[TableFilters, Depends()], user: CurrentUser,
 ):
     p.require_grant(user['permissions'], p.PLAN_PROGRESS)
-    data, total = list_production_progress(page, page_size, department_scope=user["department_code"],
+    data, total = list_production_progress(page, page_size, department_scope=production_scope(user),
                                           plan_no=plan_no, product_keyword=product_keyword, plan_id=plan_id,
-                                          product_id=product_id if plan_id is not None else None, summary=summary, table_filters=table_filters)
+                                          plan_item_id=plan_item_id if plan_id is not None else None, summary=summary, table_filters=table_filters)
     return {"data": data, "total": total}
 
 
@@ -368,7 +378,7 @@ def department_ledger(
     date_from: date | None = None, date_to: date | None = None, *, table_filters: Annotated[TableFilters, Depends()], user: CurrentUser,
 ):
     p.require_grant(user['permissions'], p.LEDGER_VIEW)
-    data,total = list_department_movements(page,page_size,department_scope=user["department_code"],department_code=department_code,work_order_id=work_order_id, plan_no=plan_no, product=product, date_from=date_from, date_to=date_to, table_filters=table_filters)
+    data,total = list_department_movements(page,page_size,department_scope=production_scope(user),department_code=department_code,work_order_id=work_order_id, plan_no=plan_no, product=product, date_from=date_from, date_to=date_to, table_filters=table_filters)
     return {"data":data,"total":total}
 
 
@@ -378,7 +388,7 @@ def handoff_feed(page: int = Query(default=1, gt=0), page_size: int = Query(defa
     date_from: date | None = None, date_to: date | None = None, *, table_filters: Annotated[TableFilters, Depends()], user: CurrentUser):
     p.require_grant(user['permissions'], p.HISTORY_VIEW if history else p.HANDOFF_VIEW)
     data, total = list_handoff_feed(page, page_size, history=history,
-        department_scope=user['department_code'], department_code=department_code, plan_no=plan_no, product=product, date_from=date_from, date_to=date_to, table_filters=table_filters)
+        department_scope=production_scope(user), department_code=department_code, plan_no=plan_no, product=product, date_from=date_from, date_to=date_to, table_filters=table_filters)
     return {'data': data, 'total': total}
 
 
@@ -392,7 +402,7 @@ def handoff_ticket_list(
     *, user: CurrentUser,
 ):
     p.require_grant(user['permissions'], p.HANDOFF_VIEW if unreceived and not processed else p.HISTORY_VIEW)
-    data,total = list_handoff_tickets(page,page_size,department_scope=user["department_code"],
+    data,total = list_handoff_tickets(page,page_size,department_scope=production_scope(user),
         unreceived=unreceived,processed=processed,plan_no=plan_no,target_order_id=target_order_id,department_code=department_code,direction=direction)
     return {"data": data,"total": total}
 
@@ -402,7 +412,7 @@ def handoff_options(order_id: int, assignment_id: int | None = Query(default=Non
                     output_material_node_id: str | None = Query(default=None, min_length=1, max_length=100), *, user: CurrentUser):
     p.require_grant(user['permissions'], p.DEPARTMENT_WORK_ORDER_VIEW, p.MATERIAL_VIEW, p.HANDOFF_VIEW, p.HANDOFF_CREATE,
                     p.STOCK_VIEW, p.PLAN_VIEW, p.HANDOFF_RECEIVE, p.WAREHOUSE_FINISHED_RECEIVE)
-    return get_handoff_options(order_id, department_scope=user["department_code"], assignment_id=assignment_id, output_material_node_id=output_material_node_id)
+    return get_handoff_options(order_id, department_scope=production_scope(user), assignment_id=assignment_id, output_material_node_id=output_material_node_id)
 
 
 @router.get("/department-work-orders/{order_id}/movements", response_model=DepartmentMovementListEnvelope)
@@ -415,7 +425,7 @@ def department_movement_list(
     *, table_filters: Annotated[TableFilters, Depends()], user: CurrentUser,
 ):
     p.require_grant(user['permissions'], p.LEDGER_VIEW)
-    data, total = list_movements(order_id, page, page_size, department_scope=user["department_code"],
+    data, total = list_movements(order_id, page, page_size, department_scope=production_scope(user),
                                  input_material_node_id=input_material_node_id, assignment_id=assignment_id, table_filters=table_filters)
     return {"data": data, "total": total}
 
@@ -427,13 +437,13 @@ def department_movement_create(
     *, user: CsrfUser,
 ):
     p.require_grant(user['permissions'], p.HANDOFF_RECEIVE, p.WAREHOUSE_FINISHED_RECEIVE)
-    return {"data": record_movement(order_id, payload, department_scope=user["department_code"], actor_user_id=user["id"], permissions=user["permissions"])}
+    return {"data": record_movement(order_id, payload, department_scope=production_scope(user), actor_user_id=user["id"], permissions=user["permissions"])}
 
 
 @router.get("/warehouse/department-stocks", response_model=WarehouseStocksEnvelope)
 def department_stock_list(page: int = Query(default=1, gt=0), page_size: int = Query(default=50, gt=0, le=100), department_code: str | None = None, *, table_filters: Annotated[TableFilters, Depends()], user: CurrentUser):
     p.require_grant(user['permissions'], p.STOCK_VIEW)
-    data, total = department_warehouse_stocks(page, page_size, department_scope=user["department_code"], department_code=department_code, table_filters=table_filters)
+    data, total = department_warehouse_stocks(page, page_size, department_scope=production_scope(user), department_code=department_code, table_filters=table_filters)
     return {"data": data, "total": total}
 
 
@@ -441,9 +451,9 @@ def department_stock_list(page: int = Query(default=1, gt=0), page_size: int = Q
 def quality_rework_event(ticket_id: int, payload: QcReworkAction, *, user: CsrfUser):
     p.require_grant(user['permissions'], p.REPAIR_RETURN if payload.action == 'return' else p.REPAIR_RECEIVE)
     if payload.action == 'return':
-        handoff = create_rework_handoff(ticket_id, payload, department_scope=user['department_code'], actor_user_id=user['id'])
+        handoff = create_rework_handoff(ticket_id, payload, department_scope=production_scope(user), actor_user_id=user['id'])
         return {'data': {'id': handoff['id']}}
-    return {"data": record_rework(ticket_id, payload, department_scope=user["department_code"], actor_user_id=user["id"])}
+    return {"data": record_rework(ticket_id, payload, department_scope=production_scope(user), actor_user_id=user["id"])}
 
 
 @router.post('/reports/production.xlsx')
@@ -451,7 +461,7 @@ def production_report(payload: ProductionReportExport, *, user: CsrfUser):
     p.require_grant(user['permissions'], p.PLAN_REPORT)
     content, filename = export_production_report(report_type=payload.report_type, department_code=payload.department_code,
         plan_nos=payload.plan_nos, delivery_from=payload.delivery_from, delivery_to=payload.delivery_to, product=payload.product,
-        department_scope=user['department_code'])
+        department_scope=production_scope(user))
     return report_download(content, filename, 'production-report.xlsx')
 
 
@@ -466,12 +476,12 @@ def report_orders(
     p.require_grant(user['permissions'], p.PLAN_REPORT)
     return {'data': report_plan_choices(report_type=report_type, department_code=department_code,
         plan_no=plan_no.strip() if plan_no else None, delivery_from=delivery_from, delivery_to=delivery_to,
-        department_scope=user['department_code'])}
+        department_scope=production_scope(user))}
 
 
-@router.get("/{plan_id}/products/{product_id}/design", response_model=PlanProductDesignEnvelope)
-def plan_product_design(plan_id: int, product_id: int, *, user: PlanReader):
-    return {"data": get_plan_product_design(plan_id, product_id, department_scope=user["department_code"])}
+@router.get("/{plan_id}/items/{plan_item_id}/design", response_model=PlanProductDesignEnvelope)
+def plan_product_design(plan_id: int, plan_item_id: int, *, user: PlanReader):
+    return {"data": get_plan_product_design(plan_id, plan_item_id, department_scope=production_scope(user))}
 
 
 

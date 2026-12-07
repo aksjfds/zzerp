@@ -16,6 +16,8 @@ export type AccountDepartment = {
   basic_permission_groups: { label: string; codes: string[] }[]
   supervisor: string[]
   clerk: string[]
+  workshops: { code: string; name: string; department_code: string; group_code: string | null; kind: string }[]
+  execution_targets: { code: string; name: string; department_code: string }[]
 }
 export type AccountDirectory = { accounts: ManagedAccount[]; departments: AccountDepartment[] }
 type AccountCreate = { username: string; name: string; department: string; position: AccountPosition; password: string }
@@ -35,5 +37,7 @@ export const updateAccount = async (id: number, payload: AccountUpdate) =>
   (await service.put<ManagedAccount>(accountPath(id), payload)).data
 export const setAccountState = async (account: ManagedAccount, enabled: boolean) =>
   (await service.put<ManagedAccount>(`${accountPath(account.id)}/state`, { enabled, revision: account.revision })).data
-export const setAccountPermissions = async (account: ManagedAccount, permissions: string[] | null) =>
-  (await service.put<ManagedAccount>(`${accountPath(account.id)}/permissions`, { permissions, revision: account.revision })).data
+export const setAccountPermissions = async (account: ManagedAccount, permissions: string[] | null, workshopCodes?: string[], targetCodes?: string[]) =>
+  (await service.put<ManagedAccount>(`${accountPath(account.id)}/permissions`, {
+    permissions, workshop_codes: workshopCodes, execution_target_codes: targetCodes, revision: account.revision,
+  })).data

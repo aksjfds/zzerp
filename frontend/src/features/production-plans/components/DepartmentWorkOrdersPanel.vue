@@ -13,12 +13,12 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { getApiErrorDetail } from '@/api/request'
 import LoadErrorAlert from '@/shared/feedback/LoadErrorAlert.vue'
 import { useAuthStore } from '@/stores/auth'
-import GrindingAssignmentDialog from './GrindingAssignmentDialog.vue'
+import WorkshopAssignmentDialog from './WorkshopAssignmentDialog.vue'
 import HandoffTicketsPanel from './HandoffTicketsPanel.vue'
 import DepartmentMovementDialog from './DepartmentMovementDialog.vue'
 import DepartmentLedgerPanel from './DepartmentLedgerPanel.vue'
 import { queryProductionDepartments, type ProductionDepartment } from '@/features/production-departments'
-import { queryDepartmentWorkOrders, type GrindingAssignment, type DepartmentWorkOrder, type WorkOrderComponent } from '../api/plans'
+import { queryDepartmentWorkOrders, type WorkshopAssignment, type DepartmentWorkOrder, type WorkOrderComponent } from '../api/plans'
 
 const compact = useCompactViewport()
 defineExpose({ refresh: () => load() })
@@ -28,18 +28,24 @@ const authStore = useAuthStore()
 const movementDirection = ref<'receipt' | 'issue'>()
 const movementOrder = ref<DepartmentWorkOrder | null>(null)
 const movementComponent = ref<WorkOrderComponent>()
-const movementAssignment = ref<GrindingAssignment>()
+const movementAssignment = ref<WorkshopAssignment>()
 const assigning = ref<DepartmentWorkOrder>()
 const ledgerOrder = ref<DepartmentWorkOrder>()
 function assignmentSaved() { assigning.value = undefined; movementChanged() }
 const ticketsPanel = ref<InstanceType<typeof HandoffTicketsPanel>>()
 function movementChanged() { void load(); void ticketsPanel.value?.refresh() }
-function canOperate(order: DepartmentWorkOrder) {
-  return authStore.user?.department_code === order.department_code
-    && authStore.hasPermission(['handoff:create', 'transfer:create'])
+function canOperate(order: DepartmentWorkOrder, permission: string) {
+  const user = authStore.user
+  return !!user?.operation_codes.includes(order.department_code)
+    && (!user.execution_target_codes || user.execution_target_codes.includes(order.execution_target_code))
+    && authStore.hasPermission(permission)
 }
-function openMovement(order: DepartmentWorkOrder, direction?: 'receipt' | 'issue', component?: WorkOrderComponent, assignment?: GrindingAssignment) {
-  if (!direction && ['grinding', 'qc'].includes(order.department_code)) { ledgerOrder.value = order; return }
+function issuePermission(row: WorkOrderRow) {
+  if (row.is_frozen || row.plan_status === 'completed') return 'transfer:create'
+  return row.assignment ? 'grinding:assignment-issue' : 'handoff:create'
+}
+function openMovement(order: DepartmentWorkOrder, direction?: 'receipt' | 'issue', component?: WorkOrderComponent, assignment?: WorkshopAssignment) {
+  if (!direction && !component && !assignment) { ledgerOrder.value = order; return }
   movementOrder.value = order
   movementDirection.value = direction
   movementComponent.value = component
@@ -47,7 +53,7 @@ function openMovement(order: DepartmentWorkOrder, direction?: 'receipt' | 'issue
 }
 const departments = ref<ProductionDepartment[]>([])
 const rows = ref<DepartmentWorkOrder[]>([])
-type WorkOrderRow = DepartmentWorkOrder & { row_key: string; component?: WorkOrderComponent; assignment?: GrindingAssignment; children?: WorkOrderRow[] }
+type WorkOrderRow = DepartmentWorkOrder & { row_key: string; component?: WorkOrderComponent; assignment?: WorkshopAssignment; children?: WorkOrderRow[] }
 const tableRows = computed<WorkOrderRow[]>(() => rows.value.map(order => ({
   ...order, row_key: `order:${order.id}`,
   children: order.department_code === 'grinding' ? undefined : order.assignments.length ? order.assignments.map(assignment => ({
@@ -114,7 +120,7 @@ onMounted(() => { if (!props.departmentCode) void loadDepartments(); void load()
 watch(() => props.departmentCode, () => { rows.value = []; total.value = 0; search() })
 onBeforeUnmount(() => { active = false; revision += 1 })
 
-const localRows = localComputed(() => localFilter(tableRows.value, filters.plan_no, ['plan_no', 'factory_code', 'product_name', 'part_name', 'part_no'], row => !filters.department_code || row.department_code === filters.department_code))
+const localRows = localComputed(() => localFilter(tableRows.value, filters.plan_no, ['plan_no', 'factory_code', 'product_name', 'part_name', 'part_no'], row => !filters.department_code || !!departments.value.find(dept => dept.code === filters.department_code)?.operation_codes.includes(row.department_code)))
 function workOrderIdentity(row: WorkOrderRow) {
   if (row.assignment) return undefined
   return { ...row, part_no: row.component?.part_no ?? row.part_no, part_name: row.component?.part_name ?? row.part_name, is_finished: row.department_code === 'finished' }
@@ -170,17 +176,18 @@ function workOrderIdentity(row: WorkOrderRow) {
         <ElTag v-if="!row.component && !row.assignment && row.is_frozen" type="danger" size="small">冻结</ElTag>
         <span v-else>{{ row.assignment ? `工艺${row.assignment.process_name}` : row.component ? '' : row.scheduled_date || '' }}<ElTag v-if="!row.component && !row.assignment && !row.scheduled_date" type="warning" size="small">未安排</ElTag><ElTag v-if="!row.component && !row.assignment && row.scheduled_date && row.scheduled_date < today && BigInt(row.requires_inspection ? row.good_quantity : row.issued_quantity) < BigInt(row.plan_quantity)" type="danger" size="small">逾期</ElTag></span>
       </template></ElTableColumn>
-      <ElTableColumn label="上游/下游" min-width="220"><template #default="{ row }"><span v-if="row.assignment">工人{{ row.assignment.worker_name }}</span><span v-else-if="row.department_code === 'assembly'">{{ (row.component ? row.component.upstream_departments : row.downstream_departments).join('、') || '—' }}</span><span v-else-if="!row.component">{{ row.upstream_departments.join('、') || '—' }} / {{ row.downstream_departments.join('、') || '—' }}</span></template></ElTableColumn>
+      <ElTableColumn label="工序" prop="department_name" min-width="90"><template #default="{ row }">{{ !row.assignment && !row.component ? row.department_name : '' }}</template></ElTableColumn>
+      <ElTableColumn label="上游/下游" min-width="220"><template #default="{ row }"><span v-if="row.assignment">{{ row.assignment.workshop_name }} · 工人{{ row.assignment.worker_name }}</span><span v-else-if="row.department_code === 'assembly'">{{ (row.component ? row.component.upstream_departments : row.downstream_departments).join('、') || '—' }}</span><span v-else-if="!row.component">{{ row.upstream_departments.join('、') || '—' }} / {{ row.downstream_departments.join('、') || '—' }}</span></template></ElTableColumn>
       <ElTableColumn v-if="!qcSchedule && rows.some(row => row.requires_inspection)" label="合格/报废/返修/遗失" min-width="220"><template #default="{ row }"><span v-if="row.requires_inspection" class="quality-counts" :aria-label="`合格 ${row.good_quantity}，报废 ${row.scrap_quantity}，返修 ${row.rework_quantity}，遗失 ${row.lost_quantity}`"><span class="quality-good" title="合格">{{ row.good_quantity }}</span><span class="quality-divider">/</span><span class="quality-scrap" title="报废">{{ row.scrap_quantity }}</span><span class="quality-divider">/</span><span class="quality-rework" title="返修">{{ row.rework_quantity }}</span><span class="quality-divider">/</span><span class="quality-scrap" title="遗失">{{ row.lost_quantity }}</span></span></template></ElTableColumn>
 
       <ElTableColumn label="操作" width="190" :fixed="compact ? false : 'right'"><template #default="{ row }">
-        <ElButton v-if="!readonlyOperations && !row.component && !row.assignment && row.department_code === 'grinding' && canOperate(row)" link type="primary" :disabled="row.plan_status !== 'confirmed'" @click="assigning = row">派工</ElButton>
-        <ElButton v-if="!readonlyOperations && !hideIssue && !row.component && canOperate(row) && row.can_issue" link type="primary" :disabled="!['confirmed', 'completed'].includes(row.plan_status) || (row.assignment && BigInt(row.assignment.remaining_quantity) <= 0n)" @click="openMovement(row, 'issue', undefined, row.assignment)">出料</ElButton>
+        <ElButton v-if="!readonlyOperations && !row.component && !row.assignment && row.supports_workshop_assignment && canOperate(row, 'grinding:assign')" link type="primary" :disabled="row.plan_status !== 'confirmed' || row.is_frozen" @click="assigning = row">派工</ElButton>
+        <ElButton v-if="!readonlyOperations && !hideIssue && !row.component && canOperate(row, issuePermission(row)) && row.can_issue" link type="primary" :disabled="!['confirmed', 'completed'].includes(row.plan_status) || (row.assignment && BigInt(row.assignment.remaining_quantity) <= 0n)" @click="openMovement(row, 'issue', undefined, row.assignment)">出料</ElButton>
         <ElButton v-if="authStore.hasPermission('ledger:view')" link type="primary" @click="openMovement(row, undefined, row.component, row.assignment)">{{ readonlyOperations ? '流水' : row.component ? '到料流水' : '流水' }}</ElButton>
       </template></ElTableColumn>
     </ResizableTable>
     <ElPagination v-model:current-page="page" class="pagination" layout="prev, pager, next, total" :total="total" @current-change="load" :page-size="50" />
-    <GrindingAssignmentDialog v-if="assigning" :order="assigning" @close="assigning = undefined" @saved="assignmentSaved" />
+    <WorkshopAssignmentDialog v-if="assigning" :order="assigning" @close="assigning = undefined" @saved="assignmentSaved" />
     <ElDialog v-if="ledgerOrder" :model-value="true" title="工单流水" width="min(1100px, 96vw)" align-center @closed="ledgerOrder = undefined">
       <DepartmentLedgerPanel :department-code="ledgerOrder.department_code" :work-order-id="ledgerOrder.id" readonly />
     </ElDialog>

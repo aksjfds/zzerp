@@ -26,7 +26,7 @@ def create_warehouse_lot(session, order, movement, context):
     if movement.input_material_node_id != order.material_node_id:
         raise DomainError('warehouse_whole_material_required', '仓库入库必须与工单物料一致，装配体须整套入库')
     finished = context['departments'][order.department_node_id] == 'finished'
-    item = session.get(ProductionPlanItem, (order.production_plan_id, order.product_id)) if finished else None
+    item = session.get(ProductionPlanItem, (order.production_plan_id, order.plan_item_id)) if finished else None
     issue = session.scalar(select_current(DepartmentWorkOrderMovement).join(DepartmentHandoffTicket,
         DepartmentHandoffTicket.issue_movement_id == DepartmentWorkOrderMovement.id)
         .where(DepartmentHandoffTicket.id == movement.ticket_id)) if movement.ticket_id else None
@@ -128,13 +128,15 @@ def lock_handoff_stock(session, document):
 
 
 
-def pool_quantities(session, product_id, material_keys):
+def purchase_quantities(session, order_id, material_keys):
     if not material_keys:
         return {}
-    balances = lot_balances()
+    purchase_lots = select_current(WarehouseLot.id).where(WarehouseLot.warehouse_order_id == order_id,
+        WarehouseLot.purchase_receipt_id.is_not(None))
+    balances = lot_balances(lot_ids=purchase_lots)
     capacity = balances.c.available
     return {key: int(quantity) for key, quantity in session.execute(select_current(balances.c.material_key,
-        func.sum(capacity)).where(balances.c.product_id == product_id,
+        func.sum(capacity)).where(
         balances.c.material_key.in_(material_keys), balances.c.stock_location == 'transit',
         balances.c.frozen_issue_id.is_(None)).group_by(balances.c.material_key))}
 

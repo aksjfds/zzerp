@@ -1,4 +1,4 @@
--- 计划产品直接引用工程版本，确认后使用该版本的正式设计。
+-- 订单明细保存客户要求，由生产计划选择工程产品。
 CREATE TABLE customer_order (
     closed_at TIMESTAMPTZ,
     closed_by BIGINT REFERENCES users(id),
@@ -13,14 +13,13 @@ CREATE TABLE customer_order (
 CREATE INDEX idx_customer_order_closed ON customer_order(closed_at, id);
 
 CREATE TABLE customer_order_item (
-    order_id BIGINT NOT NULL, product_id BIGINT NOT NULL, customer_id BIGINT NOT NULL,
-    order_quantity INT NOT NULL CHECK (order_quantity > 0), product_name TEXT NOT NULL, factory_code TEXT NOT NULL,
-    version INT NOT NULL, version_value TEXT NOT NULL,
-    PRIMARY KEY (order_id, product_id),
-    CONSTRAINT uq_customer_order_item_product_version UNIQUE (order_id, product_id, version),
-    FOREIGN KEY (order_id, customer_id) REFERENCES customer_order(id, customer_id),
-    FOREIGN KEY (product_id, customer_id) REFERENCES product(id, customer_id),
-    FOREIGN KEY (product_id, version) REFERENCES product_version(product_id, version)
+    id BIGSERIAL PRIMARY KEY,
+    order_id BIGINT NOT NULL REFERENCES customer_order(id),
+    order_quantity INT NOT NULL CHECK (order_quantity > 0),
+    product_name TEXT NOT NULL,
+    factory_code TEXT NOT NULL DEFAULT '',
+    customer_code TEXT NOT NULL DEFAULT '',
+    appearance TEXT NOT NULL DEFAULT '',
+    CONSTRAINT uq_customer_order_item_order UNIQUE (order_id, id),
+    CONSTRAINT ck_customer_order_item_name CHECK (length(btrim(product_name)) BETWEEN 1 AND 200)
 );
-
-CREATE INDEX idx_customer_order_item_version ON customer_order_item(product_id, version);

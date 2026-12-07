@@ -1,32 +1,31 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { CustomerOrdersCard, type CustomerOrder } from '@/features/customer-orders'
+import { CustomerOrdersCard } from '@/features/customer-orders'
 import { useAuthStore } from '@/stores/auth'
 import PageHeader from '@/shared/layout/PageHeader.vue'
 import FinishedStocksCard from '../components/FinishedStocksCard.vue'
-import SalesDispatchDialog from '../components/SalesDispatchDialog.vue'
 import SalesDispatchRecordsCard from '../components/SalesDispatchRecordsCard.vue'
 
 const auth = useAuthStore()
-const tab = ref('stocks'), refreshVersion = ref(0)
-const shipping = ref<CustomerOrder>()
-function saved() { shipping.value = undefined; refreshVersion.value++ }
+const tab = ref('stocks')
 </script>
 <template>
   <main class="sales-page">
     <PageHeader section-name="业务部" page-title="销售出库" />
     <ElTabs v-model="tab" class="sales-tabs">
-      <ElTabPane label="库存" name="stocks"><FinishedStocksCard :refresh-version="refreshVersion" /></ElTabPane>
+      <ElTabPane label="库存" name="stocks"><FinishedStocksCard :refresh-version="0" /></ElTabPane>
       <ElTabPane v-if="auth.hasPermission('order:view')" label="客户订单" name="orders" lazy>
-        <CustomerOrdersCard :refresh-version="refreshVersion">
-          <template v-if="auth.hasPermission('sales:add')" #order-actions="{ order }">
-            <ElButton link type="primary" @click="shipping = order">销售出库</ElButton>
+        <CustomerOrdersCard>
+          <template v-if="auth.hasPermission('sales:add')" #feedback>
+            <ElAlert title="销售出库暂未接入新版订单明细" type="info" :closable="false" />
+          </template>
+          <template v-if="auth.hasPermission('sales:add')" #order-actions>
+            <ElButton link type="primary" disabled title="销售出库暂未接入新版订单明细">销售出库</ElButton>
           </template>
         </CustomerOrdersCard>
-        <SalesDispatchRecordsCard :refresh-version="refreshVersion" />
+        <SalesDispatchRecordsCard :refresh-version="0" />
       </ElTabPane>
     </ElTabs>
-    <SalesDispatchDialog v-if="shipping" :key="shipping.id" :order="shipping" @close="shipping = undefined" @saved="saved" />
   </main>
 </template>
 <style scoped>

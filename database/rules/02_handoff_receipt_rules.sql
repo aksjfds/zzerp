@@ -1,12 +1,15 @@
 CREATE FUNCTION validate_handoff_ticket() RETURNS TRIGGER AS $$
 BEGIN
+    IF TG_OP = 'INSERT' AND NEW.kind = 'sales' THEN
+        RAISE EXCEPTION '销售出库暂未接入新版订单明细' USING ERRCODE = '23514';
+    END IF;
     IF NEW.target_work_order_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM department_work_order source JOIN department_work_order target
             ON target.id = NEW.target_work_order_id
         WHERE source.id = NEW.work_order_id AND source.production_plan_id = target.production_plan_id
-            AND source.product_id = target.product_id
+            AND source.plan_item_id = target.plan_item_id
     ) THEN
-        RAISE EXCEPTION '交接单来源与目标必须属于同计划同产品' USING ERRCODE = '23514';
+        RAISE EXCEPTION '交接单来源与目标必须属于同一计划明细' USING ERRCODE = '23514';
     END IF;
     IF NEW.issue_movement_id IS NULL OR NEW.target_work_order_id IS NULL THEN
         RETURN NEW;
@@ -16,11 +19,11 @@ BEGIN
         JOIN department_work_order AS source ON source.id = issue.work_order_id
         JOIN department_work_order AS target ON target.id = NEW.target_work_order_id
         WHERE issue.id = NEW.issue_movement_id AND issue.work_order_id = NEW.work_order_id AND issue.direction = 'issue' AND issue.quality_status = 'good' AND NOT issue.freeze_to_warehouse
-            AND source.production_plan_id = target.production_plan_id AND source.product_id = target.product_id
+            AND source.production_plan_id = target.production_plan_id AND source.plan_item_id = target.plan_item_id
             AND issue.quantity::numeric = NEW.quantity::numeric * NEW.source_units_per_item
             AND (NEW.source_units_per_item = 1 OR EXISTS (SELECT 1 FROM plan_product_route route
-                WHERE (route.production_plan_id, route.product_id, route.material_node_id, route.department_node_id)
-                    = (target.production_plan_id, target.product_id, target.material_node_id, target.department_node_id)
+                WHERE (route.production_plan_id, route.plan_item_id, route.material_node_id, route.department_node_id)
+                    = (target.production_plan_id, target.plan_item_id, target.material_node_id, target.department_node_id)
                     AND route.department_code = 'finished'))
     ) THEN
         RAISE EXCEPTION '交接票必须引用同计划的出料和目标工单' USING ERRCODE = '23514';

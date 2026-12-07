@@ -33,12 +33,12 @@ FOR EACH ROW EXECUTE FUNCTION validate_operation_initial_state();
 
 CREATE TRIGGER trg_qc_receipt_initial BEFORE INSERT ON qc_receipt FOR EACH ROW EXECUTE FUNCTION validate_operation_initial_state();
 
-CREATE TRIGGER trg_qc_assignment_initial BEFORE INSERT ON qc_assignment FOR EACH ROW EXECUTE FUNCTION validate_operation_initial_state();
+CREATE TRIGGER trg_workshop_assignment_initial BEFORE INSERT ON workshop_assignment FOR EACH ROW EXECUTE FUNCTION validate_operation_initial_state();
 
 CREATE FUNCTION protect_department_movement_history() RETURNS TRIGGER AS $$
 BEGIN
     IF TG_OP = 'UPDATE' AND TG_TABLE_NAME IN ('department_work_order_movement', 'qc_inspection',
-        'qc_rework_event', 'qc_receipt', 'qc_assignment', 'warehouse_lot', 'warehouse_pick', 'outsource_dispatch', 'outsource_return', 'purchase_order', 'purchase_receipt', 'grinding_assignment') THEN
+        'qc_rework_event', 'qc_receipt', 'warehouse_lot', 'warehouse_pick', 'outsource_dispatch', 'outsource_return', 'purchase_order', 'purchase_receipt', 'workshop_assignment') THEN
         IF (to_jsonb(OLD)->>'revoked_at') IS NULL AND (to_jsonb(NEW)->>'revoked_at') IS NOT NULL
             AND (to_jsonb(NEW)->>'revoked_by') IS NOT NULL
             AND (to_jsonb(NEW)->>'revoke_reason') ~ '[^[:space:]]'
@@ -51,10 +51,10 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER trg_grinding_assignment_immutable BEFORE UPDATE OR DELETE ON grinding_assignment
+CREATE TRIGGER trg_workshop_assignment_immutable BEFORE UPDATE OR DELETE ON workshop_assignment
 FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
 
-CREATE TRIGGER trg_grinding_assignment_no_truncate BEFORE TRUNCATE ON grinding_assignment
+CREATE TRIGGER trg_workshop_assignment_no_truncate BEFORE TRUNCATE ON workshop_assignment
 FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
 
 CREATE TRIGGER trg_purchase_order_immutable BEFORE UPDATE OR DELETE ON purchase_order
@@ -162,10 +162,6 @@ FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
 CREATE TRIGGER trg_qc_receipt_immutable BEFORE UPDATE OR DELETE ON qc_receipt FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
 
 CREATE TRIGGER trg_qc_receipt_no_truncate BEFORE TRUNCATE ON qc_receipt FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
-
-CREATE TRIGGER trg_qc_assignment_immutable BEFORE UPDATE OR DELETE ON qc_assignment FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();
-
-CREATE TRIGGER trg_qc_assignment_no_truncate BEFORE TRUNCATE ON qc_assignment FOR EACH STATEMENT EXECUTE FUNCTION protect_department_movement_history();
 
 CREATE TRIGGER trg_receipt_link_immutable BEFORE UPDATE OR DELETE ON department_movement_receipt_link
 FOR EACH ROW EXECUTE FUNCTION protect_department_movement_history();

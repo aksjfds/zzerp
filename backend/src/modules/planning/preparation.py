@@ -63,8 +63,8 @@ def preparation_flow(flow, bom, selections):
         row = [dict(source, x=0, y=index * 260),
                dict(first, id=f'prep-first-{token}', x=360, y=index * 260)]
         if first['department_code'] != 'qc':
-            row.append({'id': f'prep-qc-{token}', 'type': 'department', 'department_code': 'qc', 'label': 'QC部', 'x': 720, 'y': index * 260})
-        row.append({'id': f'prep-stock-{token}', 'type': 'department', 'department_code': 'warehouse', 'label': '仓库部', 'x': 1080, 'y': index * 260})
+            row.append({'id': f'prep-qc-{token}', 'type': 'department', 'department_code': 'qc', 'inspection_type': 'IPQC', 'label': 'IPQC', 'x': 720, 'y': index * 260})
+        row.append({'id': f'prep-stock-{token}', 'type': 'department', 'department_code': 'warehouse', 'label': '入库', 'x': 1080, 'y': index * 260})
         nodes.extend(row)
         edges.extend({'id': f'prep-edge-{token}-{step}', 'edge_type': 'polyline', 'source_node_id': start['id'], 'target_node_id': end['id']}
                      for step, (start, end) in enumerate(pairwise(row)))

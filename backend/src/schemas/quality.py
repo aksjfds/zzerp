@@ -64,11 +64,6 @@ class QcCommandResult(PlanningModel):
     id: int
 
 
-class QcWorkerSave(PlanningModel):
-    name: str = Field(min_length=1, max_length=100)
-    enabled: bool = True
-
-
 class QcReceiptCreate(PlanningModel):
     quantity: int = Field(strict=True, gt=0, le=9007199254740991)
     note: str = Field(default='', max_length=2000)
@@ -76,23 +71,15 @@ class QcReceiptCreate(PlanningModel):
 
 
 class QcAssignmentCreate(QcReceiptCreate):
+    workshop_code: str = Field(min_length=1, max_length=50)
     worker_id: int = Field(gt=0)
-
-
-class QcWorkerRow(QcWorkerSave):
-    id: int
-
-
-class QcWorkersEnvelope(PlanningModel):
-    data: list[QcWorkerRow]
-
-
-class QcWorkerEnvelope(PlanningModel):
-    data: QcWorkerRow
+    process_id: int = Field(gt=0)
 
 
 class QcAssignmentRow(PlanningModel):
     id: int
+    workshop_code: str
+    process_name: str
     worker_name: str
     quantity: int
     inspected: bool
@@ -213,6 +200,7 @@ class QcTargetsEnvelope(PlanningModel):
 class QcOrigin(PlanningModel):
     department_code: str
     worker_name: str
+    worker_id: int | None
 
 
 class QcOriginEnvelope(PlanningModel):

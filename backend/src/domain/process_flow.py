@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from domain.errors import DomainViolation
+from domain.production_operations import OPERATIONS
 
 
 def validate_process_flow(flow):
@@ -16,8 +17,12 @@ def validate_process_flow(flow):
             if node.bom_item_id in part_ids:
                 raise DomainViolation("duplicate_part_node", "同一配件只能有一个起点节点", "process_flow.nodes", node.id)
             part_ids.add(node.bom_item_id)
+        elif node.department_code not in OPERATIONS:
+            raise DomainViolation('invalid_production_operation', '流程图引用的工序不存在', 'process_flow.nodes', node.id)
         elif node.requires_warehouse_receipt and node.department_code != 'warehouse':
             raise DomainViolation('invalid_warehouse_receipt', '仅仓库节点可以要求入库', 'process_flow.nodes', node.id)
+        elif node.inspection_type is not None and node.department_code != 'qc':
+            raise DomainViolation('invalid_inspection_type', '只有 QC 节点可以设置检验类型', 'process_flow.nodes', node.id)
     nodes = {node.id: node for node in flow.nodes}
     edge_ids = set()
     for edge in flow.edges:
@@ -30,6 +35,12 @@ def validate_process_flow(flow):
             raise DomainViolation("part_node_is_origin", "配件节点是路线起点，不能连接输入线", "process_flow.edges", edge.id)
     validate_node_operations(nodes, flow.edges)
     return flow
+
+
+def require_inspection_types(flow):
+    for node in flow.nodes:
+        if node.type == 'department' and node.department_code == 'qc' and node.inspection_type is None:
+            raise DomainViolation('inspection_type_required', '请选择 QC 节点的检验类型', 'process_flow.nodes', node.id)
 
 
 def validate_node_operations(nodes, edges):

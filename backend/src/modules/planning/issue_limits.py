@@ -1,5 +1,6 @@
 """Exact unit/kit capacity from immutable movement quantities."""
 
+from domain.production_operations import WORKSHOP_ASSIGNMENT_OPERATIONS
 from domain.warehouse import material_stock_key
 from sqlalchemy import Numeric, cast, func, select
 
@@ -20,7 +21,7 @@ from modules.planning.persistence import (
     WarehousePick,
 )
 from modules.planning.quality_totals import inspection_totals
-from modules.planning.warehouse_stock import pool_quantities
+from modules.planning.warehouse_stock import purchase_quantities
 from modules.planning.work_order_access import requires_warehouse_cleanup
 
 
@@ -46,11 +47,11 @@ def available_issue_quantity(session, order, context, department_code, *, exclud
         movement = DepartmentWorkOrderMovement
         issued = session.scalar(select_current(func.coalesce(func.sum(movement.quantity), 0)).where(
             movement.work_order_id == order.id, movement.direction == 'issue'))
-        pending = pending_issue_quantity(session, order.id, exclude_request_id=exclude_request_id)
-        return max(order.plan_quantity - int(issued) - pending, 0)
+        pending = pending_issue_quantity(session, order.id, unassigned_only=True, exclude_request_id=exclude_request_id)
+        return order.plan_quantity - int(issued) - pending - reserved_quantities(session, {order.id}).get(order.id, 0)
     if department_code == 'purchase':
         key = material_stock_key(context, order.material_node_id)
-        return pool_quantities(session, order.product_id, {key}).get(key, 0)
+        return purchase_quantities(session, order.id, {key}).get(key, 0)
     if department_code == 'outsource':
         rows = session.execute(select_current(DepartmentWorkOrderMovement.input_material_node_id,
             func.sum(OutsourceReturn.quantity)).select_from(OutsourceReturn)
@@ -87,8 +88,9 @@ def available_issue_quantity(session, order, context, department_code, *, exclud
         else:
             issued += int(quantity)
     available = remaining_issue_quantity(order.material_node_id, context["requirements"], receipts, issued)
-    available -= pending_issue_quantity(session, order.id, unassigned_only=department_code == 'grinding', exclude_request_id=exclude_request_id)
-    return available - reserved_quantities(session, {order.id}).get(order.id, 0) if department_code == 'grinding' else available
+    supports_assignment = department_code in WORKSHOP_ASSIGNMENT_OPERATIONS
+    available -= pending_issue_quantity(session, order.id, unassigned_only=supports_assignment, exclude_request_id=exclude_request_id)
+    return available - reserved_quantities(session, {order.id}).get(order.id, 0) if supports_assignment else available
 
 
 def available_components(session, order, context, *, exclude_request_id=None):

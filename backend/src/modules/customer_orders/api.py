@@ -7,30 +7,30 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from modules.customer_orders.persistence import CustomerOrder, CustomerOrderItem
-from modules.engineering.product_reference_api import (
-    get_product_references,
-    require_selectable_product_version,
-    resolve_plan_product,
-)
 from modules.errors import DomainError
 from modules.sales.customer_api import customer_names_by_ids, resolve_customer
 
 
 def serialize(session, orders):
     ids = {order.id for order in orders}
-    items = session.scalars(select(CustomerOrderItem).where(CustomerOrderItem.order_id.in_(ids)).order_by(CustomerOrderItem.product_id))
-    items = list(items)
-    products = get_product_references(session, {item.product_id for item in items})
+    items = session.scalars(select(CustomerOrderItem).where(CustomerOrderItem.order_id.in_(ids)).order_by(CustomerOrderItem.id))
     grouped = {}
     for item in items:
-        grouped.setdefault(item.order_id, []).append({'product_id': item.product_id, 'order_quantity': item.order_quantity,
-            'product_name': item.product_name, 'factory_code': item.factory_code, 'customer_id': item.customer_id,
-            'customer_code': products[item.product_id].customer_code,
-            'version': item.version, 'version_value': item.version_value})
+        grouped.setdefault(item.order_id, []).append({
+            'id': item.id, 'order_quantity': item.order_quantity, 'product_name': item.product_name,
+            'factory_code': item.factory_code, 'customer_code': item.customer_code, 'appearance': item.appearance,
+        })
     names = customer_names_by_ids(session, {order.customer_id for order in orders})
     return [{'id': order.id, 'customer_id': order.customer_id, 'customer_name': names[order.customer_id],
         'is_closed': order.closed_at is not None, 'closed_at': business_iso(order.closed_at), 'revision': order.revision, 'order_no': order.order_no, 'order_date': order.order_date.isoformat(), 'delivery_date': order.delivery_date.isoformat(),
         'note': order.note, 'created_at': business_iso(order.created_at), 'items': grouped.get(order.id, [])} for order in orders]
+
+
+def matching_order_products(term):
+    item = CustomerOrderItem
+    return select(item.order_id).where(or_(item.product_name.icontains(term, autoescape=True),
+        item.factory_code.icontains(term, autoescape=True), item.customer_code.icontains(term, autoescape=True),
+        item.appearance.icontains(term, autoescape=True)))
 
 
 def list_orders(page, page_size, keyword='', *, product_keyword='', order_date_from: date | None = None,
@@ -45,18 +45,14 @@ def list_orders(page, page_size, keyword='', *, product_keyword='', order_date_f
         statement = select(CustomerOrder).where(CustomerOrder.order_no.icontains(keyword.strip(), autoescape=True))
         term = search_term(table_filters)
         if term:
-            product_matches = select(CustomerOrderItem.order_id).where(or_(CustomerOrderItem.product_name.icontains(term, autoescape=True), CustomerOrderItem.factory_code.icontains(term, autoescape=True)))
-            statement = statement.where(or_(CustomerOrder.order_no.icontains(term, autoescape=True), CustomerOrder.id.in_(product_matches)))
+            statement = statement.where(or_(CustomerOrder.order_no.icontains(term, autoescape=True),
+                CustomerOrder.id.in_(matching_order_products(term))))
         if is_closed is not None:
             statement = statement.where(CustomerOrder.closed_at.is_not(None) if is_closed else CustomerOrder.closed_at.is_(None))
         if order_id is not None:
             statement = statement.where(CustomerOrder.id == order_id)
         if product_keyword.strip():
-            matching_orders = select(CustomerOrderItem.order_id).where(or_(
-                CustomerOrderItem.product_name.icontains(product_keyword.strip(), autoescape=True),
-                CustomerOrderItem.factory_code.icontains(product_keyword.strip(), autoescape=True),
-            ))
-            statement = statement.where(CustomerOrder.id.in_(matching_orders))
+            statement = statement.where(CustomerOrder.id.in_(matching_order_products(product_keyword.strip())))
         for column, start, end in date_ranges:
             if start:
                 statement = statement.where(column >= start)
@@ -74,11 +70,7 @@ def create_order(payload):
             order = CustomerOrder(**payload.model_dump(exclude={'items'}))
             session.add(order)
             session.flush()
-            for item in sorted(payload.items, key=lambda item: item.product_id):
-                product = resolve_plan_product(session, item.product_id, payload.customer_id)
-                version_value = require_selectable_product_version(session, item.product_id, item.version)
-                session.add(CustomerOrderItem(order_id=order.id, customer_id=payload.customer_id,
-                    **item.model_dump(), version_value=version_value, product_name=product.product_name, factory_code=product.factory_code))
+            session.add_all(CustomerOrderItem(order_id=order.id, **item.model_dump()) for item in payload.items)
             session.flush()
             return serialize(session, [order])[0]
     except IntegrityError as exc:

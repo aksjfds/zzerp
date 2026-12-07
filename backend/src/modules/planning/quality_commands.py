@@ -4,17 +4,19 @@ from typing import Literal
 from uuid import uuid4
 
 from database import SessionLocal
+from domain.production_operations import operating_department
 from domain import permissions as p
+from domain.production_scope import workshop_scope
 from domain.time import utc_now
 from schemas.quality import QcInspectionCreate, QcReworkAction
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from modules.errors import DomainError
-from modules.grinding.read_api import active_name
+from modules.organization.staff_api import active_staff_name
 from modules.organization.read_api import (
-    department_names,
-    operating_department,
+    assignment_workshops,
+    operation_names,
     requires_inspection,
 )
 from modules.planning.current_records import require_effective, select_current
@@ -28,7 +30,7 @@ from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrder,
     DepartmentWorkOrderMovement,
-    QcAssignment,
+    WorkshopAssignment,
     QcInspection,
     QcReceipt,
     QcRepairCase,
@@ -40,6 +42,8 @@ from modules.planning.quality_origin import batch_origin
 from modules.planning.queries import load_plan
 from modules.planning.work_order_access import (
     load_scoped_order,
+    require_execution_target,
+    require_workshop,
     requires_warehouse_cleanup,
 )
 
@@ -94,12 +98,13 @@ class InspectionCommand(QcInspectionCreate):
 
 
 def assignment_inspection_context(session, payload, department_scope):
-    assignment = session.scalar(select_current(QcAssignment).where(QcAssignment.id == payload.assignment_id))
-    receipt = session.scalar(select_current(QcReceipt).where(QcReceipt.id == assignment.receipt_id)) if assignment else None
+    assignment = session.scalar(select_current(WorkshopAssignment).where(WorkshopAssignment.id == payload.assignment_id))
+    receipt = session.scalar(select_current(QcReceipt).where(QcReceipt.id == assignment.qc_receipt_id)) if assignment else None
     document = session.get(DepartmentHandoffTicket, receipt.handoff_id) if receipt else None
     if assignment is None or document is None or document.status != 'received':
         raise DomainError('qc_assignment_source', '质检必须关联有效来料的派工单', status_code=409)
     order = load_scoped_order(session, receipt.work_order_id, department_scope)
+    require_workshop(department_scope, assignment.workshop_code)
     if assignment.work_order_id != order.id:
         raise DomainError('qc_assignment_source', '质检派工与来料工单不一致', status_code=409)
     source_kind, source_id = source_values(document)
@@ -116,12 +121,13 @@ def inspection_values(payload):
 
 
 def check_inspection_source(session, order, payload, quantity):
-    worker = ''
+    worker, worker_id = '', None
     if bool(payload.rework_quantity) != (payload.repair_kind is not None):
         raise DomainError('qc_repair_kind_required', '有返修时必须选择返修类型，无返修时不能填写')
     if payload.rework_quantity:
         origin = batch_origin(session, payload.source_kind, payload.source_id)
-        worker = origin['worker_name'] if payload.repair_kind == 'original' else ''
+        if payload.repair_kind == 'original':
+            worker, worker_id = origin['worker_name'], origin['worker_id']
         same = origin['department_code'] == payload.repair_department_code
         if same != (payload.repair_kind == 'original'):
             raise DomainError('qc_repair_kind_invalid', '原部门返修必须返回原部门，跨部门返修必须选择其他部门')
@@ -132,11 +138,11 @@ def check_inspection_source(session, order, payload, quantity):
     if bool(payload.rework_quantity) != (payload.repair_department_code is not None):
         raise DomainError('qc_repair_required', '有返修数量时必须选择返修部门，无返修时不能选择')
     if payload.rework_quantity and (payload.repair_department_code == 'finished' or requires_inspection(payload.repair_department_code)
-        or payload.repair_department_code not in department_names(session, {payload.repair_department_code})):
+        or payload.repair_department_code not in operation_names(session, {payload.repair_department_code})):
         raise DomainError('qc_repair_target', '请选择有效的非QC返修部门', status_code=403)
     if payload.source_kind == 'handoff':
         check_handoff_source(session, order, payload.source_id)
-    return worker
+    return worker, worker_id
 
 
 def check_handoff_source(session, order, ticket_id):
@@ -145,8 +151,8 @@ def check_handoff_source(session, order, ticket_id):
         raise DomainError('qc_source_revoked', '来源出料已撤回，请刷新', status_code=409)
     issue = session.scalar(select_current(DepartmentWorkOrderMovement).where(DepartmentWorkOrderMovement.id == ticket.issue_movement_id))
     source = session.get(DepartmentWorkOrder, issue.work_order_id)
-    if (source.production_plan_id, source.product_id, source.material_node_id) != (
-        order.production_plan_id, order.product_id, order.material_node_id):
+    if (source.production_plan_id, source.plan_item_id, source.material_node_id) != (
+        order.production_plan_id, order.plan_item_id, order.material_node_id):
         raise DomainError('qc_material_mismatch', '来料与QC工单物料不一致', status_code=409)
     received = session.scalar(select_current(DepartmentWorkOrderMovement.id).where(DepartmentWorkOrderMovement.ticket_id == ticket_id))
     if received is not None:
@@ -173,17 +179,17 @@ def inspect_material(payload: QcInspectionCreate, *, department_scope, actor_use
                     raise DomainError('qc_request_conflict', '此提交标识已用于其他质检', status_code=409)
                 return {'id': previous.id}
             require_confirmed(plan)
-            assignment = session.scalar(select_current(QcAssignment).where(QcAssignment.id == payload.assignment_id))
-            receipt = session.scalar(select_current(QcReceipt).where(QcReceipt.id == assignment.receipt_id)) if assignment else None
+            assignment = session.scalar(select_current(WorkshopAssignment).where(WorkshopAssignment.id == payload.assignment_id))
+            receipt = session.scalar(select_current(QcReceipt).where(QcReceipt.id == assignment.qc_receipt_id)) if assignment else None
             document = session.get(DepartmentHandoffTicket, receipt.handoff_id) if receipt else None
             if (assignment is None or document is None or document.status != 'received'
                 or assignment.work_order_id != order.id or source_values(document) != (command.source_kind, command.source_id)):
                 raise DomainError('qc_assignment_source', '质检必须关联当前来料的有效派工单', status_code=409)
             quantity = assignment.quantity
-            repair_worker = check_inspection_source(session, order, command, quantity)
+            repair_worker, repair_worker_id = check_inspection_source(session, order, command, quantity)
             record = QcInspection(work_order_id=order.id, request_id=payload.request_id,
                                   actor_user_id=actor_user_id,
-                                  repair_worker_name=repair_worker, **values)
+                                  repair_worker_name=repair_worker, repair_worker_id=repair_worker_id, **values)
             session.add(record)
             session.flush()
             if payload.rework_quantity:
@@ -225,12 +231,9 @@ def record_rework_in_session(session, ticket_id, payload, *, department_scope, a
     inspection = session.scalar(select_current(QcInspection).where(QcInspection.id == ticket.inspection_id))
     if inspection is None:
         raise DomainError('qc_inspection_revoked', '原质检已撤回，返修票已失效', status_code=409)
+    require_execution_target(department_scope, inspection.repair_department_code)
     if operating_department(inspection.repair_department_code) != department_scope:
         raise DomainError("qc_repair_department_denied", "此返修票不属于本部门", status_code=403)
-    if payload.worker_id is not None and (payload.action != 'return' or department_scope != 'grinding'):
-        raise DomainError('rework_worker_denied', '仅磨房回交QC可指定返修工人', path='worker_id')
-    if payload.action == 'return' and department_scope == 'grinding' and payload.worker_id is None:
-        raise DomainError('rework_worker_required', '请选择本次返修工人', path='worker_id')
     values = rework_values(payload)
     previous = session.scalar(select(QcReworkEvent).where(QcReworkEvent.request_id == payload.request_id))
     if previous is not None:
@@ -248,8 +251,7 @@ def record_rework_in_session(session, ticket_id, payload, *, department_scope, a
     validate_rework_quantity(session, ticket_id, inspection.rework_quantity, payload, values['quantity'])
     if payload.action == 'return' and department_scope == 'outsource':
         require_rework_vendor_return(session, ticket_id, values['quantity'], cleanup=requires_warehouse_cleanup(session, session.get(DepartmentWorkOrder, inspection.work_order_id)))
-    if payload.worker_id is not None:
-        values['worker_name'] = active_name(session, 'worker', payload.worker_id)
+    values['worker_name'] = rework_worker_name(session, payload, inspection, department_scope)
     event = QcReworkEvent(ticket_id=ticket_id, actor_user_id=actor_user_id, request_id=payload.request_id, **values)
     session.add(event)
     session.flush()
@@ -257,6 +259,18 @@ def record_rework_in_session(session, ticket_id, payload, *, department_scope, a
         receive_handoff(session, 'repair_case_id', ticket_id, actor_user_id)
         session.flush()
     return {'id': event.id}
+
+
+def rework_worker_name(session, payload, inspection, scope):
+    if payload.action != 'return' or inspection.repair_department_code != 'grinding':
+        if payload.worker_id is not None:
+            raise DomainError('rework_worker_denied', '仅打磨回交质检可指定返修工人', path='worker_id')
+        return ''
+    if payload.worker_id is None:
+        raise DomainError('rework_worker_required', '请选择本次返修工人', path='worker_id')
+    shops = assignment_workshops(session, 'grinding', workshop_scope(scope))
+    return active_staff_name(session, 'workers', payload.worker_id, scope=scope,
+        allowed_codes={shop['code'] for shop in shops})
 
 
 def ensure_rework_sequence(session, ticket_id, action):

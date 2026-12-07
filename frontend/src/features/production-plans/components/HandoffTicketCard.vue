@@ -26,7 +26,7 @@ const loading = ref(false), error = ref('')
 const busy = ref(false)
 function refresh() { void load() }
 function canAct(row: HandoffTicket, action: 'confirm' | 'cancel') {
-  if (props.history || auth.user?.department_code !== row.department_code) return false
+  if (props.history || !auth.user?.operation_codes.includes(row.department_code)) return false
   if (row.kind === 'sales') return auth.hasPermission(`warehouse:sales-${action}`)
   if (action === 'cancel') return auth.hasPermission('handoff:cancel')
   const permission = row.kind === 'scrap' ? 'qc:scrap-confirm'
@@ -76,12 +76,12 @@ function matchesTicketType(type: string, row: HandoffTicket) {
 }
 function handoffLabel(row: HandoffTicket) {
   const { source_department: source, target_department: target, worker_name: worker } = row
-  if (props.history && (props.departmentCode === 'qc' || props.departmentCode === 'grinding') && worker) {
+  if (props.history && (props.departmentCode === 'qc' || props.departmentCode === 'surface') && worker) {
     const returnsToQc = row.kind === 'return' && row.target_work_order_id !== null
     if (row.department_code === 'grinding' && (row.document_type === 'piecework' || returnsToQc)) {
       return `${source} ${worker} → ${target}`
     }
-    if (row.department_code === 'qc' && row.kind === 'rework' && target === '磨房') {
+    if (row.department_code === 'qc' && row.kind === 'rework' && row.target_operation_code === 'grinding') {
       return `${source} → ${target} ${worker}`
     }
   }

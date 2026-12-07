@@ -1,5 +1,6 @@
 """Unified material-operation ledger including original and withdrawal evidence."""
 
+from domain.production_scope import execution_scope, workshop_scope
 from domain.outsourcing import OUTSOURCE_PROCESS_NAMES
 from domain.time import BUSINESS_TIMEZONE
 from domain.warehouse import STOCK_LOCATIONS
@@ -7,10 +8,10 @@ from query_filters import search_term, time_ordering
 from sqlalchemy import case, func, literal, or_, select, tuple_, union_all
 
 from database import SessionLocal
-from modules.customer_orders.order_api import matching_shipment_items
+from domain.production_operations import allows_department_filter, selected_operations
 from modules.errors import DomainError
 from modules.identity.read_api import usernames_by_ids
-from modules.organization.read_api import department_names
+from modules.organization.read_api import operation_names
 from modules.planning.current_records import OPERATION_MODELS
 from modules.planning.material_movements import serialize_movements
 from modules.planning.material_search import filter_dates, matching_material_orders
@@ -18,13 +19,12 @@ from modules.planning.persistence import (
     DepartmentHandoffTicket,
     DepartmentWorkOrder,
     DepartmentWorkOrderMovement,
-    GrindingAssignment,
+    WorkshopAssignment,
     HandoffStockAllocation,
     OutsourceDispatch,
     OutsourceReturn,
     PurchaseOrder,
     PurchaseReceipt,
-    QcAssignment,
     QcInspection,
     QcReceipt,
     QcRepairCase,
@@ -33,13 +33,17 @@ from modules.planning.persistence import (
     WarehousePick,
 )
 from modules.planning.plan_design import (
+    handoff_contexts,
     item_key,
     material_number,
     order_department_filter,
+    order_scope_filter,
+    order_target_filter,
     plan_items,
     plan_material_context,
     route_key,
     route_references,
+    task_operation_label,
 )
 from modules.planning.quality_queries import order_labels
 from modules.planning.revocations import (
@@ -48,6 +52,7 @@ from modules.planning.revocations import (
     revocation_blocker,
 )
 from modules.planning.sales_dispatch import (
+    matching_shipment_items,
     sales_shipment_index,
     serialize_sales_shipments,
 )
@@ -62,34 +67,44 @@ def operation_columns(kind, model, order_id, label, quantity, input_material=Non
         (input_material if input_material is not None else literal(None)).label('input_material')]
 
 
-def history_queries(scope):
+def history_queries(scope, authorization_scope):
+    targets, shops = execution_scope(authorization_scope), workshop_scope(authorization_scope)
+    assignment_shop = WorkshopAssignment.workshop_code.in_(shops) if shops is not None else True
+    movement_shop = or_(DepartmentWorkOrderMovement.assignment_id.is_(None),
+        DepartmentWorkOrderMovement.assignment_id.in_(select(WorkshopAssignment.id).where(assignment_shop))) if shops is not None else True
     movement = select(*operation_columns('movement', DepartmentWorkOrderMovement,
         DepartmentWorkOrderMovement.work_order_id, DepartmentWorkOrderMovement.direction,
         DepartmentWorkOrderMovement.quantity, DepartmentWorkOrderMovement.input_material_node_id)).select_from(DepartmentWorkOrderMovement).join(DepartmentWorkOrder,
         DepartmentWorkOrder.id == DepartmentWorkOrderMovement.work_order_id)
     if scope is not None:
-        condition = order_department_filter(scope)
-        if scope == 'warehouse':
-            condition = condition | order_department_filter('purchase') | order_department_filter('finished') | (
+        condition = order_scope_filter(scope, authorization_scope=authorization_scope)
+        if scope == 'warehouse' and (targets is None or 'warehouse' in targets):
+            condition = condition | (
                 order_department_filter('qc') & (DepartmentWorkOrderMovement.quality_status == 'scrap'))
-        movement = movement.where(condition)
+        movement = movement.where(condition, movement_shop)
     queries = [movement]
-    if scope in {None, 'grinding'}:
-        queries.append(select(*operation_columns('assignment', GrindingAssignment, GrindingAssignment.work_order_id,
-            literal('派工'), GrindingAssignment.quantity)))
+    if scope is None or {'stamp', 'cnc', 'grinding', 'vibration'}.intersection(selected_operations(scope)):
+        queries.append(select(*operation_columns('assignment', WorkshopAssignment, WorkshopAssignment.work_order_id,
+            literal('派工'), WorkshopAssignment.quantity)).join(DepartmentWorkOrder, DepartmentWorkOrder.id == WorkshopAssignment.work_order_id)
+                  .where(WorkshopAssignment.qc_receipt_id.is_(None),
+                   order_scope_filter(scope, authorization_scope=authorization_scope) if scope is not None else True, assignment_shop))
     if scope in {None, 'qc'}:
-        queries.append(select(*operation_columns('qc_receipt', QcReceipt, QcReceipt.work_order_id, literal('QC到料'), QcReceipt.quantity)))
-        queries.append(select(*operation_columns('qc_assignment', QcAssignment, QcAssignment.work_order_id, literal('QC派工'), QcAssignment.quantity)))
+        queries.append(select(*operation_columns('qc_receipt', QcReceipt, QcReceipt.work_order_id, literal('QC到料'), QcReceipt.quantity)).where(order_target_filter(QcReceipt.work_order_id, authorization_scope)))
+        queries.append(select(*operation_columns('qc_assignment', WorkshopAssignment, WorkshopAssignment.work_order_id, literal('QC派工'), WorkshopAssignment.quantity)).where(WorkshopAssignment.qc_receipt_id.is_not(None),
+            order_target_filter(WorkshopAssignment.work_order_id, authorization_scope), assignment_shop))
         queries.append(select(*operation_columns('inspection', QcInspection, QcInspection.work_order_id,
-            literal('质检'), QcInspection.good_quantity + QcInspection.scrap_quantity + QcInspection.rework_quantity + QcInspection.lost_quantity)))
+            literal('质检'), QcInspection.good_quantity + QcInspection.scrap_quantity + QcInspection.rework_quantity + QcInspection.lost_quantity)).where(
+            order_target_filter(QcInspection.work_order_id, authorization_scope),
+            QcInspection.assignment_id.in_(select(WorkshopAssignment.id).where(assignment_shop)) if shops is not None else True))
     repair = select(*operation_columns('rework', QcReworkEvent, QcInspection.work_order_id,
         QcReworkEvent.action, QcReworkEvent.quantity)).select_from(QcReworkEvent).join(QcRepairCase,
         QcRepairCase.id == QcReworkEvent.ticket_id).join(QcInspection, QcInspection.id == QcRepairCase.inspection_id)
     if scope is not None:
-        repair = repair.where(QcInspection.repair_department_code.in_({'warehouse', 'purchase'})
-            if scope == 'warehouse' else QcInspection.repair_department_code == scope)
+        repair = repair.where(QcInspection.repair_department_code.in_(selected_operations(scope)))
+    if targets is not None:
+        repair = repair.where(QcInspection.repair_department_code.in_(targets))
     queries.append(repair)
-    if scope in {None, 'warehouse'}:
+    if scope in {None, 'warehouse'} and (targets is None or 'warehouse' in targets):
         queries.append(select(*operation_columns('cleanup_receipt', WarehouseLot, WarehouseLot.warehouse_order_id,
             literal('完成转仓到料'), WarehouseLot.quantity)).where(WarehouseLot.cleanup_handoff_id.is_not(None)))
         sales = sales_shipment_index(received_only=True).subquery()
@@ -102,14 +117,19 @@ def history_queries(scope):
             literal('无来源入库'), WarehouseLot.quantity)).where(WarehouseLot.warehouse_order_id.is_(None)))
         queries.append(select(*operation_columns('frozen_receipt', WarehouseLot, WarehouseLot.warehouse_order_id,
             literal('冻结转仓到料'), WarehouseLot.quantity)).where(WarehouseLot.frozen_issue_id.is_not(None)))
+        queries.append(select(*operation_columns('warehouse', WarehousePick, WarehousePick.route_warehouse_order_id,
+            literal('仓库出料'), WarehousePick.handoff_quantity)).join(DepartmentHandoffTicket,
+                DepartmentHandoffTicket.warehouse_pick_id == WarehousePick.id).where(DepartmentHandoffTicket.department_code == 'warehouse'))
+    if scope in {None, 'warehouse', 'purchase'} and (targets is None or 'purchase' in targets):
+        queries.append(select(*operation_columns('warehouse', WarehousePick, WarehousePick.route_warehouse_order_id,
+            literal('外购出料'), WarehousePick.handoff_quantity)).join(DepartmentHandoffTicket,
+                DepartmentHandoffTicket.warehouse_pick_id == WarehousePick.id).where(DepartmentHandoffTicket.department_code == 'purchase'))
         queries.append(select(*operation_columns('purchase', PurchaseOrder, PurchaseOrder.work_order_id,
             literal('采购'), PurchaseOrder.quantity)))
         queries.append(select(*operation_columns('purchase_receipt', PurchaseReceipt, PurchaseOrder.work_order_id,
             literal('采购到料'), PurchaseReceipt.quantity)).select_from(PurchaseReceipt)
             .join(PurchaseOrder, PurchaseOrder.id == PurchaseReceipt.purchase_order_id))
-        queries.append(select(*operation_columns('warehouse', WarehousePick, WarehousePick.route_warehouse_order_id,
-            literal('仓库出料'), WarehousePick.handoff_quantity)))
-    if scope in {None, 'outsource'}:
+    if scope in {None, 'outsource'} and (targets is None or 'outsource' in targets):
         queries.extend(outsource_history_queries())
     return queries
 
@@ -144,7 +164,7 @@ def ledger_context(session, rows):
     ticket_ids = ({row.ticket_id for row in movements.values() if row.ticket_id is not None}
                   | {row.source_ticket_id for row in inspections.values() if row.source_ticket_id is not None}
                   | {row.handoff_id for row in records['qc_receipt'].values()} | {row.cleanup_handoff_id for row in records['cleanup_receipt'].values()})
-    assignment_receipts = load_records(session, QcReceipt, {row.receipt_id for row in records['qc_assignment'].values()})
+    assignment_receipts = load_records(session, QcReceipt, {row.qc_receipt_id for row in records['qc_assignment'].values()})
     ticket_ids.update(row.handoff_id for row in assignment_receipts.values())
     pick_ids = ({row.id for row in records['warehouse'].values()} | {row.warehouse_pick_id for row in movements.values() if row.warehouse_pick_id}
                 | {row.source_pick_id for row in inspections.values() if row.source_pick_id})
@@ -167,11 +187,12 @@ def ledger_context(session, rows):
                  | {row.target_order_id for row in records['warehouse'].values()})
     orders = load_records(session, DepartmentWorkOrder, order_ids)
     refs = route_references(session, route_keys={route_key(order) for order in orders.values()})
-    names = department_names(session)
+    names = operation_names(session)
     repair_departments = dict(session.execute(select(QcRepairCase.id, QcInspection.repair_department_code)
         .select_from(QcRepairCase).join(QcInspection, QcInspection.id == QcRepairCase.inspection_id)
         .where(QcRepairCase.id.in_({row.ticket_id for row in records['rework'].values()}))).all()) if records['rework'] else {}
-    order_departments = {order.id: names[refs[route_key(order)].department_code] for order in orders.values()}
+    contexts = handoff_contexts(session, {item_key(order) for order in orders.values()})
+    order_departments = {order.id: task_operation_label(contexts[item_key(order)], order) for order in orders.values()}
     return_ids = {row.source_return_id for row in inspections.values() if row.source_return_id is not None}
     return_sources = dict(session.execute(select(QcReworkEvent.id, QcInspection.repair_department_code)
         .select_from(QcReworkEvent)
@@ -223,7 +244,7 @@ def event_details(row, context):
                 counterpart = '半成品仓'
                 note = event.processing_status + (f' · {note}' if note else '')
             else:
-                counterpart = '报废仓' if event.quality_status == 'scrap' else context['departments'][ticket.target_work_order_id] if ticket else '终端出料'
+                counterpart = '报废仓' if event.quality_status == 'scrap' else context['departments'].get(ticket.target_work_order_id, '终端出料') if ticket else '终端出料'
     elif row.kind == 'inspection':
         if event.source_ticket_id is not None:
             counterpart = ticket_sender(context, event.source_ticket_id)
@@ -256,7 +277,9 @@ def event_handoff(row, context, counterpart):
     department = context['departments'][row.order_id]
     if row.kind in {'purchase', 'inspection'}:
         return '—'
-    if row.kind == 'cleanup_receipt':
+    if row.kind == 'warehouse':
+        source, target = context['names']['purchase' if row.label == '外购出料' else 'warehouse'], counterpart
+    elif row.kind == 'cleanup_receipt':
         source, target = counterpart, context['names']['warehouse']
     elif row.kind == 'frozen_receipt':
         source = context['departments'][context['issues'][event.frozen_issue_id].work_order_id]
@@ -294,18 +317,18 @@ def operation_label(row, context):
 
 
 def list_department_movements(page, page_size, *, department_scope, department_code=None, work_order_id=None, plan_no="", product="", date_from=None, date_to=None, table_filters=None):
-    if department_scope is not None and department_code not in {None, department_scope}:
+    if not allows_department_filter(department_scope, department_code):
         raise DomainError('department_access_denied', '只能查看本部门流水', status_code=403)
-    scope = department_scope or department_code
+    scope = department_code or department_scope
     with SessionLocal() as session:
         include_sales = scope in {None, 'warehouse'} and work_order_id is None
         if include_sales:
             session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
-        if scope is not None and scope not in department_names(session):
+        if scope is not None and not selected_operations(scope):
             raise DomainError('department_not_found', '生产部门不存在', status_code=404)
-        operations = union_all(*history_queries(scope)).subquery()
+        operations = union_all(*history_queries(scope, department_scope)).subquery()
         if work_order_id is not None:
-            load_scoped_order(session, work_order_id, scope)
+            load_scoped_order(session, work_order_id, department_scope)
             operations = select(operations).where(operations.c.order_id == work_order_id).subquery()
         query = select(operations)
         if plan_no.strip() or product.strip() or search_term(table_filters):
@@ -420,7 +443,7 @@ def ledger_ticket_numbers(row, context):
     elif row.kind == 'qc_receipt':
         references = [('id', record.handoff_id)]
     elif row.kind == 'qc_assignment':
-        references = [('id', context['assignment_receipts'][record.receipt_id].handoff_id)]
+        references = [('id', context['assignment_receipts'][record.qc_receipt_id].handoff_id)]
     elif row.kind == 'inspection':
         references = [('id', record.source_ticket_id), ('warehouse_pick_id', record.source_pick_id),
                       ('rework_event_id', record.source_return_id)]

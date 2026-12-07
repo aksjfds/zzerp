@@ -1,13 +1,13 @@
 CREATE TABLE department_work_order_movement (
     processing_status TEXT,
     freeze_to_warehouse BOOLEAN NOT NULL DEFAULT FALSE,
-    source_department_code TEXT REFERENCES production_department(code),
+    source_department_code TEXT REFERENCES production_operation(code),
     piecework_process TEXT NOT NULL DEFAULT '',
     revoked_at TIMESTAMPTZ,
     revoked_by BIGINT REFERENCES users(id),
     revoke_reason TEXT,
-    worker_id BIGINT REFERENCES grinding_worker(id),
-    process_id BIGINT REFERENCES grinding_process(id),
+    worker_id BIGINT REFERENCES workshop_worker(id),
+    process_id BIGINT REFERENCES workshop_process(id),
     assignment_id BIGINT,
     quality_status TEXT NOT NULL DEFAULT 'good',
     document_type TEXT NOT NULL DEFAULT 'normal',
@@ -25,7 +25,7 @@ CREATE TABLE department_work_order_movement (
     input_material_node_id TEXT,
     output_material_node_id TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT fk_movement_assignment_order FOREIGN KEY (assignment_id, work_order_id) REFERENCES grinding_assignment(id, work_order_id),
+    CONSTRAINT fk_movement_assignment_order FOREIGN KEY (assignment_id, work_order_id) REFERENCES workshop_assignment(id, work_order_id),
     CONSTRAINT ck_movement_processing CHECK (processing_status IS NULL OR (direction = 'issue' AND quality_status = 'good' AND length(processing_status) <= 100 AND processing_status ~ '[^[:space:]]')),
     CONSTRAINT ck_movement_component_transfer CHECK (output_material_node_id IS NULL OR (direction = 'issue' AND freeze_to_warehouse AND quality_status = 'good' AND assignment_id IS NULL)),
     CONSTRAINT ck_movement_frozen_transfer CHECK (NOT freeze_to_warehouse OR (direction = 'issue' AND document_type = 'normal' AND processing_status IS NOT NULL)),
@@ -63,8 +63,8 @@ CREATE TABLE department_handoff_ticket (
     id BIGSERIAL PRIMARY KEY,
     work_order_id BIGINT REFERENCES department_work_order(id) ON DELETE CASCADE,
     customer_order_id BIGINT REFERENCES customer_order(id),
-    department_code TEXT NOT NULL REFERENCES production_department(code),
-    target_department_code TEXT REFERENCES production_department(code),
+    department_code TEXT NOT NULL REFERENCES production_operation(code),
+    target_department_code TEXT REFERENCES production_operation(code),
     target_work_order_id BIGINT REFERENCES department_work_order(id),
     kind TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
@@ -74,7 +74,7 @@ CREATE TABLE department_handoff_ticket (
     request_id UUID NOT NULL UNIQUE,
     payload JSONB NOT NULL,
     actor_user_id BIGINT NOT NULL REFERENCES users(id),
-    issue_movement_id BIGINT REFERENCES department_work_order_movement(id),
+    issue_movement_id BIGINT CONSTRAINT fk_handoff_issue REFERENCES department_work_order_movement(id),
     warehouse_pick_id BIGINT,
     rework_event_id BIGINT,
     repair_case_id BIGINT,
@@ -98,6 +98,8 @@ CREATE TABLE department_handoff_ticket (
 );
 
 CREATE INDEX idx_handoff_sales_order ON department_handoff_ticket(customer_order_id, status);
+
+CREATE INDEX idx_handoff_pending_source ON department_handoff_ticket(work_order_id) WHERE status = 'pending';
 
 CREATE INDEX idx_handoff_target ON department_handoff_ticket(target_work_order_id, id);
 

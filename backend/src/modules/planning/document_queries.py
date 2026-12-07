@@ -4,9 +4,10 @@ from query_filters import search_term, time_ordering
 from sqlalchemy import func, literal, select, tuple_, union_all
 
 from database import SessionLocal
-from modules.customer_orders.order_api import matching_shipment_items
+from domain.production_scope import execution_scope
 from modules.errors import DomainError
-from modules.organization.read_api import department_names, operating_department
+from modules.organization.read_api import operation_names
+from modules.planning.handoff_access import require_handoff_access
 from modules.planning.handoff_documents import serialize_pending_handoffs
 from modules.planning.handoff_receipts import enrich_receipts
 from modules.planning.material_tickets import handoff_statement, serialize_tickets
@@ -18,6 +19,7 @@ from modules.planning.persistence import (
 )
 from modules.planning.plan_design import material_labels
 from modules.planning.sales_dispatch import (
+    matching_shipment_items,
     sales_quantities,
     sales_shipment_index,
     serialize_sales_shipments,
@@ -69,15 +71,14 @@ def trace_document(number, *, department_scope, sales_only=False):
         document = session.get(DepartmentHandoffTicket, int(number.removeprefix('JT-')))
         if document is None or (sales_only and document.kind != 'sales'):
             raise DomainError('document_missing', '无权查看或单据不存在', status_code=404)
-        if department_scope and department_scope not in {operating_department(document.department_code), operating_department(document.target_department_code)}:
-            raise DomainError('document_scope', '只能查看本部门关联单据', status_code=403)
+        require_handoff_access(session, document, department_scope)
         if document.kind == 'sales':
             return serialize_sales_shipments(session, [document.id])[document.id]
         elif document.status in {'cancelled', 'revoked'}:
             labels = material_labels(session, {document.work_order_id})[document.work_order_id]
             order = session.get(DepartmentWorkOrder, document.work_order_id)
             plan = session.get(ProductionPlan, order.production_plan_id)
-            names = department_names(session)
+            names = operation_names(session)
             rows = [labels | {'id': document.id, 'ticket_no': number, 'status': document.status, 'kind': document.kind,
                 'order_no': None, 'plan_no': plan.plan_no, 'quantity': document.quantity,
                 'source_department': names[document.department_code],
@@ -98,7 +99,8 @@ def trace_document(number, *, department_scope, sales_only=False):
 
 def issued_documents(page, *, department_scope, department_code=None, sales_only=False, table_filters=None):
     scope = department_scope or department_code
-    include_sales = scope in {None, 'warehouse'}
+    targets = execution_scope(department_scope)
+    include_sales = scope in {None, 'warehouse'} and (targets is None or 'warehouse' in targets)
     if sales_only and not include_sales:
         return {'data': [], 'total': 0}
     indexes = []

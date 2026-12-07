@@ -6,19 +6,31 @@ from modules.errors import DomainError
 from modules.identity.authentication import hash_password, serialize_user
 from modules.identity.permissions import account_department, basic_permission_groups, defaults, department_permissions
 from modules.identity.persistence import User
-from modules.identity.repository import delete_user_sessions
+from modules.identity.repository import (
+    account_execution_codes,
+    account_workshop_codes,
+    delete_user_sessions,
+    execution_codes_projection,
+    replace_execution_codes,
+    replace_workshop_codes,
+    workshop_codes_projection,
+)
+from modules.organization.read_api import execution_target_choices, workshop_choices
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 
-def managed_account(user):
-    return serialize_user(user) | {'enabled': user.enabled, 'has_password': user.password_hash is not None,
+def managed_account(user, workshops, targets):
+    return serialize_user(user, workshops, targets) | {'enabled': user.enabled, 'has_password': user.password_hash is not None,
         'revision': user.revision, 'uses_default_permissions': user.permissions is None}
 
 
 def account_directory():
     with SessionLocal() as session:
-        users = session.scalars(select(User).where(User.deleted_at.is_(None)).order_by(User.id)).all()
+        users = session.execute(select(User, workshop_codes_projection(), execution_codes_projection())
+            .where(User.deleted_at.is_(None)).order_by(User.id)).all()
+        workshops = workshop_choices(session)
+        targets = execution_target_choices(session)
         departments = []
         for code, name in DEPARTMENT_NAMES.items():
             catalogue = department_permissions(code)
@@ -29,8 +41,10 @@ def account_directory():
                 'basic_permission_groups': basic_permission_groups(code, catalogue),
                 'supervisor': defaults(code, 'supervisor'),
                 'clerk': defaults(code, 'clerk'),
+                'workshops': [shop for shop in workshops if shop['department_code'] == code],
+                'execution_targets': [target for target in targets if target['department_code'] == code],
             })
-        return {'accounts': [managed_account(user) for user in users], 'departments': departments}
+        return {'accounts': [managed_account(user, codes, targets) for user, codes, targets in users], 'departments': departments}
 
 
 def department_login_options():
@@ -63,7 +77,7 @@ def save_account(session, user):
         if constraint == 'uq_users_username':
             raise DomainError('account_username_used', '该用户名已被使用', status_code=409) from exc
         raise
-    return managed_account(user)
+    return managed_account(user, account_workshop_codes(session, user), account_execution_codes(session, user))
 
 
 def create_account(payload):
@@ -134,4 +148,20 @@ def update_account_permissions(account_id, payload):
             if set(payload.permissions) - allowed.keys():
                 raise DomainError('account_permission_scope', '权限超出该部门的操作范围')
             user.permissions = ','.join(dict.fromkeys(payload.permissions))
+        if payload.workshop_codes is not None:
+            if user.department_code is None or user.position != 'clerk':
+                raise DomainError('account_workshop_role', '仅生产文员可分配车间权限')
+            codes = set(payload.workshop_codes)
+            choices = workshop_choices(session, department_code=user.department_code, codes=codes)
+            if {shop['code'] for shop in choices} != codes:
+                raise DomainError('account_workshop_scope', '车间必须属于此文员所在部门')
+            replace_workshop_codes(session, user, codes)
+        if payload.execution_target_codes is not None:
+            if user.department_code is None or user.position != 'clerk':
+                raise DomainError('account_target_role', '仅生产文员可分配节点权限')
+            codes = set(payload.execution_target_codes)
+            allowed = {target['code'] for target in execution_target_choices(session) if target['department_code'] == user.department_code}
+            if codes - allowed:
+                raise DomainError('account_target_scope', '节点必须属于此文员所在部门')
+            replace_execution_codes(session, user, codes)
         return change_account(session, user)

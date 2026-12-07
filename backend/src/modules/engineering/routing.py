@@ -1,7 +1,8 @@
 """Current route projection derived solely from the formal node graph."""
 
 from domain.outsourcing import validate_outsource_processes
-from domain.process_flow import material_routes
+from domain.process_flow import material_routes, require_inspection_types
+from domain.production_operations import flow_operation_name
 from sqlalchemy import delete, select
 
 from modules.engineering.persistence import (
@@ -10,7 +11,7 @@ from modules.engineering.persistence import (
     ProductRouteComponent,
 )
 from modules.errors import DomainError
-from modules.organization.read_api import department_names, validate_departments
+from modules.organization.read_api import resolve_execution_targets, validate_operations
 
 
 def assembly_generation_routes(flow):
@@ -19,9 +20,12 @@ def assembly_generation_routes(flow):
         if route.material_node_id == route.department_node_id and route.department_node_id in generator_ids}
 
 
-def validate_nodes(session, product_id, version, flow):
+def validate_nodes(session, product_id, version, flow, *, editing=False):
     material_routes(flow)
     validate_outsource_processes(flow)
+    if editing:
+        require_inspection_types(flow)
+        resolve_execution_targets(session, flow.nodes)
     bom = {row.id: row for row in session.scalars(select(ProductBom).where(
         ProductBom.product_id == product_id, ProductBom.product_version == version,
     ))}
@@ -29,15 +33,14 @@ def validate_nodes(session, product_id, version, flow):
         if node.type == "part" and node.bom_item_id not in bom:
             raise DomainError("flow_part_bom_invalid", "配件节点必须引用当前版本 BOM", path="process_flow.nodes", element_id=node.id)
     codes = {node.department_code for node in flow.nodes if node.type == "department"}
-    validate_departments(session, codes)
-    names = department_names(session, codes)
+    validate_operations(session, codes)
     result = flow.model_copy(deep=True)
     for node in result.nodes:
         if node.type == "part":
             row = bom[node.bom_item_id]
             node.label = f"{row.part_no} · {row.part_name}"
-        elif node.department_code != 'outsource':
-            node.label = names[node.department_code]
+        else:
+            node.label = flow_operation_name(node)
     return result
 
 

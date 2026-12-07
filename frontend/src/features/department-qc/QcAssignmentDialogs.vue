@@ -2,14 +2,16 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { service, getApiErrorDetail } from '@/api/request'
 import { useAuthStore } from '@/stores/auth'
-import { QcInspectionDialog, type InspectionBatch } from '@/features/production-plans'
+import { WorkshopAssignmentFields } from '@/features/workshop-catalog'
+import { QcInspectionDialog, queryAssignmentOptions, type InspectionBatch } from '@/features/production-plans'
 import type { QcAssignment as Assignment, QcReceipt as Receipt } from './api'
 const emit = defineEmits<{ changed: [] }>()
 const auth = useAuthStore()
 const writable = computed(() => auth.user?.department_code === 'qc' && auth.hasPermission('qc:assign'))
 const error = ref(''), saving = ref(false)
 const selected = ref<Receipt>()
-const workers = ref<{ id: number; name: string; enabled: boolean }[]>([])
+const workshops = ref<{ code: string; name: string }[]>([])
+const workshop = ref<string>(), processId = ref<number>()
 const workerId = ref<number>(), quantity = ref<number | undefined>(), note = ref('')
 const inspection = ref<InspectionBatch>()
 let active = true, openingRevision = 0, requestId = ''
@@ -18,18 +20,20 @@ async function assign(receipt: Receipt) {
   const current = ++openingRevision
   error.value = ''
   try {
-    const { data } = await service.get<{ data: typeof workers.value }>('/departments/qc/workers')
+    const options = await queryAssignmentOptions(receipt.work_order_id)
     if (!active || current !== openingRevision) return
-    workers.value = data.data.filter(worker => worker.enabled)
+    workshops.value = options.workshops
+    workshop.value = workshops.value.length === 1 ? workshops.value[0]?.code : undefined
+    if (!workshops.value.length) { error.value = '没有可派工的检验地点'; return }
     selected.value = receipt
-    workerId.value = undefined; quantity.value = receipt.available_quantity; note.value = ''; requestId = crypto.randomUUID()
+    workerId.value = undefined; processId.value = undefined; quantity.value = receipt.available_quantity; note.value = ''; requestId = crypto.randomUUID()
   } catch (cause) { if (active && current === openingRevision) error.value = getApiErrorDetail(cause)?.message || '工人加载失败' }
 }
 async function save() {
-  if (!selected.value || !workerId.value || !quantity.value || saving.value || !writable.value) return
+  if (!selected.value || !workshop.value || !processId.value || !workerId.value || !quantity.value || saving.value || !writable.value) return
   saving.value = true
   try {
-    await service.post(`/departments/qc/receipts/${selected.value.id}/assignments`, { worker_id: workerId.value, quantity: quantity.value, note: note.value.trim(), request_id: requestId })
+    await service.post(`/departments/qc/receipts/${selected.value.id}/assignments`, { workshop_code: workshop.value, process_id: processId.value, worker_id: workerId.value, quantity: quantity.value, note: note.value.trim(), request_id: requestId })
     if (active) { selected.value = undefined; changed() }
   } catch (cause) { if (active) error.value = getApiErrorDetail(cause)?.message || '派工失败' }
   finally { saving.value = false }
@@ -50,7 +54,8 @@ onBeforeUnmount(() => { active = false; openingRevision += 1 })
       <ElAlert v-if="error" :title="error" type="error" :closable="false" />
       <ElForm :disabled="saving" label-position="top" @submit.prevent="save">
         <ElFormItem v-if="selected" label="来料交接票"><ElInput :model-value="`${selected.handoff_no} · 未派 ${selected.available_quantity}`" readonly /></ElFormItem>
-        <ElFormItem label="QC工人" required><ElSelect v-model="workerId" filterable placeholder="选择启用工人"><ElOption v-for="worker in workers" :key="worker.id" :value="worker.id" :label="worker.name" /></ElSelect></ElFormItem><ElFormItem label="派工数量" required><ElInputNumber v-model="quantity" :min="1" :max="selected?.available_quantity || 1" :precision="0" /></ElFormItem><ElFormItem label="备注"><ElInput v-model="note" type="textarea" maxlength="2000" /></ElFormItem><ElButton native-type="submit" type="primary" :loading="saving">派工</ElButton></ElForm>
+        <WorkshopAssignmentFields v-model:workshop="workshop" v-model:worker="workerId" v-model:process="processId" :workshops="workshops" />
+        <ElFormItem label="派工数量" required><ElInputNumber v-model="quantity" :min="1" :max="selected?.available_quantity || 1" :precision="0" /></ElFormItem><ElFormItem label="备注"><ElInput v-model="note" type="textarea" maxlength="2000" /></ElFormItem><ElButton native-type="submit" type="primary" :loading="saving" :disabled="!workshop || !workerId || !processId">派工</ElButton></ElForm>
     </ElDialog>
     <QcInspectionDialog v-if="inspection" :batch="inspection" @close="inspection = undefined" @saved="changed" />
 </template>

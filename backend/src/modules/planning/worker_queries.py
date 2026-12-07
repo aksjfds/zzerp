@@ -1,14 +1,15 @@
 """Worker-attributed piecework quantities and complete QC evidence."""
 
 from database import SessionLocal
+from domain.production_scope import execution_scope
 from query_filters import search_term
 from sqlalchemy import or_, select, union
 from sqlalchemy.orm import aliased
 
 from modules.errors import DomainError
-from modules.grinding.read_api import worker_page
+from modules.organization.staff_api import worker_page
 from modules.identity.read_api import usernames_by_ids
-from modules.organization.read_api import department_names
+from modules.organization.read_api import operation_names
 from modules.planning.current_records import select_current
 from modules.planning.persistence import (
     DepartmentHandoffTicket,
@@ -70,15 +71,18 @@ def return_worker_roots(workers):
 
 
 def worker_piecework(page, page_size, worker_name, *, department_scope, plan_no="", product="", process="", table_filters=None):
-    if department_scope not in {None, 'grinding'}:
+    if department_scope not in {None, 'surface'}:
         raise DomainError('worker_piecework_denied', '仅磨房或业务可查看工人计件结果', status_code=403)
+    targets = execution_scope(department_scope)
+    if targets is not None and 'grinding' not in targets:
+        return [], 0
     with SessionLocal() as session:
         all_ids = union(select_current(DepartmentWorkOrderMovement.worker_id).where(DepartmentWorkOrderMovement.document_type == 'piecework'),
             select_current(QcReworkEvent.worker_id).where(QcReworkEvent.action == 'return', QcReworkEvent.worker_id.is_not(None))).subquery()
-        workers, total = worker_page(session, select(all_ids.c.worker_id), page, page_size, '' if search_term(table_filters) else worker_name)
+        workers, total = worker_page(session, select(all_ids.c.worker_id), page, page_size, '' if search_term(table_filters) else worker_name, scope=department_scope)
         filtering = bool(plan_no.strip() or product.strip() or process.strip() or search_term(table_filters))
         if filtering and total:
-            workers, _ = worker_page(session, select(all_ids.c.worker_id), 1, total, '' if search_term(table_filters) else worker_name)
+            workers, _ = worker_page(session, select(all_ids.c.worker_id), 1, total, '' if search_term(table_filters) else worker_name, scope=department_scope)
         if not workers:
             return [], total
         returns = return_worker_roots(workers)
@@ -94,7 +98,7 @@ def worker_piecework(page, page_size, worker_name, *, department_scope, plan_no=
         history, reworks = batch_history(session, roots) if roots else ([], [])
         labels = order_labels(session, {issue.work_order_id for issue, _ in issues} | {record.work_order_id for _, _, record in history} | {row.work_order_id for row in warehouse_roots})
         users = usernames_by_ids(session, {record.actor_user_id for _, _, record in history} | {event.actor_user_id for _, event in reworks if event is not None})
-        batches = build_batches(roots, history, reworks, labels, users, department_names(session))
+        batches = build_batches(roots, history, reworks, labels, users, operation_names(session))
         by_ticket = {batch['source_ref']: batch for batch in batches}
         groups = {worker_id: {'worker_id': worker_id, 'worker_name': name, 'tickets': []} for worker_id, name in workers.items()}
         for issue, ticket in issues:

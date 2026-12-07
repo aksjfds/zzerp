@@ -1,13 +1,15 @@
 """One scoped, paged inbox for normal, repair and QC return tickets."""
 
 from database import SessionLocal
+from domain.production_operations import allows_department_filter, selected_operations
 from domain.time import BUSINESS_TIMEZONE
 from sqlalchemy import BigInteger, case, func, literal, or_, select, union_all
 from sqlalchemy.orm import aliased
 
 from modules.errors import DomainError
-from modules.organization.read_api import RECEIPT_DISABLED_CODES, department_names
+from modules.organization.read_api import RECEIPT_DISABLED_CODES, operation_names
 from modules.planning.current_records import select_current
+from modules.planning.handoff_access import handoff_side_filter
 from modules.planning.handoff_lifecycle import handoff_number
 from modules.planning.handoff_reservations import pending_rework_returns
 from modules.planning.persistence import (
@@ -29,14 +31,14 @@ from modules.planning.persistence import (
 from modules.planning.plan_design import (
     handoff_contexts,
     item_key,
-    material_labels,
     material_number,
+    material_order_profiles,
 )
 
 
 def route_condition(route, order):
     return ((route.production_plan_id == order.production_plan_id)
-            & (route.product_id == order.product_id)
+            & (route.plan_item_id == order.plan_item_id)
             & (route.material_node_id == order.material_node_id)
             & (route.department_node_id == order.department_node_id))
 
@@ -58,7 +60,7 @@ def normal_tickets():
         DepartmentHandoffTicket.quantity.label('quantity'), DepartmentHandoffTicket.created_at.label('created_at'),
         DepartmentWorkOrderMovement.note.label('note'), action.label('action'),
         case((target_route.department_code == 'qc', select_current(func.coalesce(func.sum(QcReceipt.quantity), 0)).where(QcReceipt.handoff_id == DepartmentHandoffTicket.id).scalar_subquery()), else_=received_quantity).label('received_quantity'),
-        DepartmentWorkOrderMovement.document_type.label('document_type'), DepartmentWorkOrderMovement.worker_name.label('worker_name'), DepartmentWorkOrderMovement.piecework_process.label('piecework_process'), DepartmentHandoffTicket.id.label('handoff_id'), DepartmentHandoffTicket.status.label('handoff_status'), DepartmentHandoffTicket.revision.label('handoff_revision'), DepartmentHandoffTicket.department_code.label('handoff_department'))
+        DepartmentWorkOrderMovement.document_type.label('document_type'), DepartmentWorkOrderMovement.worker_name.label('worker_name'), DepartmentWorkOrderMovement.piecework_process.label('piecework_process'), DepartmentHandoffTicket.id.label('handoff_id'), DepartmentHandoffTicket.status.label('handoff_status'), DepartmentHandoffTicket.revision.label('handoff_revision'), DepartmentHandoffTicket.department_code.label('handoff_department'), literal(None, type_=BigInteger).label('original_worker_id'))
         .select_from(DepartmentHandoffTicket)
         .join(DepartmentWorkOrderMovement, DepartmentWorkOrderMovement.id == DepartmentHandoffTicket.issue_movement_id)
         .join(source, source.id == DepartmentWorkOrderMovement.work_order_id)
@@ -81,7 +83,7 @@ def repair_tickets():
         DepartmentHandoffTicket.created_at.label('created_at'),
         QcInspection.note.label('note'),
         case(((DepartmentHandoffTicket.payload['completion_transfer'].as_boolean().is_(True)) & (DepartmentHandoffTicket.status == 'confirmed'), 'cleanup_receive'), ((DepartmentHandoffTicket.payload['completion_transfer'].as_boolean().is_(True)) & (DepartmentHandoffTicket.status == 'received'), 'none'), (returned, 'none'), (received, 'rework_return'), else_='rework_receive').label('action'),
-        func.coalesce(received_quantity, 0).label('received_quantity'), literal('normal').label('document_type'), QcInspection.repair_worker_name.label('worker_name'), literal('').label('piecework_process'), DepartmentHandoffTicket.id.label('handoff_id'), DepartmentHandoffTicket.status.label('handoff_status'), DepartmentHandoffTicket.revision.label('handoff_revision'), DepartmentHandoffTicket.department_code.label('handoff_department'))
+        func.coalesce(received_quantity, 0).label('received_quantity'), literal('normal').label('document_type'), QcInspection.repair_worker_name.label('worker_name'), literal('').label('piecework_process'), DepartmentHandoffTicket.id.label('handoff_id'), DepartmentHandoffTicket.status.label('handoff_status'), DepartmentHandoffTicket.revision.label('handoff_revision'), DepartmentHandoffTicket.department_code.label('handoff_department'), QcInspection.repair_worker_id.label('original_worker_id'))
         .select_from(QcRepairCase).join(DepartmentHandoffTicket, DepartmentHandoffTicket.repair_case_id == QcRepairCase.id).join(QcInspection, QcInspection.id == QcRepairCase.inspection_id)
         .join(DepartmentWorkOrder, DepartmentWorkOrder.id == QcInspection.work_order_id))
 
@@ -93,7 +95,7 @@ def return_tickets():
         DepartmentHandoffTicket.target_department_code.label('target_code'), QcReworkEvent.quantity.label('quantity'),
         DepartmentHandoffTicket.created_at.label('created_at'), QcReworkEvent.note.label('note'),
         case((DepartmentHandoffTicket.status == 'received', 'none'), (DepartmentHandoffTicket.payload['completion_transfer'].as_boolean().is_(True), 'cleanup_receive'), else_='qc_receive').label('action'),
-        select_current(func.coalesce(func.sum(QcReceipt.quantity), 0)).where(QcReceipt.handoff_id == DepartmentHandoffTicket.id).scalar_subquery().label('received_quantity'), literal('normal').label('document_type'), QcReworkEvent.worker_name.label('worker_name'), literal('').label('piecework_process'), DepartmentHandoffTicket.id.label('handoff_id'), DepartmentHandoffTicket.status.label('handoff_status'), DepartmentHandoffTicket.revision.label('handoff_revision'), DepartmentHandoffTicket.department_code.label('handoff_department'))
+        select_current(func.coalesce(func.sum(QcReceipt.quantity), 0)).where(QcReceipt.handoff_id == DepartmentHandoffTicket.id).scalar_subquery().label('received_quantity'), literal('normal').label('document_type'), QcReworkEvent.worker_name.label('worker_name'), literal('').label('piecework_process'), DepartmentHandoffTicket.id.label('handoff_id'), DepartmentHandoffTicket.status.label('handoff_status'), DepartmentHandoffTicket.revision.label('handoff_revision'), DepartmentHandoffTicket.department_code.label('handoff_department'), literal(None, type_=BigInteger).label('original_worker_id'))
         .select_from(QcReworkEvent).join(DepartmentHandoffTicket, DepartmentHandoffTicket.rework_event_id == QcReworkEvent.id).join(QcRepairCase, QcRepairCase.id == QcReworkEvent.ticket_id)
         .join(QcInspection, QcInspection.id == QcRepairCase.inspection_id)
         .join(DepartmentWorkOrder, DepartmentWorkOrder.id == QcInspection.work_order_id)
@@ -110,11 +112,11 @@ def warehouse_tickets():
                   (received | inspected, 'none'), (PlanProductRoute.department_code == 'qc', 'qc_receive'), else_='receive')
     return (select_current(literal('warehouse').label('kind'), WarehousePick.id.label('id'),
         WarehousePick.route_warehouse_order_id.label('material_order_id'), WarehousePick.target_order_id.label('target_order_id'),
-        DepartmentWorkOrder.production_plan_id.label('plan_id'), literal('warehouse').label('source_code'),
+        DepartmentWorkOrder.production_plan_id.label('plan_id'), DepartmentHandoffTicket.department_code.label('source_code'),
         PlanProductRoute.department_code.label('target_code'), WarehousePick.handoff_quantity.label('quantity'),
         DepartmentHandoffTicket.created_at.label('created_at'), WarehousePick.note.label('note'),
         action.label('action'),
-        case((PlanProductRoute.department_code == 'qc', select_current(func.coalesce(func.sum(QcReceipt.quantity), 0)).where(QcReceipt.handoff_id == DepartmentHandoffTicket.id).scalar_subquery()), else_=received_quantity).label('received_quantity'), literal('normal').label('document_type'), literal('').label('worker_name'), literal('').label('piecework_process'), DepartmentHandoffTicket.id.label('handoff_id'), DepartmentHandoffTicket.status.label('handoff_status'), DepartmentHandoffTicket.revision.label('handoff_revision'), DepartmentHandoffTicket.department_code.label('handoff_department'))
+        case((PlanProductRoute.department_code == 'qc', select_current(func.coalesce(func.sum(QcReceipt.quantity), 0)).where(QcReceipt.handoff_id == DepartmentHandoffTicket.id).scalar_subquery()), else_=received_quantity).label('received_quantity'), literal('normal').label('document_type'), literal('').label('worker_name'), literal('').label('piecework_process'), DepartmentHandoffTicket.id.label('handoff_id'), DepartmentHandoffTicket.status.label('handoff_status'), DepartmentHandoffTicket.revision.label('handoff_revision'), DepartmentHandoffTicket.department_code.label('handoff_department'), literal(None, type_=BigInteger).label('original_worker_id'))
         .select_from(WarehousePick).join(DepartmentHandoffTicket, DepartmentHandoffTicket.warehouse_pick_id == WarehousePick.id).join(DepartmentWorkOrder, DepartmentWorkOrder.id == WarehousePick.target_order_id)
         .join(PlanProductRoute, route_condition(PlanProductRoute, DepartmentWorkOrder)))
 
@@ -132,7 +134,7 @@ def auxiliary_outgoing_tickets():
         DepartmentHandoffTicket.target_department_code.label('target_code'), movement.quantity.label('quantity'), DepartmentHandoffTicket.created_at.label('created_at'),
         movement.note.label('note'), case((movement.freeze_to_warehouse.is_(True) & (DepartmentHandoffTicket.status == 'confirmed'), 'frozen_receive'), else_='none').label('action'), received.label('received_quantity'),
         movement.document_type.label('document_type'), movement.worker_name.label('worker_name'),
-        movement.piecework_process.label('piecework_process'), DepartmentHandoffTicket.id.label('handoff_id'), DepartmentHandoffTicket.status.label('handoff_status'), DepartmentHandoffTicket.revision.label('handoff_revision'), DepartmentHandoffTicket.department_code.label('handoff_department')).select_from(movement).join(DepartmentHandoffTicket, DepartmentHandoffTicket.issue_movement_id == movement.id).join(DepartmentWorkOrder,
+        movement.piecework_process.label('piecework_process'), DepartmentHandoffTicket.id.label('handoff_id'), DepartmentHandoffTicket.status.label('handoff_status'), DepartmentHandoffTicket.revision.label('handoff_revision'), DepartmentHandoffTicket.department_code.label('handoff_department'), literal(None, type_=BigInteger).label('original_worker_id')).select_from(movement).join(DepartmentHandoffTicket, DepartmentHandoffTicket.issue_movement_id == movement.id).join(DepartmentWorkOrder,
             DepartmentWorkOrder.id == movement.work_order_id).join(PlanProductRoute, route_condition(PlanProductRoute, DepartmentWorkOrder))
         .where(movement.direction == 'issue', DepartmentHandoffTicket.target_work_order_id.is_(None)))
 
@@ -142,7 +144,7 @@ def pending_incoming_condition(tickets):
 
 
 def handoff_statement(*, department_scope, unreceived=False, processed=False, plan_no=None, target_order_id=None, department_code=None, direction='incoming'):
-    if department_scope is not None and department_code not in {None, department_scope} and not (department_scope == 'warehouse' and department_code == 'finished'):
+    if not allows_department_filter(department_scope, department_code):
         raise DomainError('handoff_department_denied', '只能查看本部门的交接票', status_code=403)
     scope = department_code or department_scope
     queries = [normal_tickets(), repair_tickets(), return_tickets(), warehouse_tickets()]
@@ -152,8 +154,13 @@ def handoff_statement(*, department_scope, unreceived=False, processed=False, pl
         ProductionPlan, ProductionPlan.id == tickets.c.plan_id)
     if scope is not None:
         department = tickets.c.source_code if direction == 'outgoing' else tickets.c.target_code
-        warehouse_departments = {'warehouse', 'purchase', 'finished'} if direction == 'incoming' else {'warehouse', 'purchase'}
-        statement = statement.where(department.in_(warehouse_departments) if scope == 'warehouse' else department == scope)
+        operations = selected_operations(scope)
+        if scope == 'warehouse' and direction == 'outgoing':
+            operations = tuple(code for code in operations if code != 'finished')
+        statement = statement.where(department.in_(operations))
+    visible = handoff_side_filter(department_scope, incoming=direction != 'outgoing')
+    if visible is not True:
+        statement = statement.where(tickets.c.handoff_id.in_(select(DepartmentHandoffTicket.id).where(visible)))
     if plan_no:
         statement = statement.where(ProductionPlan.plan_no.ilike(f'%{plan_no.strip()}%'))
     if target_order_id is not None:
@@ -179,11 +186,13 @@ def list_handoff_tickets(page, page_size, *, department_scope, unreceived=False,
 def serialize_tickets(session, rows):
     if not rows:
         return []
-    labels = material_labels(session, {row.material_order_id for row in rows})
-    names = department_names(session)
+    profiles = material_order_profiles(session, {row.material_order_id for row in rows}
+        | {row.target_order_id for row in rows if row.target_order_id is not None})
+    labels = {order_id: profile[0] for order_id, profile in profiles.items()}
+    names = operation_names(session)
     frozen_orders = set(session.scalars(select(DepartmentWorkOrder.id).join(ProductionPlanItem,
         (ProductionPlanItem.production_plan_id == DepartmentWorkOrder.production_plan_id)
-        & (ProductionPlanItem.product_id == DepartmentWorkOrder.product_id)).where(
+        & (ProductionPlanItem.plan_item_id == DepartmentWorkOrder.plan_item_id)).where(
         DepartmentWorkOrder.id.in_({row.material_order_id for row in rows}), ProductionPlanItem.freeze_note.is_not(None))))
     component_issues = list(session.scalars(select_current(DepartmentWorkOrderMovement).where(
         DepartmentWorkOrderMovement.id.in_({row.id for row in rows if row.kind == 'component'}))))
@@ -206,6 +215,8 @@ def serialize_tickets(session, rows):
     processing = outsource_ticket_status(session, receipts)
     reserved_returns = pending_rework_returns(session, {row.id for row in rows if row.action == 'rework_return'})
     return [serialize_ticket(row, component_labels[row.id] if row.kind == 'component' else labels[row.material_order_id], names) | {
+        **({'source_department': profiles[row.material_order_id][1]} if row.kind not in {'warehouse', 'return'} else {}),
+        **({'target_department': profiles[row.target_order_id][1]} if row.target_order_id is not None else {}),
         'action': 'none' if row.action == 'rework_return' and row.id in reserved_returns else row.action,
         'frozen_product': row.material_order_id in frozen_orders,
         'receipt_id': receipt_ids.get((row.kind, row.id)),
@@ -236,9 +247,9 @@ def serialize_ticket(row, material, names):
     finished = row.target_code == 'finished'
     if finished:
         material = material | {'material_no': material['factory_code'], 'material_name': '成品'}
-    return {'is_finished': finished, 'document_type': row.document_type, 'worker_name': row.worker_name, 'piecework_process': row.piecework_process, 'id': row.handoff_id, 'source_record_id': row.id, 'revision': row.handoff_revision, 'status': row.handoff_status, 'department_code': row.handoff_department, 'kind': row.kind, 'action': row.action, 'ticket_no': handoff_number(row.handoff_id),
+    return {'is_finished': finished, 'document_type': row.document_type, 'worker_name': row.worker_name, 'original_worker_id': row.original_worker_id, 'piecework_process': row.piecework_process, 'id': row.handoff_id, 'source_record_id': row.id, 'revision': row.handoff_revision, 'status': row.handoff_status, 'department_code': row.handoff_department, 'kind': row.kind, 'action': row.action, 'ticket_no': handoff_number(row.handoff_id),
         **material, 'plan_no': row.plan_no, 'plan_status': row.status,
-        'source_department': names[row.handoff_department],
+        'source_department': names[row.handoff_department], 'target_operation_code': row.target_code,
         'target_department': {'component': '半成品仓', 'frozen': '半成品仓', 'scrap': '报废仓', 'terminal': '终端出料'}.get(row.kind, names.get(row.target_code, '终端出料')),
         'can_receive': row.action == 'receive', 'quantity': row.quantity,
         'received_quantity': str(int(row.received_quantity)),

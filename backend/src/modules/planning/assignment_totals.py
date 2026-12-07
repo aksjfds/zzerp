@@ -5,7 +5,7 @@ from sqlalchemy import func
 from modules.errors import DomainError
 from modules.planning.current_records import select_current
 from modules.planning.handoff_reservations import pending_assignment_quantities
-from modules.planning.persistence import DepartmentWorkOrderMovement, GrindingAssignment
+from modules.planning.persistence import DepartmentWorkOrderMovement, WorkshopAssignment
 
 
 def issued_quantities(session, assignment_ids):
@@ -18,7 +18,8 @@ def issued_quantities(session, assignment_ids):
 
 
 def reserved_quantities(session, order_ids):
-    assignments = list(session.scalars(select_current(GrindingAssignment).where(GrindingAssignment.work_order_id.in_(order_ids))))
+    assignments = list(session.scalars(select_current(WorkshopAssignment).where(
+        WorkshopAssignment.work_order_id.in_(order_ids), WorkshopAssignment.qc_receipt_id.is_(None))))
     issued = issued_quantities(session, {row.id for row in assignments})
     result = {}
     for row in assignments:
@@ -27,7 +28,7 @@ def reserved_quantities(session, order_ids):
 
 
 def load_assignment(session, assignment_id, order):
-    row = session.scalar(select_current(GrindingAssignment).where(GrindingAssignment.id == assignment_id))
+    row = session.scalar(select_current(WorkshopAssignment).where(WorkshopAssignment.id == assignment_id, WorkshopAssignment.qc_receipt_id.is_(None)))
     if row is None or row.work_order_id != order.id:
         raise DomainError('assignment_denied', '派工不存在、已撤回或不属于此工单', status_code=403)
     return row

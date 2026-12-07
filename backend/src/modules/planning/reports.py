@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal
 
+from domain.production_operations import DEPARTMENT_NAMES
 from domain.time import business_now
 from sqlalchemy import func, select, tuple_
 
@@ -13,7 +14,6 @@ from modules.customer_orders.order_api import (
 )
 from modules.engineering.model_api import Product
 from modules.errors import DomainError
-from modules.organization.read_api import department_names
 from modules.planning.completion import completed_quantities, plan_completion
 from modules.planning.material_search import matching_material_orders
 from modules.planning.persistence import (
@@ -23,7 +23,7 @@ from modules.planning.persistence import (
 )
 from modules.planning.plan_design import (
     item_key,
-    order_department_filter,
+    order_scope_filter,
     plan_items,
     plan_material_context,
 )
@@ -70,7 +70,7 @@ def report_plan_query(plan_no, delivery_from, delivery_to, department_code, *, p
         statement = statement.where(SOURCE_DATES.c.delivery_date <= delivery_to)
     if department_code:
         statement = statement.where(select(DepartmentWorkOrder.id).where(
-            DepartmentWorkOrder.production_plan_id == ProductionPlan.id, order_department_filter(department_code)).exists())
+            DepartmentWorkOrder.production_plan_id == ProductionPlan.id, order_scope_filter(department_code)).exists())
     return statement.order_by(func.coalesce(SOURCE_DATES.c.delivery_date, date.max), ProductionPlan.id)
 
 
@@ -96,7 +96,7 @@ def report_batches(session, statement, department_code, product="", *, include_o
         orders_query = select(DepartmentWorkOrder, ProductionPlan).join(
             ProductionPlan, ProductionPlan.id == DepartmentWorkOrder.production_plan_id).where(ProductionPlan.id.in_(ids))
         if department_code:
-            orders_query = orders_query.where(order_department_filter(department_code))
+            orders_query = orders_query.where(order_scope_filter(department_code))
         rows = session.execute(orders_query).all()
         ordered_items = plan_items(session, {item_key(order) for order, _ in rows}, with_design=True)
         contexts = {key: plan_material_context(item) for key, item in ordered_items.items()}
@@ -105,15 +105,15 @@ def report_batches(session, statement, department_code, product="", *, include_o
         ranks = {key: context['ranks'] for key, context in contexts.items()}
         by_id = {plan.id: plan for plan in plans}
         orders.sort(key=lambda order: (sources.get(by_id[order['production_plan_id']].customer_order_id, {}).get('delivery_date') or date.max,
-            order['production_plan_id'], order['product_id'],
-            ranks[(order['production_plan_id'], order['product_id'])][order['department_node_id']],
+            order['production_plan_id'], order['plan_item_id'],
+            ranks[(order['production_plan_id'], order['plan_item_id'])][order['department_node_id']],
             order['part_no'], order['id']))
         if product.strip():
             term = product.strip().casefold()
             orders = [order for order in orders if term in (
                 order['factory_code'] + ' ' + order['product_name'] + ' ' + order['part_no'] + ' ' + order['part_name']).casefold()]
-            matched = {(order['production_plan_id'], order['product_id']) for order in orders}
-            items = [item for item in items if (item.production_plan_id, item.product_id) in matched
+            matched = {(order['production_plan_id'], order['plan_item_id']) for order in orders}
+            items = [item for item in items if item_key(item) in matched
                      or term in (item.factory_code + ' ' + item.product_name).casefold()]
         yield plans, items, orders, sources
 
@@ -135,15 +135,15 @@ def summary_rows(session, statement, product=""):
         items.sort(key=lambda item: (sources.get(by_plan[item.production_plan_id].customer_order_id, {}).get('delivery_date') or date.max, item.production_plan_id, item.product_id))
         for item in items:
             plan = by_plan[item.production_plan_id]
-            done = completed.get((plan.id, item.product_id), 0)
+            done = completed.get(item_key(item), 0)
             plan_type = '配件备料' if item.preparation_parts else '成品备料' if plan.kind == 'stock' else '订单生产'
             yield (f'{item.factory_code} · {item.product_name}', plan.plan_no, plan_type, customers.get(plan.customer_id, '跨客户备料'), item.version_value,
-                sources.get(plan.customer_order_id, {}).get('order_date'), sources.get(plan.customer_order_id, {}).get('delivery_date'), sources[plan.customer_order_id]['quantities'][item.product_id] if plan.kind == 'order' else None, item.plan_quantity, done, attainment(done, item.plan_quantity), STATUS_LABELS[plan.status])
+                sources.get(plan.customer_order_id, {}).get('order_date'), sources.get(plan.customer_order_id, {}).get('delivery_date'), sources[plan.customer_order_id]['quantities'][item.customer_order_item_id] if plan.kind == 'order' else None, item.plan_quantity, done, attainment(done, item.plan_quantity), STATUS_LABELS[plan.status])
 
 
 def detail_rows(session, statement, department_code, product=""):
     for plans, items, orders, sources in report_batches(session, statement, department_code, product):
-        by_item = {(item.production_plan_id, item.product_id): item for item in items}
+        by_item = {item_key(item): item for item in items}
         by_plan = {plan.id: plan for plan in plans}
         for order in orders:
             plan = by_plan[order['production_plan_id']]
@@ -155,7 +155,7 @@ def detail_rows(session, statement, department_code, product=""):
             else:
                 quantity, basis = order['issued_quantity'], '出料'
             yield (f"{order['factory_code']} · {order['product_name']}", order['part_name'], plan.plan_no, sources.get(plan.customer_order_id, {}).get('delivery_date'),
-                by_item[(order['production_plan_id'], order['product_id'])].version_value,
+                by_item[(order['production_plan_id'], order['plan_item_id'])].version_value,
                 order['department_name'], order['order_quantity'] if plan.kind == 'order' else None, order['plan_quantity'],
                 date.fromisoformat(order['scheduled_date']) if order['scheduled_date'] else None, quantity_value(order['received_quantity']), int(order['issued_quantity']),
                 int(order['good_quantity']) if order['requires_inspection'] else None,
@@ -172,7 +172,7 @@ def export_production_report(*, report_type, department_code, plan_nos, delivery
         raise DomainError('report_order_numbers_invalid', '请选择有效计划号', path='plan_nos')
     with SessionLocal() as session:
         session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
-        names = department_names(session)
+        names = DEPARTMENT_NAMES
         if department_code and department_code not in names:
             raise DomainError('report_department_missing', '所选部门不存在', status_code=404)
         statement = report_plan_query(None, delivery_from, delivery_to, department_code, plan_nos=selected)
@@ -200,7 +200,7 @@ def export_production_report(*, report_type, department_code, plan_nos, delivery
 def report_plan_choices(*, report_type, department_code, plan_no, delivery_from, delivery_to, department_scope):
     validate_report_filters(report_type, department_code, delivery_from, delivery_to, department_scope)
     with SessionLocal() as session:
-        if department_code and department_code not in department_names(session, {department_code}):
+        if department_code and department_code not in DEPARTMENT_NAMES:
             raise DomainError('report_department_missing', '所选部门不存在', status_code=404)
         statement = report_plan_query(plan_no, delivery_from, delivery_to, department_code)
         return [{'value': value} for value in session.scalars(statement.with_only_columns(ProductionPlan.plan_no).limit(20))]

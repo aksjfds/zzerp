@@ -22,12 +22,12 @@ function queryId(value: unknown) {
   return Number.isSafeInteger(id) && id > 0 ? id : undefined
 }
 const focusPlanId = computed(() => queryId(route.query.planId))
-const focusProductId = computed(() => queryId(route.query.productId))
+const focusPlanItemId = computed(() => queryId(route.query.planItemId))
 type ScheduleTarget = { startScheduling: () => void }
 const productTrees = new Map<string, ScheduleTarget>()
 let consumedSchedule: string | undefined
-function registerProductTree(planId: number, productId: number, instance: unknown) {
-  const key = productKey(planId, productId)
+function registerProductTree(planId: number, planItemId: number, instance: unknown) {
+  const key = productKey(planId, planItemId)
   if (instance && typeof instance === 'object' && 'startScheduling' in instance && typeof instance.startScheduling === 'function') {
     productTrees.set(key, instance as ScheduleTarget)
   } else productTrees.delete(key)
@@ -37,10 +37,10 @@ const reportDialog = ref(false)
 const plans = ref<ProgressPlan[]>([])
 const planNo = ref(''), page = ref(1), total = ref(0), loading = ref(false), error = ref('')
 const expandedProducts = ref(new Set<string>())
-function productKey(planId: number, productId: number) { return `${planId}:${productId}` }
-function productAnchor(planId: number, productId: number) { return `progress-product-${planId}-${productId}` }
-function toggleProduct(planId: number, productId: number) {
-  const key = productKey(planId, productId), next = new Set(expandedProducts.value)
+function productKey(planId: number, planItemId: number) { return `${planId}:${planItemId}` }
+function productAnchor(planId: number, planItemId: number) { return `progress-product-${planId}-${planItemId}` }
+function toggleProduct(planId: number, planItemId: number) {
+  const key = productKey(planId, planItemId), next = new Set(expandedProducts.value)
   if (next.has(key)) next.delete(key); else next.add(key)
   expandedProducts.value = next
 }
@@ -52,18 +52,18 @@ async function load() {
     const result = await queryProductionProgress({ page: page.value, plan_id: focusPlanId.value, summary: true })
     if (!active || current !== revision) return
     plans.value = result.data; total.value = result.total
-    const visible = new Set(result.data.flatMap(plan => plan.products.map(item => productKey(plan.production_plan_id, item.product_id))))
+    const visible = new Set(result.data.flatMap(plan => plan.products.map(item => productKey(plan.production_plan_id, item.plan_item_id))))
     expandedProducts.value = new Set([...expandedProducts.value].filter(key => visible.has(key)))
-    const planId = focusPlanId.value, productId = focusProductId.value
-    if (revealTarget && planId && productId && visible.has(productKey(planId, productId))) {
+    const planId = focusPlanId.value, planItemId = focusPlanItemId.value
+    if (revealTarget && planId && planItemId && visible.has(productKey(planId, planItemId))) {
       revealTarget = false
-      expandedProducts.value = new Set([...expandedProducts.value, productKey(planId, productId)])
+      expandedProducts.value = new Set([...expandedProducts.value, productKey(planId, planItemId)])
       await nextTick()
       if (active && current === revision) {
-        document.getElementById(productAnchor(planId, productId))?.scrollIntoView({ block: 'nearest' })
+        document.getElementById(productAnchor(planId, planItemId))?.scrollIntoView({ block: 'nearest' })
         const intent = typeof route.query.schedule === 'string' ? route.query.schedule : undefined
         if (intent && intent !== consumedSchedule) {
-          const target = productTrees.get(productKey(planId, productId))
+          const target = productTrees.get(productKey(planId, planItemId))
           if (target) { consumedSchedule = intent; target.startScheduling() }
         }
       }
@@ -74,7 +74,7 @@ async function load() {
 }
 function search() {
   if (focusPlanId.value) {
-    void router.replace({ query: { ...route.query, planId: undefined, productId: undefined, schedule: undefined } })
+    void router.replace({ query: { ...route.query, planId: undefined, planItemId: undefined, schedule: undefined } })
     return
   }
   page.value = 1
@@ -85,7 +85,7 @@ function showAllOrders() {
   planNo.value = ''
   search()
 }
-watch([focusPlanId, focusProductId, () => route.query.schedule], ([planId], [previousPlanId]) => {
+watch([focusPlanId, focusPlanItemId, () => route.query.schedule], ([planId], [previousPlanId]) => {
   if (planId !== previousPlanId) { plans.value = []; total.value = 0 }
   if (planId) planNo.value = ''
   revealTarget = planId !== undefined
@@ -132,7 +132,7 @@ const localPlans = computed(() => localFilter(searchablePlans.value, planNo.valu
       <DataTableCard v-for="plan in localPlans" :key="plan.production_plan_id">
         <template #title>{{ plan.plan_no }}</template>
         <template #summary><span class="plan-customer">{{ plan.customer_name }}</span></template>
-        <div class="route-list"><ProductProgressTree v-for="item in plan.products" :ref="instance => registerProductTree(plan.production_plan_id, item.product_id, instance)" :key="item.product_id" :id="productAnchor(plan.production_plan_id, item.product_id)" :product="item" :plan-id="plan.production_plan_id" :expanded="expandedProducts.has(productKey(plan.production_plan_id, item.product_id))" @toggle="toggleProduct(plan.production_plan_id, item.product_id)" /></div>
+        <div class="route-list"><ProductProgressTree v-for="item in plan.products" :ref="instance => registerProductTree(plan.production_plan_id, item.plan_item_id, instance)" :key="item.plan_item_id" :id="productAnchor(plan.production_plan_id, item.plan_item_id)" :product="item" :plan-id="plan.production_plan_id" :expanded="expandedProducts.has(productKey(plan.production_plan_id, item.plan_item_id))" @toggle="toggleProduct(plan.production_plan_id, item.plan_item_id)" /></div>
       </DataTableCard>
     </div>
   </div>

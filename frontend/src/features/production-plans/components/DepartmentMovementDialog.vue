@@ -21,10 +21,10 @@ import type { DocumentScanField } from '@/shared/printing/documentScanText'
 import {
   queryDepartmentMovements, recordDepartmentMovement,
   queryHandoffOptions, type HandoffOptions, type HandoffTicket,
-  type GrindingAssignment, type DepartmentMovement, type DepartmentLedgerMovement, type DepartmentMovementInput, type DepartmentWorkOrder, type WorkOrderComponent,
+  type WorkshopAssignment, type DepartmentMovement, type DepartmentLedgerMovement, type DepartmentMovementInput, type DepartmentWorkOrder, type WorkOrderComponent,
 } from '../api/plans'
 
-const props = defineProps<{ order: DepartmentWorkOrder; direction?: 'receipt' | 'issue'; ticket?: HandoffTicket; component?: WorkOrderComponent; assignment?: GrindingAssignment; initialQualityStatus?: 'good' | 'scrap'; lockQualityStatus?: boolean }>()
+const props = defineProps<{ order: DepartmentWorkOrder; direction?: 'receipt' | 'issue'; ticket?: HandoffTicket; component?: WorkOrderComponent; assignment?: WorkshopAssignment; initialQualityStatus?: 'good' | 'scrap'; lockQualityStatus?: boolean }>()
 const auth = useAuthStore()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const visible = ref(true)

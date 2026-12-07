@@ -112,6 +112,7 @@ const tableRows = computed<MaterialRow[]>(() => props.scrap ? localRows.value : 
         </template>
       </ElTableColumn>
       <ElTableColumn label="计划号" prop="order.plan_no" width="160" />
+      <ElTableColumn label="检验类型" prop="order.department_name" width="100" />
       <ElTableColumn v-for="field in materialIdentityColumns" :key="field.key" :label="field.label" :width="field.width" :min-width="field.minWidth" :class-name="field.className" show-overflow-tooltip>
         <template #default="{ row }">
           {{ materialIdentity(row.order)[field.key] }}

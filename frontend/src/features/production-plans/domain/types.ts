@@ -8,7 +8,8 @@ export type PreparationPartDetail = PreparationPart & { completed_quantity: numb
 
 export type ProductionPlanItemInput = {
   preparation_parts?: PreparationPart[]
-  version?: number
+  customer_order_item_id?: number
+  version: number
   product_id: number
   plan_quantity: number
 }
@@ -27,7 +28,20 @@ export type ProductionPlan = Omit<ProductionPlanInput, 'items'> & {
   can_edit: boolean
   can_delete: boolean
   can_unconfirm: boolean
-  items: (Omit<ProductionPlanItemInput, 'preparation_parts'> & { preparation_parts: PreparationPartDetail[]; order_quantity: number | null; freeze_note: string | null; completed_quantity: string; product_name: string; factory_code: string; version: number; version_value: string; customer_code: string })[]
+  items: (Omit<ProductionPlanItemInput, 'preparation_parts' | 'customer_order_item_id'> & {
+    plan_item_id: number
+    customer_order_item_id: number | null
+    order_appearance: string | null
+    order_product_name: string | null
+    preparation_parts: PreparationPartDetail[]
+    order_quantity: number | null
+    freeze_note: string | null
+    completed_quantity: string
+    product_name: string
+    factory_code: string
+    version_value: string
+    customer_code: string
+  })[]
   id: number
   customer_name: string
   order_no: string | null
